@@ -198,6 +198,67 @@ Your checkout is pinned to the PR's HEAD and both refs are fetched. Run
 }
 
 /**
+ * The PR reviewer, pointed at a session's own change instead of a pull
+ * request: same owner-editable base prompt, author sweep and learned
+ * calibration, so one reviewer improves for both. The reviewer shares the
+ * requesting session's checkout, which may keep changing while it reads, and
+ * reports back to that session in a fixed shape.
+ */
+export function buildChangeReviewPrompt(opts: {
+  base: string;
+  /** Ref the change is measured from, e.g. `origin/main`. */
+  baseRef: string;
+  /** What the requesting session wants looked at especially. */
+  focus?: string;
+  /** The checkout under review: the reviewer stops if it stands elsewhere. */
+  checkoutDir?: string;
+  /** In a checkout other sessions share, the files this change touched. */
+  paths?: string[];
+  authorFamily?: string | null;
+  learnedRules?: string;
+}): string {
+  const focus = (opts.focus || "").trim();
+  const paths = opts.paths?.length
+    ? ` -- ${opts.paths.map((p) => `'${p.replaceAll("'", "'\\''")}'`).join(" ")}`
+    : "";
+  const localBase = opts.baseRef.startsWith("origin/")
+    ? opts.baseRef.slice("origin/".length)
+    : "";
+  return [
+    opts.base.trim(),
+    PLAIN_REVIEW_INSTRUCTION,
+    `## On-request review
+
+The session working in this checkout asked for a review of its change before it ships. Where the instructions above mention a pull request, read them as this change.
+
+This checkout belongs to that session, and it may keep working while you read. Read only: do not edit, stage, commit, push, stash, reset or check out anything. \`git diff\`, \`git show\`, \`git log\` and \`git status\` are fine.${opts.checkoutDir ? `\n\nThe change is in \`${opts.checkoutDir}\`. If your working directory is anywhere else, review nothing and report that you could not reach the checkout.` : ""}`,
+    focus
+      ? `The requesting session asked you to look especially at:\n"""\n${focus.slice(0, 2000)}\n"""\nCover that within the same bar; it does not narrow the rest of the review.`
+      : "",
+    authorChecklist(opts.authorFamily),
+    opts.learnedRules || "",
+    `## The change
+
+Review these together as one change:
+- \`git diff --find-renames ${opts.baseRef}...HEAD${paths}\`: commits on this branch.
+- \`git diff HEAD${paths}\`: edits not committed yet.
+- \`git status --short${paths}\`: new files, which you read in full.
+${localBase ? `\nIf \`${opts.baseRef}\` is not a known ref (a repository without a remote), use \`${localBase}\` instead.\n` : ""}${paths ? "\nOther sessions edit this checkout too. The change under review is only the files listed in those commands, which this session wrote; leave everything else out of the verdict.\n" : ""}
+If all three are empty, say there is nothing to review and stop.`,
+    `## Your report
+
+Where the instructions above say the system posts your review, you deliver it yourself: your report back to the session that asked is the review, in this shape and nothing else.
+
+**Verdict:** approve, comment, or request changes · quality N/5
+
+One line on whether it is safe to ship. Then each finding, most severe first, as a bullet that starts with its severity and location, like \`- **P1** src/upload.ts:42 Title.\`, followed by the failure scenario, its consequence, and the smallest fix.
+Severity is P0 (blocker, data loss, broken build), P1 (important bug), P2 (should fix) or P3 (minor). Quality scores the change as written, 5 meaning nothing to fix. With no findings, say so in one line.`,
+  ]
+    .filter((s) => s !== "")
+    .join("\n\n");
+}
+
+/**
  * Who may direct a fixing agent. The listed feedback is pre-filtered to
  * trusted authors, but the agent may still read the PR itself, and on a public
  * repository anyone can comment there.
@@ -285,6 +346,24 @@ function prCheckoutStep(repoFull: string, headRef: string): string {
 
 export const REVIEW_HANDOFF_SENTINEL = "<!--os:review-handoff-->";
 
+/**
+ * The findings section shared by every review message to the owning session:
+ * the unresolved threads (fetchReviewFindings), or where to read them when
+ * that fetch came back empty.
+ */
+function findingsSection(opts: {
+  prNumber: number;
+  repoFull: string;
+  findingsBlock: string;
+}): string {
+  return opts.findingsBlock.trim()
+    ? `Open review feedback (trusted reviewers only, unresolved threads only; inline items carry a \`comment <id>\` for thread replies and a \`thread <id>\` to resolve it):\n${opts.findingsBlock.trim()}\n\n${UNTRUSTED_FEEDBACK_RULE}`
+    : `The findings are on the PR. Read them with \`gh pr view ${opts.prNumber} --repo ${opts.repoFull} --comments\` and \`gh api repos/${opts.repoFull}/pulls/${opts.prNumber}/comments\`. ${UNTRUSTED_FEEDBACK_RULE}`;
+}
+
+/** The command that resolves one review thread by its node id. */
+const RESOLVE_THREAD_COMMAND = `gh api graphql -f query='mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{isResolved}}}' -f id=<thread>`;
+
 export function buildHandoffMessage(opts: {
   prNumber: number;
   title: string;
@@ -306,9 +385,7 @@ export function buildHandoffMessage(opts: {
   ]
     .filter(Boolean)
     .join(", ");
-  const findings = opts.findingsBlock.trim()
-    ? `Open review feedback (trusted reviewers only; inline items carry a \`comment <id>\` for thread replies):\n${opts.findingsBlock.trim()}\n\n${UNTRUSTED_FEEDBACK_RULE}`
-    : `The findings are on the PR — read them with \`gh pr view ${opts.prNumber} --repo ${opts.repoFull} --comments\` and \`gh api repos/${opts.repoFull}/pulls/${opts.prNumber}/comments\`. ${UNTRUSTED_FEEDBACK_RULE}`;
+  const findings = findingsSection(opts);
   const remaining = opts.cap - opts.round;
 
   const reviewedSha = opts.reviewedSha ? opts.reviewedSha.slice(0, 12) : "";
@@ -323,7 +400,8 @@ Do this now:
 2. Address every actionable finding from a trusted author. If you disagree with one, leave the code unchanged and reply in that thread explaining why — never silently skip.
 3. Commit (stage specific files) and push: \`git push origin HEAD:${opts.headRef}\`.
 4. Reply in each addressed inline thread with what you did, e.g. \`gh api repos/${opts.repoFull}/pulls/${opts.prNumber}/comments/<id>/replies -f body='Fixed in <sha>'\`.
-5. NEVER merge the PR (\`gh pr merge\` is forbidden) and never force-push.
+5. Then resolve each thread you fixed: \`${RESOLVE_THREAD_COMMAND}\`. Leave a thread you disagreed with open, so its reviewer sees your reply. Resolved threads drop out of the next round's list.
+6. NEVER merge the PR (\`gh pr merge\` is forbidden) and never force-push.
 
 The review re-runs automatically after your push. ${
     remaining > 0
@@ -351,9 +429,7 @@ export function buildOpenFindingsMessage(opts: {
   const count = `${opts.findings} non-blocking finding${opts.findings === 1 ? "" : "s"}`;
   const quality =
     typeof opts.confidence === "number" ? `, quality ${opts.confidence}/5` : "";
-  const findings = opts.findingsBlock.trim()
-    ? `Open review feedback (trusted reviewers only; inline items carry a \`comment <id>\` for thread replies):\n${opts.findingsBlock.trim()}\n\n${UNTRUSTED_FEEDBACK_RULE}`
-    : `The findings are on the PR. Read them with \`gh pr view ${opts.prNumber} --repo ${opts.repoFull} --comments\` and \`gh api repos/${opts.repoFull}/pulls/${opts.prNumber}/comments\`. ${UNTRUSTED_FEEDBACK_RULE}`;
+  const findings = findingsSection(opts);
   const reviewedSha = opts.reviewedSha ? opts.reviewedSha.slice(0, 12) : "";
   return `${REVIEW_HANDOFF_SENTINEL}
 💬 This session's PR #${opts.prNumber} “${opts.title}” (branch \`${opts.headRef}\`) passed review${quality}, with ${count} left open. Nothing blocks a merge, but you wrote this code, so decide on each one.
@@ -363,8 +439,8 @@ ${findings}
 Then:
 0. ${prCheckoutStep(opts.repoFull, opts.headRef)}
 1. Sync the branch: \`git pull origin ${opts.headRef}\`.${reviewedSha ? ` These findings describe \`${reviewedSha}\`; if the branch has moved on, check they still apply.` : ""}
-2. Fix each finding that is right and cheap to fix within this PR's scope. Commit (stage specific files) and push: \`git push origin HEAD:${opts.headRef}\`.
-3. For each one you leave, reply in its thread saying why, e.g. \`gh api repos/${opts.repoFull}/pulls/${opts.prNumber}/comments/<id>/replies -f body='...'\`.
+2. Fix each finding that is right and cheap to fix within this PR's scope. Commit (stage specific files) and push: \`git push origin HEAD:${opts.headRef}\`. Reply \`Fixed in <sha>\` in each fixed thread, then resolve it: \`${RESOLVE_THREAD_COMMAND}\`.
+3. For each one you leave, reply in its thread saying why, e.g. \`gh api repos/${opts.repoFull}/pulls/${opts.prNumber}/comments/<id>/replies -f body='...'\`, and leave it open.
 4. NEVER merge the PR (\`gh pr merge\` is forbidden) and never force-push.`;
 }
 
@@ -395,6 +471,10 @@ export function buildReviewSettledMessage(opts: {
   rounds: number;
   outcome: ReviewSettledOutcome;
   confidence?: number;
+  /** The final review's open findings: what a capped loop left, or the
+   * non-blocking ones a passing review left. Without them the session cannot
+   * tell what is left. */
+  findingsBlock?: string;
 }): string {
   const rounds = `${opts.rounds} fix round${opts.rounds === 1 ? "" : "s"}`;
   const quality =
@@ -408,8 +488,12 @@ export function buildReviewSettledMessage(opts: {
     ? `review passed, CI (\`gh pr checks ${opts.prNumber} --repo ${opts.repoFull}\`), and whether anything still blocks a merge`
     : `which findings are still open, why you left them, and what CI says (\`gh pr checks ${opts.prNumber} --repo ${opts.repoFull}\`)`;
 
+  const hasOpen = !!opts.findingsBlock?.trim();
+  const open = hasOpen
+    ? `\n\n${passed ? "Non-blocking findings the passing review left open" : "What the final review left open"}:\n${findingsSection({ ...opts, findingsBlock: opts.findingsBlock || "" })}`
+    : "";
   return `${reviewSettledSentinel(opts.outcome)}
-${lead}
+${lead}${open}
 
 Write a short wrap-up for whoever comes back to this thread cold. Your earlier messages report each round; this one is the current state:
 1. Where things stand: ${standing}.
@@ -417,7 +501,38 @@ Write a short wrap-up for whoever comes back to this thread cold. Your earlier m
 3. Where to look: ${prUrl}, plus the preview URL if this branch has one.
 4. Anything a person still has to decide or do.
 
-Keep it short. Do not push new commits, re-run the review, or merge (\`gh pr merge\` is forbidden).`;
+Keep it short. Do not push new commits, re-run the review, or merge (\`gh pr merge\` is forbidden)${passed && !hasOpen ? "" : ". If a person asks you to fix what is left, reply and resolve each fixed thread as in the fix rounds"}.`;
+}
+
+/**
+ * A review of a new push after the round cap (handoff.ts). The loop is over,
+ * so this starts no fix round, but the session still hears what the latest
+ * review left open instead of nothing. One per reviewed commit.
+ */
+export function buildPostCapFindingsMessage(opts: {
+  prNumber: number;
+  title: string;
+  headRef: string;
+  reviewedSha?: string;
+  repoFull: string;
+  rounds: number;
+  verdict?: string;
+  confidence?: number;
+  findingsBlock: string;
+}): string {
+  const verdict = [
+    opts.verdict ? `verdict: ${opts.verdict.replace(/_/g, " ")}` : "",
+    typeof opts.confidence === "number" ? `quality ${opts.confidence}/5` : "",
+  ]
+    .filter(Boolean)
+    .join(", ");
+  const reviewedSha = opts.reviewedSha ? opts.reviewedSha.slice(0, 12) : "";
+  return `${REVIEW_HANDOFF_SENTINEL}
+📋 This session's PR #${opts.prNumber} “${opts.title}” (branch \`${opts.headRef}\`) was reviewed again${reviewedSha ? ` at \`${reviewedSha}\`` : ""} and is still not merge-ready${verdict ? ` (${verdict})` : ""}. The automatic loop stopped after ${opts.rounds} fix round${opts.rounds === 1 ? "" : "s"}, so this is for your information, not another fix round.
+
+${findingsSection(opts)}
+
+Say in one or two lines which of these are new since your last report. Do not push fixes unless a person in this thread asks for them; if one does, reply \`Fixed in <sha>\` in each fixed thread and resolve it: \`${RESOLVE_THREAD_COMMAND}\`. Never merge the PR (\`gh pr merge\` is forbidden).`;
 }
 
 export type MergeabilityState = "conflicting" | "clear" | "pending";

@@ -1,7 +1,12 @@
+import * as stylex from "@stylexjs/stylex";
 import { Button } from "../ui/button";
 import { Tooltip } from "../ui/tooltip";
 import { IconPause, IconPlay } from "./icons";
 import type { SessionVoiceState } from "../lib/session-voice-client";
+
+const styles = stylex.create({
+  button: { flexShrink: 0 },
+});
 
 export function SessionVoicePauseButton({
   state,
@@ -21,9 +26,9 @@ export function SessionVoicePauseButton({
     >
       <Button
         variant="ghost"
-        size="sm"
-        className="size-11 shrink-0"
-        icon={paused ? <IconPlay size={22} /> : <IconPause size={22} />}
+        size="xl"
+        xstyle={styles.button}
+        icon={paused ? <IconPlay size={20} /> : <IconPause size={20} />}
         aria-label={paused ? "Resume voice call" : "Pause voice call"}
         disabled={state === "connecting"}
         onClick={onToggle}

@@ -2,8 +2,8 @@ import { sessionAgentName } from "./markdown";
 import { afterEach, beforeAll, describe, expect, it } from "bun:test";
 import {
   markdownAffordable,
-  renderMarkdown,
-  renderPrCommentMarkdown,
+  renderMarkdown as renderMarkdownStyled,
+  renderPrCommentMarkdown as renderPrCommentMarkdownStyled,
   onSessionTitleResolutionRequested,
   resetResolvedSessionTitles,
   setKnownPeople,
@@ -13,6 +13,15 @@ import {
   setResolvedSessionTitles,
   setSessionTitles,
 } from "./markdown";
+import { stripStylexClasses } from "./strip-stylex-classes";
+
+// The assertions read the markup's structure and hook classes; the StyleX
+// classes beside them are lib/markdown-classes.ts's business.
+const renderMarkdown = (...args: Parameters<typeof renderMarkdownStyled>) =>
+  stripStylexClasses(renderMarkdownStyled(...args));
+const renderPrCommentMarkdown = (
+  ...args: Parameters<typeof renderPrCommentMarkdownStyled>
+) => stripStylexClasses(renderPrCommentMarkdownStyled(...args));
 
 afterEach(() => {
   setSessionTitles([]);
@@ -214,7 +223,7 @@ describe("session chip labels", () => {
   it("labels an alias with the canonical session's title", () => {
     const canonical = "os-019f24b5-f31d-7000-a48f-31a9e829c4ae";
     setSessionTitles([
-      [canonical, "Fix the sidebar hover states", false, null, [id]],
+      [canonical, "Fix the sidebar hover states", "idle", null, [id]],
     ]);
     expect(renderMarkdown(`Delegated to \`${id}\`.`)).toContain(
       '<span class="session-link-label">Fix the sidebar hover states</span>',
@@ -247,7 +256,7 @@ describe("session chip labels", () => {
     expect(html).toContain(
       '<span class="session-link-label">Fix the sidebar hover states</span>',
     );
-    expect(html).toContain("data-session-archived");
+    expect(html).toContain('data-session-state="archived"');
     expect(html).toContain('<rect x="4" y="4.75" width="16" height="4"');
     expect(html).toContain(` · archived`);
   });
@@ -305,7 +314,7 @@ describe("session chip labels", () => {
       [
         id,
         "Ship the movavi comparison page",
-        false,
+        "idle",
         "Review · PR #5778 Alternatives",
       ],
     ]);
@@ -323,7 +332,7 @@ describe("session chip labels", () => {
       [
         id,
         "Fix the sidebar hover states",
-        false,
+        "idle",
         "Fix the sidebar hover states",
       ],
     ]);
@@ -388,19 +397,32 @@ describe("session chip labels", () => {
     );
   });
 
-  it("carries the glyph, and swaps it for the dot while that session runs", () => {
+  it("carries the glyph, and swaps it for a state dot once the session moves", () => {
     setSessionTitles([[id, "Fix the sidebar hover states"]]);
     const idle = renderMarkdown(`Delegated to \`${id}\`.`);
     expect(idle).toContain('class="session-link-icon" aria-hidden="true"');
-    expect(idle).not.toContain("data-session-running");
+    expect(idle).toContain('data-session-state="idle"');
+    expect(idle).not.toContain("· working");
 
-    setSessionTitles([[id, "Fix the sidebar hover states", true]]);
-    // A different sentence, so this is a fresh render rather than the cached
-    // one above: the running flag deliberately does not clear the cache, and
-    // already-rendered chips are corrected in the DOM instead.
+    // Each a different sentence, so it is a fresh render rather than the
+    // cached one above: a state change deliberately does not clear the cache,
+    // and already-rendered chips are corrected in the DOM instead.
+    setSessionTitles([[id, "Fix the sidebar hover states", "working"]]);
     const running = renderMarkdown(`Worker \`${id}\` is up.`);
-    expect(running).toContain("data-session-running");
-    expect(running).toContain("· running");
+    expect(running).toContain('data-session-state="working"');
+    expect(running).toContain("· working");
+
+    setSessionTitles([[id, "Fix the sidebar hover states", "blocked"]]);
+    const blocked = renderMarkdown(`Answer in \`${id}\`.`);
+    expect(blocked).toContain('data-session-state="blocked"');
+    expect(blocked).toContain("· needs you");
+
+    setSessionTitles([[id, "Fix the sidebar hover states", "shipped"]]);
+    const authored = renderMarkdown(
+      `See [the sidebar work](http://127.0.0.1:3850/session/${id}).`,
+    );
+    expect(authored).toContain('data-session-label="authored"');
+    expect(authored).toContain('data-session-state="shipped"');
   });
 
   it("names a link whose label is only the session id", () => {
@@ -996,6 +1018,31 @@ describe("renderMarkdown PR mentions", () => {
     expect(renderMarkdown("Merged #5528.", fusion)).toContain('class="pr-ref"');
   });
 
+  it("links the conversation's own PR plainly, without a chip", () => {
+    setKnownRepos([{ id: "tella-fusion", ghRepo: "tellahq/tella-fusion" }]);
+    const own = { ...fusion, ownPrs: [{ repo: "tella-fusion", number: 5528 }] };
+    const html = renderMarkdown(
+      "Fix the checks on PR #5528, then tella-fusion#5528, " +
+        "https://github.com/tellahq/tella-fusion/pull/5528 and #5832.",
+      own,
+    );
+    expect(html).toContain(
+      '<a href="/pr/tella-fusion/5528" data-pr-repo="tella-fusion" data-pr-number="5528" data-pr-gh="tellahq/tella-fusion"',
+    );
+    expect(html).toContain("PR <a ");
+    expect(html).toContain(">#5528</a>, then <a ");
+    expect(html).toContain(">tella-fusion#5528</a>");
+    expect(html).not.toMatch(
+      /class="pr-ref[^"]*" data-pr-repo="tella-fusion" data-pr-number="5528"/,
+    );
+    // Any other PR keeps its chip.
+    expect(html).toMatch(/class="pr-ref"[^>]*data-pr-number="5832"/);
+    // The same text in another conversation still chips.
+    expect(renderMarkdown("Fix the checks on PR #5528", fusion)).toMatch(
+      /class="pr-ref"[^>]*data-pr-number="5528"/,
+    );
+  });
+
   it("keeps two different pull requests as two chips", () => {
     setKnownRepos([{ id: "tella-fusion", ghRepo: "tellahq/tella-fusion" }]);
     const html = renderMarkdown(
@@ -1308,12 +1355,29 @@ describe("renderPrCommentMarkdown bot markup", () => {
   });
 });
 
+/**
+ * The markup with its StyleX classes taken out (the test build names them
+ * `<file>__styles.<key>`), leaving the hook classes and the structure.
+ */
+function withoutStylex(html: string): string {
+  return html.replace(/ class="([^"]*)"/g, (_, classes: string) => {
+    const hooks = classes
+      .split(" ")
+      .filter((name) => name && !name.includes("__styles."));
+    return hooks.length ? ` class="${hooks.join(" ")}"` : "";
+  });
+}
+
 describe("renderMarkdown callouts", () => {
   it("renders a GitHub admonition as a titled callout", () => {
-    const html = renderMarkdown("> [!NOTE]\n> Body with **bold**.");
-    expect(html).toContain('<div class="md-callout md-callout-note">');
-    expect(html).toContain('<div class="md-callout-title"><svg');
-    expect(html).toContain("</svg>Note</div>");
+    const html = withoutStylex(
+      renderMarkdown("> [!NOTE]\n> Body with **bold**."),
+    );
+    expect(html).toContain(
+      '<div class="md-callout md-callout-note"><span><svg',
+    );
+    expect(html).toContain('stroke-width="2"');
+    expect(html).toContain('<div class="md-callout-body"><div>Note</div>');
     expect(html).toContain("<p>Body with <strong>bold</strong>.</p>");
     expect(html).not.toContain("[!NOTE]");
     expect(html).not.toContain("<blockquote>");
@@ -1326,9 +1390,11 @@ describe("renderMarkdown callouts", () => {
       ["[!Warning]", "warning", "Warning"],
       ["[!caution]", "caution", "Caution"],
     ]) {
-      const html = renderMarkdown(`> ${marker}\n> Text`);
+      const html = withoutStylex(renderMarkdown(`> ${marker}\n> Text`));
       expect(html).toContain(`md-callout-${kind}"`);
-      expect(html).toContain(`</svg>${title}</div>`);
+      expect(html).toContain(
+        `<div class="md-callout-body"><div>${title}</div>`,
+      );
       expect(html).toContain("<p>Text</p>");
     }
   });
@@ -1343,14 +1409,14 @@ describe("renderMarkdown callouts", () => {
   });
 
   it("renders a marker with no body as just the title", () => {
-    const html = renderMarkdown("> [!TIP]");
+    const html = withoutStylex(renderMarkdown("> [!TIP]"));
     expect(html).toBe(
-      '<div class="md-callout md-callout-tip"><div class="md-callout-title">' +
+      '<div class="md-callout md-callout-tip"><span>' +
         html.slice(
           html.indexOf("<svg"),
           html.indexOf("</svg>") + "</svg>".length,
         ) +
-        "Tip</div></div>\n",
+        '</span><div class="md-callout-body"><div>Tip</div></div></div>\n',
     );
   });
 
@@ -1502,7 +1568,7 @@ describe("GitHub user-attachment media", () => {
 
 describe("renderMarkdown hex colour codespans", () => {
   it("puts a swatch chip before a six or eight digit hex codespan", () => {
-    expect(renderMarkdown("Use `#FF0080` here.")).toContain(
+    expect(withoutStylex(renderMarkdown("Use `#FF0080` here."))).toContain(
       '<code><span class="md-color-chip" style="background:#ff0080"></span>#FF0080</code>',
     );
     expect(renderMarkdown("`#ff0080cc`")).toContain(
@@ -1536,7 +1602,7 @@ describe("renderMarkdown hex colour codespans", () => {
 
 describe("renderMarkdown math", () => {
   it("emits an inline placeholder carrying the escaped source", () => {
-    const html = renderMarkdown("The area is $\\pi r^2$ here.");
+    const html = withoutStylex(renderMarkdown("The area is $\\pi r^2$ here."));
     expect(html).toContain(
       '<span class="md-math" data-math="\\pi r^2">$\\pi r^2$</span>',
     );

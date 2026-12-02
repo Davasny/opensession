@@ -178,36 +178,48 @@ test("Slack restoration and analytics use catalog source documents, including mt
 });
 
 test("Linear catalog restoration preserves legacy phases and all persisted identity fields", async () => {
-  const { activeSessions, loadActiveSessionsOnStartup } =
-    await import("../agents/linear/session");
-  activeSessions.clear();
-  await seedAgentSessionCatalog("linear", [
-    {
-      file: "linear-feature.json",
-      data: {
-        branch: "linear-feature",
-        claudeSessionId: null,
-        linearSessionId: "linear-id",
-        awaitingInitialDirection: true,
-        issueTitle: "Task",
-        issueCreator: { id: "a", name: "Ada", email: null },
-        updatedAt: new Date().toISOString(),
-      } as any,
-      mtime: new Date().toISOString(),
-    },
-  ]);
-  await markAgentSessionCatalogImportComplete("linear");
-  forbidSourceDiscovery();
-  await loadActiveSessionsOnStartup({
-    org: { accessToken: "fixture-token", expiresAt: Date.now() + 86_400_000 },
-  });
-  expect(activeSessions.get("linear-id")).toMatchObject({
-    phase: "awaiting_direction",
-    issueTitle: "Task",
-    issueCreator: { id: "a" },
-    accessToken: "fixture-token",
-  });
-  activeSessions.clear();
+  const previousClientId = process.env.LINEAR_CLIENT_ID;
+  const previousClientSecret = process.env.LINEAR_CLIENT_SECRET;
+  process.env.LINEAR_CLIENT_ID = "fixture-client";
+  process.env.LINEAR_CLIENT_SECRET = "fixture-secret";
+  try {
+    const { activeSessions, loadActiveSessionsOnStartup } =
+      await import("../agents/linear/session");
+    activeSessions.clear();
+    await seedAgentSessionCatalog("linear", [
+      {
+        file: "linear-feature.json",
+        data: {
+          branch: "linear-feature",
+          claudeSessionId: null,
+          linearSessionId: "linear-id",
+          awaitingInitialDirection: true,
+          issueTitle: "Task",
+          issueCreator: { id: "a", name: "Ada", email: null },
+          updatedAt: new Date().toISOString(),
+        } as any,
+        mtime: new Date().toISOString(),
+      },
+    ]);
+    await markAgentSessionCatalogImportComplete("linear");
+    forbidSourceDiscovery();
+    await loadActiveSessionsOnStartup({
+      org: { accessToken: "fixture-token", expiresAt: Date.now() + 86_400_000 },
+    });
+    expect(activeSessions.get("linear-id")).toMatchObject({
+      phase: "awaiting_direction",
+      issueTitle: "Task",
+      issueCreator: { id: "a" },
+      accessToken: "fixture-token",
+    });
+    activeSessions.clear();
+  } finally {
+    if (previousClientId === undefined) delete process.env.LINEAR_CLIENT_ID;
+    else process.env.LINEAR_CLIENT_ID = previousClientId;
+    if (previousClientSecret === undefined)
+      delete process.env.LINEAR_CLIENT_SECRET;
+    else process.env.LINEAR_CLIENT_SECRET = previousClientSecret;
+  }
 });
 
 test("orphan diagnostics never enumerate placements or delete live transcripts", async () => {

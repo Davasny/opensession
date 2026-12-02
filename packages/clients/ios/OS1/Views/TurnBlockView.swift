@@ -4,10 +4,11 @@ import SwiftUI
 /// turn did before it answered.
 ///
 /// Folded is the default because the answer is what people came for. The
-/// header has to carry enough for the fold to be skippable without opening
-/// it — what kind of work (the family glyphs), how much (steps, duration),
-/// whether it went wrong (failures, in red), and what it changed (edited
-/// files and ± lines).
+/// header is one quiet gray line, "Worked for 12s ›". Open, the steps sit
+/// flush under it and a hairline closes the fold; the step count,
+/// failures and line changes head it only when the calls render flat, since
+/// grouped rows already name their own. The files the turn touched are not
+/// repeated here: the answer's footer right below names them.
 struct TurnBlockView: View {
     let turn: WorkTurn
     let sessionId: String
@@ -19,13 +20,6 @@ struct TurnBlockView: View {
     /// Resolves each nested tool row's own detail state, which must survive
     /// the row scrolling out of the lazy stack.
     let expansionState: (String, Bool) -> TurnFoldState
-
-    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-
-    private var glyphLimit: Int {
-        horizontalSizeClass == .compact ? 4 : 6
-    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -41,27 +35,31 @@ struct TurnBlockView: View {
             .accessibilityHint(state.expanded ? "Hide the work" : "Show the work")
 
             if state.expanded {
+                let flatTools = turn.rendersToolCallsInPlace(preference: activity)
                 VStack(alignment: .leading, spacing: 8) {
+                    // Grouped rows each name their own counts and lines, so
+                    // the turn-wide line above them would read as the same
+                    // summary twice. It stays only when calls render flat
+                    // and it is the one summary there is.
+                    if flatTools {
+                        foldSummary
+                    }
+
                     TurnStepsView(
                         items: turn.items,
                         sessionId: sessionId,
                         worktreeDir: worktreeDir,
                         isLive: turn.isLive,
                         showsTools: true,
-                        // The turn header already summarizes a tool-only run.
-                        // Opening it reveals calls directly instead of adding
-                        // a second row with the same step count.
-                        rendersToolCallsInPlace: turn.rendersToolCallsInPlace(
-                            preference: activity
-                        ),
+                        rendersToolCallsInPlace: flatTools,
                         expansionState: expansionState
                     )
-
-                    touchedFileSummary
                 }
-                .padding(.leading, Self.foldContentInset)
-                .padding(.top, 8)
-                .overlay(alignment: .leading) { foldRail }
+                // The header's touch target already leaves air above the
+                // first step.
+                .padding(.bottom, 8)
+                .overlay(alignment: .bottom) { foldEnd }
+                .padding(.bottom, 4)
                 .transition(.opacity)
             }
 
@@ -99,78 +97,44 @@ struct TurnBlockView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    /// Where the open fold's hairline sits: under the chevron it drops from.
-    private static let railInset: CGFloat = 5
-    /// Where the fold's rows start: under the header's own word, clear of the
-    /// rail rather than crowding it.
-    private static let foldContentInset: CGFloat = 16
-
-    /// The rail down an open fold. A turn can run for pages, and once the
-    /// header has scrolled away nothing said whether a paragraph was still
-    /// part of the work or already the answer. The answer sits back at the
-    /// column edge with no rail beside it, so the seam reads from any scroll
-    /// position. Mirrors the web viewer's turn fold.
-    private var foldRail: some View {
+    /// The hairline that closes an open fold, so where the work ends and the
+    /// turn's final answer begins stays legible. It replaced a rail down the
+    /// fold's leading edge, as on the web viewer's turn fold.
+    private var foldEnd: some View {
         Rectangle()
             .fill(OS1VisualStyle.border)
-            .frame(width: 1)
-            .offset(x: Self.railInset)
+            .frame(height: 1)
             .accessibilityHidden(true)
     }
 
-    /// Files named in the open fold before the rest become one chip. A
-    /// refactor can touch thirty, and thirty wrapped chips would bury the
-    /// steps they belong to. A phone chip carries a name and its ± counts, so
-    /// two rarely share a line: there the fold names one and counts the rest.
-    private static let foldFileChips = 6
-    private static let phoneFoldFileChips = 1
-
-    private var foldFileChips: Int {
-        horizontalSizeClass == .compact ? Self.phoneFoldFileChips : Self.foldFileChips
-    }
-
-    /// What the turn changed, by name, closing the open fold.
-    ///
-    /// Shut, the header's trailing detail names the files; open, it steps
-    /// aside and the fold used to say nothing about them at all — so opening
-    /// a turn to see its work took away the one line saying what the work
-    /// came to. These are the same chips the answer's footer ends with, and
-    /// they open the same diff: the header keeps the turn's totals, these
-    /// carry each file's own.
-    @ViewBuilder
-    private var touchedFileSummary: some View {
-        if !turn.touchedFiles.isEmpty {
-            FlowLayout(spacing: 6) {
-                ForEach(turn.touchedFiles.prefix(foldFileChips)) { file in
-                    FileChipView(file: file)
-                }
-                if turn.touchedFiles.count > foldFileChips {
-                    MoreFilesChipView(
-                        sessionId: sessionId,
-                        count: turn.touchedFiles.count - foldFileChips
-                    )
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-    }
-
-    @ViewBuilder
+    /// "Worked for 12s ›", nothing more, in one quiet gray. The fold is
+    /// skippable because the answer sits below it; what the work came to
+    /// (steps, failures, lines) is one tap away at the top of the open fold.
+    /// Mirrors the web's `TurnBlock` header.
     private var header: some View {
-        Group {
-            if horizontalSizeClass == .compact {
-                compactHeader
-            } else if dynamicTypeSize.isAccessibilitySize {
-                wrappedHeader
-            } else {
-                singleLineHeader
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 5) {
+                Text(turn.headerTitle)
+                    .font(.subheadline)
+                    .monospacedDigit()
+                    .fixedSize()
+                chevron
             }
+            // While a closed fold is live, name the step it is on so a long
+            // build never looks stalled.
+            if !state.expanded, turn.isLive, let preview = turn.livePreview {
+                Text(preview)
+                    .font(.footnote)
+                    .foregroundStyle(OS1VisualStyle.textFaint)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            Spacer(minLength: 0)
         }
         .foregroundStyle(OS1VisualStyle.textDim)
         #if os(iOS)
         // The label is visually one line, but its touch target still needs the
-        // platform minimum. The previous 24pt frame made otherwise-working
-        // folds easy to miss with a thumb.
+        // platform minimum.
         .frame(minHeight: 44)
         #else
         .padding(.vertical, 3)
@@ -178,235 +142,61 @@ struct TurnBlockView: View {
         .contentShape(Rectangle())
     }
 
-    /// Phones keep the outcome, step count, and code totals visible. Tool
-    /// families and changed-file names remain one tap away inside the fold.
-    private var compactHeader: some View {
-        // “Worked” is subheadline-sized while its counts are footnotes. Align
-        // their baselines rather than the tops of two different font boxes.
-        FlowLayout(spacing: 6, alignment: .firstTextBaseline) {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                chevron
-                Text(turn.isLive ? "Working" : "Worked")
-                    .font(.subheadline.weight(.medium))
-            }
-            .fixedSize()
-
-            if !counters.isEmpty {
-                Text(counters)
-                    .font(.footnote)
-                    .fixedSize()
-            }
-
-            failureLabel
-            lineStats
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private var singleLineHeader: some View {
-        HStack(spacing: 6) {
-            chevron
-
-            // Everything on this line is intrinsically sized, so a long turn
-            // on a narrow screen used to make the header wider than the
-            // transcript itself — and because a vertical ScrollView centers
-            // content it can't fit, that dragged every paragraph below the
-            // fold off the left edge. Fitting is now the layout's job: the
-            // glyphs go first, because a symbol says the least per pixel of
-            // anything here, and the numbers are what the fold is for.
-            ViewThatFits(in: .horizontal) {
-                summary(glyphs: glyphLimit)
-                summary(glyphs: 2)
-                summary(glyphs: 0)
-                compressedSummary
-            }
-            .layoutPriority(1)
-
-            Spacer(minLength: 6)
-
-            trailingDetail
-        }
-    }
-
-    /// At an accessibility type size no arrangement of one line fits — the
-    /// stats alone can take half the width — and squeezing it turns "Worked"
-    /// into "Wo…" and the counters into a lone separator. So it wraps
-    /// instead: the fold is metadata, and metadata is allowed a second line.
-    /// The glyphs sit this one out because they are drawn at a fixed 11pt and
-    /// read as specks beside text this large, and so does the edited-file
-    /// name, which the footer's chips give in full anyway.
-    private var wrappedHeader: some View {
-        FlowLayout(spacing: 6) {
-            // One subview, so the chevron can never be left stranded on a
-            // line of its own above the word it points at.
-            HStack(spacing: 6) {
-                chevron
-                Text(turn.isLive ? "Working" : "Worked")
-                    .font(.subheadline.weight(.medium))
-            }
-            .fixedSize()
-
-            if !counters.isEmpty {
-                Text(counters)
-                    .font(.footnote)
-                    .fixedSize()
-            }
-
-            if turn.failureCount > 0 {
-                Text("· \(turn.failureCount) failed")
-                    .font(.footnote)
-                    .foregroundStyle(OS1VisualStyle.redInk)
-                    .fixedSize()
-            }
-
-            if !turn.lineStats.isEmpty {
-                LineStatsView(stats: turn.lineStats)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
     private var chevron: some View {
-        Image(systemName: "chevron.down")
+        Image(systemName: "chevron.right")
             .font(.system(size: 10, weight: .semibold))
-            .foregroundStyle(OS1VisualStyle.textFaint)
-            .rotationEffect(.degrees(state.expanded ? 0 : -90))
+            .rotationEffect(.degrees(state.expanded ? 90 : 0))
     }
 
-    /// What the turn did, at a given glyph budget. Rigid by construction —
-    /// `ViewThatFits` picks between these by their ideal width, so a flexible
-    /// child here would report the width of its untruncated text and make
-    /// every candidate look too big.
-    private func summary(glyphs: Int) -> some View {
-        HStack(spacing: 6) {
-            Text(turn.isLive ? "Working" : "Worked")
-                .font(.subheadline.weight(.medium))
-                .fixedSize()
-
-            if glyphs > 0, !turn.families.isEmpty {
-                HStack(spacing: 5) {
-                    ForEach(turn.families.prefix(glyphs), id: \.self) { family in
-                        Image(systemName: family.symbol)
-                            .font(.system(size: 11))
-                    }
+    /// The counts the header used to carry, opening the fold: "5 steps",
+    /// failures in red, and the lines the work moved.
+    @ViewBuilder
+    private var foldSummary: some View {
+        if !turn.foldCounts.isEmpty || turn.failureCount > 0 || !turn.lineStats.isEmpty {
+            FlowLayout(spacing: 6, alignment: .firstTextBaseline) {
+                if !turn.foldCounts.isEmpty {
+                    Text(turn.foldCounts)
+                        .foregroundStyle(OS1VisualStyle.textFaint)
+                        .fixedSize()
                 }
-                .foregroundStyle(OS1VisualStyle.textFaint)
-                .fixedSize()
+                if turn.failureCount > 0 {
+                    Text("\(turn.failureCount) failed")
+                        .foregroundStyle(OS1VisualStyle.redInk)
+                        .fixedSize()
+                }
+                if !turn.lineStats.isEmpty {
+                    LineStatsView(stats: turn.lineStats)
+                }
             }
-
-            Text(counters)
-                .font(.footnote)
-                .fixedSize()
-
-            failureLabel
-        }
-    }
-
-    /// The last resort, and the only summary with any give in it: a narrow
-    /// window with nothing left to trade away. The counters yield first —
-    /// they are the one piece a reader can do without — and failures hold
-    /// their width to the end, because a "1 failed" cut down to "1 fa…"
-    /// would be worse than not having said it.
-    private var compressedSummary: some View {
-        HStack(spacing: 6) {
-            Text(turn.isLive ? "Working" : "Worked")
-                .font(.subheadline.weight(.medium))
-                .lineLimit(1)
-                .layoutPriority(1)
-
-            Text(counters)
-                .font(.footnote)
-                .lineLimit(1)
-
-            failureLabel
-                .layoutPriority(2)
-        }
-    }
-
-    @ViewBuilder
-    private var failureLabel: some View {
-        if turn.failureCount > 0 {
-            Text("· \(turn.failureCount) failed")
-                .font(.footnote)
-                .foregroundStyle(OS1VisualStyle.redInk)
-                .fixedSize()
-        }
-    }
-
-    /// "· 12s · 5 steps" — omitted pieces collapse rather than leaving
-    /// stray separators.
-    private var counters: String {
-        var parts: [String] = []
-        if let duration = turn.duration, let label = TranscriptFormat.duration(duration) {
-            parts.append(label)
-        }
-        if turn.toolCount > 0 {
-            parts.append("\(turn.toolCount) step\(turn.toolCount == 1 ? "" : "s")")
-        }
-        return parts.isEmpty ? "" : "· " + parts.joined(separator: " · ")
-    }
-
-    /// While a collapsed fold is live, what it is doing right now; once it
-    /// settles, what it changed. Line stats hold their space, the file names
-    /// truncate — a count is useless truncated, a filename still reads.
-    @ViewBuilder
-    private var trailingDetail: some View {
-        if state.expanded {
-            lineStats
-        } else if turn.isLive, turn.hasNarration, let preview = turn.livePreview {
-            HStack(spacing: 6) {
-                Text(preview)
-                    .font(.system(.caption, design: .monospaced))
-                    .foregroundStyle(OS1VisualStyle.textFaint)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                lineStats
-            }
-        } else if turn.touchedFiles.isEmpty {
-            lineStats
-        } else {
-            // A name cut down to "….ts" is noise wearing a filename's
-            // clothes, and the footer's chips name every file anyway. So
-            // it shows whole, shows head-truncated while that still
-            // reads, or steps aside for the counts.
-            ViewThatFits(in: .horizontal) {
-                editedFiles(width: nil)
-                editedFiles(width: 72)
-                lineStats
-            }
-        }
-    }
-
-    private func editedFiles(width: CGFloat?) -> some View {
-        HStack(spacing: 6) {
-            Text(TranscriptFormat.editedFiles(turn.touchedFiles))
-                .font(.system(.caption, design: .monospaced))
-                .foregroundStyle(OS1VisualStyle.textFaint)
-                .lineLimit(1)
-                .truncationMode(.head)
-                .frame(width: width, alignment: .trailing)
-            lineStats
-        }
-    }
-
-    @ViewBuilder
-    private var lineStats: some View {
-        if !turn.lineStats.isEmpty {
-            LineStatsView(stats: turn.lineStats)
-                .layoutPriority(1)
+            .font(.footnote)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
         }
     }
 
     private var accessibilityLabel: String {
-        var parts = [turn.isLive ? "Working" : "Worked"]
-        if turn.toolCount > 0 {
-            parts.append("\(turn.toolCount) step\(turn.toolCount == 1 ? "" : "s")")
-        }
-        if let duration = turn.duration, let label = TranscriptFormat.duration(duration) {
-            parts.append(label)
-        }
-        if turn.failureCount > 0 { parts.append("\(turn.failureCount) failed") }
-        return parts.joined(separator: ", ")
+        turn.headerTitle
+    }
+}
+
+extension WorkTurn {
+    /// A settled turn's duration, as the header shows it.
+    var durationLabel: String? {
+        guard !isLive, let duration else { return nil }
+        return TranscriptFormat.duration(duration)
+    }
+
+    /// "Worked for 12s", or "Working" while the turn runs.
+    var headerTitle: String {
+        if isLive { return "Working" }
+        return durationLabel.map { "Worked for \($0)" } ?? "Worked"
+    }
+
+    /// "5 steps", or "2 messages" for a fold with narration and no tools.
+    var foldCounts: String {
+        if toolCount > 0 { return "\(toolCount) step\(toolCount == 1 ? "" : "s")" }
+        let messages = items.filter { if case .message = $0 { true } else { false } }.count
+        return messages > 0 ? "\(messages) message\(messages == 1 ? "" : "s")" : ""
     }
 }
 
@@ -418,6 +208,9 @@ struct TurnBlockView: View {
 /// another makes a reader open two things to see one.
 struct TurnStepsView: View {
     let items: [TurnItem]
+    /// A loop fold's status steps by entry id (`LoopWorkRows`), drawn as
+    /// one quiet line or, folded into an earlier one, not at all.
+    var statuses: [String: FoldStatus.Step] = [:]
     let sessionId: String
     var worktreeDir: String?
     let isLive: Bool
@@ -433,48 +226,61 @@ struct TurnStepsView: View {
 
     private enum TurnSection: Identifiable {
         case message(TranscriptEntry)
+        /// Adjacent reasoning entries, one thinking step.
+        case reasoning([TranscriptEntry])
+        case status(id: String, FoldStatus)
         case tools([ToolCallItem], kind: ToolRunKind)
 
         var id: String {
             switch self {
             case .message(let entry): entry.id
+            case .reasoning(let entries): "reasoning-\(entries.first?.id ?? "empty")"
+            case .status(let id, _): id
             case .tools(let items, _): "tools-\(items.first?.id ?? "empty")"
             }
         }
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 6) {
             ForEach(sections) { section in
                 switch section {
-                case .message(let entry):
-                    if entry.isReasoning == true {
-                        ReasoningSummaryRow(
-                            entry: entry,
-                            isActive: entry.id == activeReasoningId
+                case .status(_, let status):
+                    ProgressStatusLine(status: status)
+                case .reasoning(let entries):
+                    // "Tool calls · Open" opens thinking too, as on the web.
+                    ReasoningStepRow(
+                        entries: entries,
+                        isActive: activeReasoningId.map { id in
+                            entries.contains { $0.id == id }
+                        } ?? false,
+                        state: expansionState(
+                            "reasoning-\(entries[0].id)",
+                            rendersToolCallsInPlace
                         )
+                    )
+                case .message(let entry):
+                    // Narration is prose to read, just like the final answer.
+                    // The fold and its indent distinguish it; only tool rows
+                    // keep the dimmed treatment.
+                    MarkdownBody(entry.text)
+                        .environment(\.transcriptAnchorEntryId, entry.id)
                         .padding(.trailing, 16)
-                    } else {
-                        // Narration is prose to read, just like the final answer.
-                        // The fold and its indent distinguish it; only tool rows
-                        // keep the dimmed treatment.
-                        MarkdownBody(entry.text)
-                            .environment(\.transcriptAnchorEntryId, entry.id)
-                            .padding(.trailing, 16)
-                    }
                 case .tools(let calls, let kind):
                     if showsTools {
                         if rendersToolCallsInPlace {
                             // Nothing left to disclose: a grouped row and its
                             // indent would only wrap rows already on screen.
                             // Each call still owns its own body.
-                            ForEach(calls) { item in
-                                ToolCallRow(
-                                    item: item,
-                                    sessionId: sessionId,
-                                    worktreeDir: worktreeDir,
-                                    state: expansionState(item.id, item.hasFeaturedMedia)
-                                )
+                            VStack(alignment: .leading, spacing: ToolRowMetrics.rowSpacing) {
+                                ForEach(calls) { item in
+                                    ToolCallRow(
+                                        item: item,
+                                        sessionId: sessionId,
+                                        worktreeDir: worktreeDir,
+                                        state: expansionState(item.id, item.hasFeaturedMedia)
+                                    )
+                                }
                             }
                         } else {
                             ToolRunView(
@@ -483,10 +289,11 @@ struct TurnStepsView: View {
                                 worktreeDir: worktreeDir,
                                 state: expansionState("run-\(calls[0].id)", false),
                                 isLive: isLive,
-                                // A run of one has nothing to fold: "1 step"
-                                // hides a call behind a tap and says less
-                                // than the call's own row does.
-                                isCompact: kind == .compact && calls.count > 1,
+                                // Even a run of one folds: "Ran 1 command"
+                                // reads as part of the conversation, where the
+                                // call's own row dumped the tool name and its
+                                // whole command between two messages.
+                                isCompact: kind == .compact,
                                 expansionState: expansionState
                             )
                         }
@@ -498,15 +305,9 @@ struct TurnStepsView: View {
 
     /// The thinking still under way: the turn's newest message, while it is
     /// thinking (web: `activeReasoning`). Once narration follows it, that
-    /// thought is over and keeps no live label above the prose after it.
+    /// thought is over and its label stops shimmering.
     private var activeReasoningId: String? {
-        guard isLive else { return nil }
-        let lastMessage = items.reversed().lazy.compactMap { item -> TranscriptEntry? in
-            guard case .message(let entry) = item else { return nil }
-            return entry
-        }.first
-        guard let lastMessage, lastMessage.isReasoning == true else { return nil }
-        return lastMessage.id
+        ThinkingStep.activeReasoningId(in: items, isLive: isLive)
     }
 
     private var sections: [TurnSection] {
@@ -514,7 +315,19 @@ struct TurnStepsView: View {
         for item in items {
             switch item {
             case .message(let entry):
-                sections.append(.message(entry))
+                switch statuses[entry.id] {
+                case .shown(let status): sections.append(.status(id: entry.id, status))
+                // Folded into an earlier step: the calls either side join one run.
+                case .folded: break
+                case nil where entry.isReasoning == true:
+                    if case .reasoning(var entries) = sections.last {
+                        entries.append(entry)
+                        sections[sections.count - 1] = .reasoning(entries)
+                    } else {
+                        sections.append(.reasoning([entry]))
+                    }
+                case nil: sections.append(.message(entry))
+                }
             case .tool(let call):
                 let kind = runKind(call)
                 if let last = sections.last,
@@ -553,8 +366,8 @@ struct TurnStepsView: View {
 
 /// What kind of run a consecutive stretch of tool calls forms.
 private enum ToolRunKind: Equatable {
-    /// Routine calls — shell, reads, searches, edits — behind one "N steps"
-    /// line.
+    /// Routine calls (shell, reads, searches, edits) behind one summary
+    /// line: "Ran 3 commands, read 2 files".
     case compact
     /// Stands on its own: an asset write, anything with media — a row whose
     /// content the fold would hide rather than summarize.
@@ -578,41 +391,56 @@ private struct ToolRunView: View {
 
     var body: some View {
         if isCompact {
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: ToolRowMetrics.rowSpacing) {
                 Button {
                     withAnimation(.snappy(duration: 0.2, extraBounce: 0)) {
                         state.toggle()
                     }
                 } label: {
-                    HStack(spacing: 7) {
-                        Image(systemName: "square.stack")
-                            .font(.system(size: 10))
-                            .foregroundStyle(OS1VisualStyle.textFaint)
-                            .frame(width: 18)
-                        // Just the count. Which tools ran is what the row is
-                        // folding away, and one tap puts every step back with
-                        // its own glyph, so naming them here only asks to be
-                        // read twice. The names stay in the accessibility
-                        // label, where the count alone would say nothing.
-                        Text("\(items.count) step\(items.count == 1 ? "" : "s")")
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(OS1VisualStyle.textDim)
-                            .lineLimit(1)
-                        // What the count cannot say: a run that edited files
-                        // moved lines. Summed from the rows themselves, so
-                        // opening the run adds up to what was on it.
-                        if !stats.isEmpty {
-                            LineStatsView(stats: stats)
+                    HStack(alignment: .firstTextBaseline, spacing: ToolRowMetrics.iconSpacing) {
+                        // Open, the row heads the steps under it, so it
+                        // takes the chevron rather than a stack of what is
+                        // already on screen (as on the web).
+                        ToolRowIcon(
+                            symbol: state.expanded ? "chevron.down" : "rectangle.stack"
+                        )
+                        // What the run did, as a sentence: "Ran 3 commands,
+                        // read 2 files". Which calls those were is what the
+                        // row folds away; one tap puts each back with its own
+                        // glyph. The tool names stay in the accessibility
+                        // label.
+                        // A run of one says what it is doing in its own
+                        // title, so that title shimmers while it runs.
+                        Group {
+                            if shimmersTitle {
+                                ShimmerText(summaryTitle)
+                            } else {
+                                Text(summaryTitle)
+                                    .foregroundStyle(OS1VisualStyle.textDim)
+                            }
                         }
-                        // Folded, the count alone hides what the run is
-                        // waiting on, so a long build looked stalled. Name
-                        // the step still running.
+                        .font(.subheadline.weight(.medium))
+                        .lineLimit(1)
+                        .layoutPriority(1)
+                        // What the sentence cannot say: a run that edited
+                        // files moved lines. Summed from the rows themselves,
+                        // so opening the run adds up to what was on it.
+                        if !stats.isEmpty {
+                            LineStatsView(stats: stats, font: ToolRowMetrics.metaFont)
+                        }
+                        // Folded, the sentence alone hides what the run is
+                        // waiting on, so a long build looked stalled. Say
+                        // what the running step is doing, in words; opening
+                        // the run shows the command itself.
+                        // The shimmer is the sign it is still going.
                         if let runningStep {
-                            Text(runningStep.presentation.stepLabel)
-                                .font(.system(.caption, design: .monospaced))
-                                .foregroundStyle(OS1VisualStyle.textFaint)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
+                            ShimmerText(
+                                runningStep.presentation.family.activityLabel,
+                                base: OS1VisualStyle.textFaint
+                            )
+                            .font(.footnote)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
                         }
                         Spacer(minLength: 4)
                         if mediaCount > 0 {
@@ -627,24 +455,15 @@ private struct ToolRunView: View {
                                 .foregroundStyle(OS1VisualStyle.redInk)
                                 .fixedSize()
                         }
-                        if isLive, items.contains(where: \.isPending) {
-                            ProgressView()
-                                .controlSize(.mini)
-                        }
                     }
-                    #if os(iOS)
-                    .frame(minHeight: 44)
-                    #else
-                    .padding(.vertical, 2)
-                    #endif
-                    .contentShape(Rectangle())
+                    .toolRowFrame()
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(accessibilityLabel)
                 .accessibilityHint(state.expanded ? "Hide the steps" : "Show the steps")
 
                 if state.expanded {
-                    VStack(alignment: .leading, spacing: 4) {
+                    VStack(alignment: .leading, spacing: ToolRowMetrics.rowSpacing) {
                         ForEach(items) { item in
                             ToolCallRow(
                                 item: item,
@@ -654,7 +473,9 @@ private struct ToolRunView: View {
                             )
                         }
                     }
-                    .padding(.leading, 20)
+                    // A small step in, so the calls read as the run's own
+                    // without spending a phone's width on a deep indent.
+                    .padding(.leading, ToolRowMetrics.nestedIndent)
                     .transition(.opacity)
                 }
             }
@@ -682,10 +503,20 @@ private struct ToolRunView: View {
         }.joined(separator: " · ")
     }
 
+    private var summaryTitle: String {
+        let title = WorkSummary.title(items)
+        return title.isEmpty ? "\(items.count) step\(items.count == 1 ? "" : "s")" : title
+    }
     private var failureCount: Int { items.filter(\.isError).count }
+    /// A run of one already says what it is doing, and its shimmering title
+    /// says it is still going.
     private var runningStep: ToolCallItem? {
-        guard isLive, !state.expanded else { return nil }
+        guard isLive, !state.expanded, items.count > 1 else { return nil }
         return items.last(where: \.isPending)
+    }
+    /// Open, each running step shimmers in its own row instead.
+    private var shimmersTitle: Bool {
+        isLive && !state.expanded && items.count == 1 && items.contains(where: \.isPending)
     }
     private var stats: ToolLineStats {
         items.reduce(ToolLineStats()) { $0 + ($1.presentation.lineStats ?? ToolLineStats()) }
@@ -699,7 +530,7 @@ private struct ToolRunView: View {
     private var mediaCount: Int { media.count }
     private var mediaLabel: String { media.label }
     private var accessibilityLabel: String {
-        var parts = ["\(items.count) grouped steps", label]
+        var parts = [items.count == 1 ? "1 grouped step" : "\(items.count) grouped steps", label]
         if !stats.isEmpty {
             parts.append("plus \(stats.additions), minus \(stats.deletions)")
         }
@@ -752,41 +583,23 @@ struct TurnFooterView: View {
     /// "Duplicate from here", as on the web footer's ⋯.
     var onFork: (() -> Void)? = nil
 
-    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.openPanel) private var openPanel
+    /// The changed file picked from the ⋯ menu, shown as its diff.
+    @State private var diffFile: TouchedFile?
 
-    /// How many chips a footer draws before it points at the whole list
-    /// instead. A refactor can touch thirty files, and thirty wrapped chips
-    /// would bury the answer they belong to.
-    private static let chipLimit = 8
-
-    /// A phone chip carries a name and its ± counts, so two rarely share a
-    /// line and four became a column under every answer. One name plus the
-    /// count of the rest keeps the footer to a single row, matching the web.
-    private static let phoneChipLimit = 1
-
-    private var chipLimit: Int {
-        horizontalSizeClass == .compact ? Self.phoneChipLimit : Self.chipLimit
-    }
-
-    /// Assets come first and are never cut. A touched file is named in the
-    /// Changes list too, so the chip is a shortcut; a scratch file the turn
-    /// wrote is named nowhere else in the transcript, so the chip is the
-    /// only way to it.
-    private var shownFiles: [TouchedFile] {
-        Array(footer.files.prefix(max(0, chipLimit - footer.assets.count)))
-    }
-
-    private var hiddenFileCount: Int {
-        footer.files.count - shownFiles.count
-    }
+    /// How many changed files the ⋯ menu lists before pointing at the rest.
+    private static let menuFileLimit = 20
 
     @State private var copied = false
 
     var body: some View {
-        // One wrapped row, as the web's TurnFooter: how long the turn took,
-        // copy and ⋯ (when, which model, every changed file), then the
-        // assets and touched files. The model name lives in the menu, so
-        // the row under every answer stays short.
+        // One short row: how long the turn took, copy and ⋯ (when, which
+        // model, every changed file), then the files the turn wrote to its
+        // scratch folder. Touched files used to follow as chips, one named
+        // and "+4 more", which on a phone took a second line under every
+        // answer; the ⋯ menu lists them and opens each diff, and the
+        // Changes tab has the whole set. Assets keep their chips: they are
+        // the result, and named nowhere else in the transcript.
         FlowLayout(spacing: 6, alignment: .center) {
             if let duration = footer.duration,
                let label = TranscriptFormat.duration(duration) {
@@ -836,11 +649,23 @@ struct TurnFooterView: View {
                 }
                 if !footer.files.isEmpty {
                     Section("Changed files") {
-                        ForEach(footer.files.prefix(20)) { file in
-                            Text(verbatim: "\(file.basename)  +\(file.additions) −\(file.deletions)")
+                        ForEach(footer.files.prefix(Self.menuFileLimit)) { file in
+                            Button {
+                                diffFile = file
+                            } label: {
+                                Text(verbatim: "\(file.basename)  +\(file.additions) −\(file.deletions)")
+                            }
+                            .disabled(file.hunks.isEmpty)
                         }
-                        if footer.files.count > 20 {
-                            Text(verbatim: "+\(footer.files.count - 20) more")
+                        if footer.files.count > Self.menuFileLimit || openPanel.isAvailable {
+                            Button {
+                                openPanel(.changes(sessionId: sessionId))
+                            } label: {
+                                Text(footer.files.count > Self.menuFileLimit
+                                    ? "+\(footer.files.count - Self.menuFileLimit) more"
+                                    : "All changes")
+                            }
+                            .disabled(!openPanel.isAvailable)
                         }
                     }
                 }
@@ -857,23 +682,17 @@ struct TurnFooterView: View {
             ForEach(footer.assets, id: \.self) { path in
                 AssetChipView(sessionId: sessionId, path: path)
             }
-            ForEach(shownFiles) { file in
-                FileChipView(file: file)
-            }
-            if hiddenFileCount > 0 {
-                MoreFilesChipView(
-                    sessionId: sessionId,
-                    count: hiddenFileCount
-                )
-            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .sheet(item: $diffFile) { file in
+            FileDiffSheet(file: file)
+        }
         .padding(.top, 1)
         .padding(.bottom, 2)
     }
 }
 
-/// The one shell the footer's three chips share, so a change to the surface
+/// The one shell the footer's chips share, so a change to the surface
 /// can never leave a footer wearing two generations of chip at once. The web
 /// keeps the same promise with a single `CHIP` class string.
 ///
@@ -892,87 +711,6 @@ private extension View {
             .padding(.trailing, trailing)
             .padding(.vertical, 4)
             .background(OS1VisualStyle.chipFill, in: SquircleCapsule())
-    }
-}
-
-/// The files the footer didn't have room to name, as one chip that opens all
-/// of them. A cut that admits how much it cut and where the rest went.
-struct MoreFilesChipView: View {
-    let sessionId: String
-    let count: Int
-
-    @Environment(\.openPanel) private var openPanel
-
-    var body: some View {
-        Button {
-            openPanel(.changes(sessionId: sessionId))
-        } label: {
-            Text("+\(count) more")
-                .font(.caption)
-                .foregroundStyle(OS1VisualStyle.textDim)
-                .footerChip(leading: 9, trailing: 9)
-        }
-        .buttonStyle(.plain)
-        // The Mac app installs no handler; a chip that does nothing when
-        // tapped is worse than one that plainly can't be.
-        .disabled(!openPanel.isAvailable)
-        .accessibilityLabel("\(count) more files")
-        .accessibilityHint("Opens everything this session changed")
-    }
-}
-
-/// One touched file: its language mark, the basename, and its ±.
-///
-/// Tapping opens what actually changed. On a phone the chips are the only
-/// place a turn's edits are named, and a name without a diff is a dead end.
-struct FileChipView: View {
-    let file: TouchedFile
-    @State private var showingDiff = false
-
-    var body: some View {
-        Button {
-            guard !file.hunks.isEmpty else { return }
-            showingDiff = true
-        } label: {
-            chip
-        }
-        .buttonStyle(.plain)
-        .disabled(file.hunks.isEmpty)
-        .sheet(isPresented: $showingDiff) {
-            FileDiffSheet(file: file)
-        }
-    }
-
-    private var chip: some View {
-        HStack(spacing: 6) {
-            ExtBadge(name: file.basename)
-            Text(file.basename)
-                .font(.caption)
-                .foregroundStyle(OS1VisualStyle.textDim)
-                .lineLimit(1)
-            if file.additions > 0 || file.deletions > 0 {
-                LineStatsView(
-                    stats: ToolLineStats(
-                        additions: file.additions,
-                        deletions: file.deletions
-                    ),
-                    font: .caption.weight(.medium)
-                )
-            }
-        }
-        .footerChip(leading: 4, trailing: 8)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(Text(verbatim: file.path))
-        .accessibilityValue(Text(changeSummary))
-    }
-
-    /// The counts as words. `.combine` would otherwise read the ± glyphs, and
-    /// the label above replaces them with the path to say WHICH file this is.
-    private var changeSummary: String {
-        var parts: [String] = []
-        if file.additions > 0 { parts.append("\(file.additions) added") }
-        if file.deletions > 0 { parts.append("\(file.deletions) removed") }
-        return parts.joined(separator: ", ")
     }
 }
 

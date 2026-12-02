@@ -1,5 +1,5 @@
 import { getConfigAsync } from "./config";
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -63,6 +63,11 @@ beforeAll(async () => {
   );
   const codexAccounts = await import("./codex-accounts");
   priorCodexHome = codexAccounts.__setCodexHomeForTest(home);
+});
+
+afterEach(async () => {
+  // Finish write-throughs before the next test replaces the on-disk fixture.
+  await (await import("./pr-cache")).flushPrCacheSnapshot();
 });
 
 afterAll(async () => {
@@ -631,6 +636,9 @@ describe("getAllSessions", () => {
   });
 
   it("removes a submitted review from the cached sidebar request immediately", async () => {
+    // An earlier test's cache mutation persists the snapshot asynchronously;
+    // let it land before seeding, or its rename overwrites this file.
+    await (await import("./pr-cache")).flushPrCacheSnapshot();
     writeFileSync(
       join(home, ".opensession-pr-cache.json"),
       JSON.stringify({
@@ -695,6 +703,7 @@ describe("getAllSessions", () => {
   });
 
   it("drops withdrawn review requests from the cached sidebar state immediately", async () => {
+    await (await import("./pr-cache")).flushPrCacheSnapshot();
     writeFileSync(
       join(home, ".opensession-pr-cache.json"),
       JSON.stringify({

@@ -1,8 +1,25 @@
+import * as stylex from "@stylexjs/stylex";
+import { card, HOVER_CARD_SHELL } from "../ui/hover-card";
+import { sx } from "../ui/sx";
 import React, { useState } from "react";
 import type { OsReview, SupportThread, UnifiedSession } from "../lib/types";
 import type { ReviewQueueItem } from "../lib/review-queue";
 import { relativeTime, type OpenPr } from "../lib/api";
 import { CAP_LABEL } from "../lib/cap-label";
+import type { StyleXStyles } from "@stylexjs/stylex";
+import {
+  color,
+  corner,
+  geometry,
+  leading,
+  media,
+  opacity,
+  radius,
+  space,
+  stroke,
+  text,
+  weight,
+} from "../ui/tokens.stylex";
 import { providerFromUrl } from "../lib/provider";
 import { osReviewText, refTone, type PrTone } from "../lib/pr-refs";
 import { prChipClass } from "../lib/pr-tone-classes";
@@ -11,6 +28,86 @@ import { plainThreadUrl } from "./PlainThreadPanel";
 import { IconArrowUpRight, IconGitMerge } from "./icons";
 import { Popover } from "../ui/popover";
 import { pointerCanHover } from "../lib/pointer";
+
+const styles = stylex.create({
+  link: {
+    display: "inline-flex",
+    flexShrink: 0,
+    alignItems: "center",
+    gap: space.s2,
+    fontSize: text.label,
+    lineHeight: leading.small,
+    color: {
+      default: color.dim,
+      ":hover": { default: null, [media.hover]: color.fg },
+    },
+    textDecorationLine: "none",
+  },
+  quiet: { opacity: opacity.quiet },
+  chipState: {
+    marginLeft: space.s6,
+    fontWeight: weight.medium,
+    opacity: opacity.quiet,
+  },
+  footer: {
+    marginTop: space.s14,
+    display: "flex",
+    minWidth: 0,
+    alignItems: "center",
+    gap: space.s8,
+  },
+  time: {
+    marginLeft: "auto",
+    flexShrink: 0,
+    fontSize: text.meta,
+    fontWeight: weight.regular,
+    color: color.faint,
+  },
+  green: { color: color.green },
+  red: { color: color.red },
+  yellow: { color: color.yellow },
+  blue: { color: color.blue },
+  dim: { color: color.dim },
+  faint: { color: color.faint },
+  headLead: {
+    minWidth: 0,
+    flex: "1 1 0%",
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+    fontSize: text.meta,
+    fontWeight: weight.regular,
+    color: color.dim,
+  },
+  headTail: { flexShrink: 0, fontSize: text.meta, fontWeight: weight.regular },
+  mark: { display: "flex", flexShrink: 0, alignItems: "center" },
+  dot: {
+    width: geometry.dotInline,
+    height: geometry.dotInline,
+    borderRadius: radius.pill,
+  },
+  dotAttention: { backgroundColor: color.yellow },
+  dotQuiet: { backgroundColor: color.faint },
+  labels: {
+    marginTop: space.s8,
+    display: "flex",
+    flexWrap: "wrap",
+    gap: space.s4,
+  },
+  label: {
+    borderRadius: radius.sm,
+    ["cornerShape"]: corner.squircle,
+    borderStyle: "solid",
+    borderWidth: stroke.hairline,
+    borderColor: color.line,
+    backgroundColor: color.page,
+    paddingInline: space.s6,
+    paddingBlock: space.s2,
+    fontSize: text.meta,
+    fontWeight: weight.regular,
+    color: color.dim,
+  },
+});
 
 /**
  * Hover cards for the sidebar's rows.
@@ -27,8 +124,7 @@ import { pointerCanHover } from "../lib/pointer";
  *  positioning, collision flip, arrow, dwell) is ui/popover's, and so is the
  *  corner now: the card used to override it a step tighter than the menus it
  *  sits beside, which is a difference nobody meant. */
-const ROW_CARD_CLASS =
-  "w-[min(300px,calc(100vw-24px))] px-[13px] pt-[11px] pb-3";
+const ROW_CARD_CLASS = HOVER_CARD_SHELL;
 
 /**
  * The one popup every sidebar row's hover card is drawn in: to the row's
@@ -109,11 +205,11 @@ export function useRowHoverCard(
 export function CardRows({ rows }: { rows: Array<[string, React.ReactNode]> }) {
   if (rows.length === 0) return null;
   return (
-    <div className="mt-[9px] flex flex-col gap-[3px]">
+    <div {...stylex.props(card.facts)}>
       {rows.map(([label, value], i) => (
-        <div className="flex gap-2 text-meta leading-[1.35]" key={i}>
-          <span className="w-[74px] shrink-0 text-faint">{label}</span>
-          <span className="min-w-0 truncate text-dim">{value}</span>
+        <div {...stylex.props(card.fact)} key={i}>
+          <span {...stylex.props(card.factLabel)}>{label}</span>
+          <span {...stylex.props(card.factValue)}>{value}</span>
         </div>
       ))}
     </div>
@@ -122,9 +218,8 @@ export function CardRows({ rows }: { rows: Array<[string, React.ReactNode]> }) {
 
 /**
  * The "open this somewhere else" link every card ends on. The app ships no
- * Tailwind Preflight (see styles/tailwind.css), so a bare `<a>` keeps the UA's
- * underline and `legacy.css`'s accent link colour — which is why this has to
- * say `no-underline` out loud, and why every card must go through it rather
+ * CSS reset, so a bare `<a>` keeps the UA's underline and base.css's accent
+ * link colour — which is why this has to turn the underline off out loud, and why every card must go through it rather
  * than hand-rolling an anchor and forgetting to. The leaving arrow belongs to
  * the link, not to each caller's label: as a raw "↗" glyph it carried its own
  * font's side bearings and sat off-centre beside the text.
@@ -144,10 +239,10 @@ export function CardLink({
       target="_blank"
       rel="noopener noreferrer"
       title={title}
-      className="inline-flex shrink-0 items-center gap-0.5 text-xs text-dim no-underline hover:text-fg"
+      {...stylex.props(styles.link)}
     >
       {children}
-      <IconArrowUpRight size={15} className="opacity-70" />
+      <IconArrowUpRight size={20} {...stylex.props(styles.quiet)} />
     </a>
   );
 }
@@ -167,10 +262,14 @@ export function CardPrChip({
   url,
   number,
   tone,
+  state,
 }: {
   url: string;
   number?: number | null;
   tone: PrTone;
+  /** A settled PR's state ("merged", "closed") read after the number, the
+   *  way "Merge #128" reads the action first: one pill, nothing beside it. */
+  state?: string;
 }) {
   return (
     <a
@@ -182,8 +281,11 @@ export function CardPrChip({
     >
       {/* Cap band, so the number centres on the chip the way the action
 			    button beside it centres its word. */}
-      <span className={CAP_LABEL}>{number != null ? `#${number}` : "PR"}</span>
-      <IconArrowUpRight size={15} className="opacity-70" />
+      <span className={CAP_LABEL}>
+        {number != null ? `#${number}` : "PR"}
+        {state && <span {...stylex.props(styles.chipState)}>{state}</span>}
+      </span>
+      <IconArrowUpRight size={20} {...stylex.props(styles.quiet)} />
     </a>
   );
 }
@@ -197,6 +299,7 @@ export function CardFooter({
   children,
   time,
   timeTitle,
+  xstyle,
 }: {
   /** Leading content — the CardLink, and for the workspace card its action. */
   children?: React.ReactNode;
@@ -204,19 +307,18 @@ export function CardFooter({
    *  its content rather than on an empty strip's top margin. */
   time?: string;
   timeTitle?: string;
+  /** Overrides the top margin, e.g. after a list whose rows pad themselves. */
+  xstyle?: StyleXStyles;
 }) {
   // Not `!children`: a caller's children are a live array whose entries are
   // all conditional, so a footer with nothing to show still arrives truthy.
   // Children.toArray drops exactly the ones that render nothing.
   if (React.Children.toArray(children).length === 0 && !time) return null;
   return (
-    <div className="mt-3.5 flex min-w-0 items-center gap-2">
+    <div {...stylex.props(styles.footer, xstyle)}>
       {children}
       {time && (
-        <span
-          className="ml-auto shrink-0 text-meta text-faint"
-          title={timeTitle}
-        >
+        <span {...stylex.props(styles.time)} title={timeTitle}>
           {time}
         </span>
       )}
@@ -237,13 +339,13 @@ export function CardFooter({
 export function osReviewLabel(review: OsReview): React.ReactNode {
   const tone =
     review.verdict === "approve"
-      ? "text-green"
+      ? styles.green
       : review.verdict === "request_changes"
-        ? "text-red"
-        : "text-dim";
+        ? styles.red
+        : styles.dim;
   return (
     <span
-      className={review.stale ? "text-faint" : tone}
+      {...stylex.props(review.stale ? styles.faint : tone)}
       title={
         review.stale
           ? `Reviewed ${relativeTime(review.at)}, on a commit this branch has moved past`
@@ -262,10 +364,14 @@ export function checksLabel(
 ): React.ReactNode {
   if (!checks || checks.total === 0) return null;
   if (checks.failed > 0)
-    return <span className="text-red">{checks.failed} failing</span>;
+    return <span {...stylex.props(styles.red)}>{checks.failed} failing</span>;
   if (checks.pending > 0)
-    return <span className="text-yellow">{checks.pending} running</span>;
-  return <span className="text-green">all {checks.total} passing</span>;
+    return (
+      <span {...stylex.props(styles.yellow)}>{checks.pending} running</span>
+    );
+  return (
+    <span {...stylex.props(styles.green)}>all {checks.total} passing</span>
+  );
 }
 
 /** A status worth calling out in the card's callout strip rather than a row. */
@@ -321,46 +427,41 @@ export function PrRowCard({ item }: { item: ReviewQueueItem }) {
 
   return (
     <>
-      <div className="flex min-w-0 items-center gap-[7px]">
-        <span className="min-w-0 flex-1 truncate text-meta text-dim">
-          {pr.branch}
-        </span>
+      <div {...stylex.props(card.head)}>
+        <span {...stylex.props(styles.headLead)}>{pr.branch}</span>
         {pr.isDraft && (
-          <span className="shrink-0 text-meta text-faint">draft</span>
+          <span {...stylex.props(styles.headTail, styles.faint)}>draft</span>
         )}
-        <span className="flex shrink-0 items-center">
+        <span {...stylex.props(styles.mark)}>
           {item.bucket === "ready" ? (
-            <IconGitMerge className="text-green" size={20} />
+            <IconGitMerge {...stylex.props(styles.green)} size={20} />
           ) : (
             <span
-              className={`size-[7px] rounded-full ${
-                item.bucket === "attention" ? "bg-yellow" : "bg-faint"
-              }`}
+              {...stylex.props(
+                styles.dot,
+                item.bucket === "attention"
+                  ? styles.dotAttention
+                  : styles.dotQuiet,
+              )}
             />
           )}
         </span>
       </div>
 
-      <div className="mt-[5px] text-label font-semibold leading-[1.3]">
-        {pr.title}
-      </div>
+      <div {...stylex.props(card.title, card.afterHead)}>{pr.title}</div>
 
       {problem ? (
-        <div className="mt-[7px] rounded-md bg-accent-soft px-2 py-[5px] text-meta leading-snug text-dim">
-          {problem}
-        </div>
+        <div {...stylex.props(card.callout)}>{problem}</div>
       ) : (
         state && (
-          <div
-            className={`mt-[3px] text-meta font-medium ${TONE_TEXT[state.tone]}`}
-          >
+          <div {...stylex.props(card.status, TONE_TEXT[state.tone])}>
             {state.label}
           </div>
         )
       )}
 
       {pr.reviewActive && (
-        <div className="mt-[7px] rounded-md bg-accent-soft px-2 py-[5px] text-meta leading-snug text-dim">
+        <div {...stylex.props(card.callout)}>
           An automated review is still running.
         </div>
       )}
@@ -383,10 +484,10 @@ export function PrRowCard({ item }: { item: ReviewQueueItem }) {
 // 0..3, unset buckets as Normal); kept local so the card file doesn't import
 // the sidebar that renders it.
 const PRIORITY_META = {
-  0: { label: "Urgent", cls: "text-red" },
-  1: { label: "High", cls: "text-yellow" },
-  2: { label: "Normal", cls: "text-blue" },
-  3: { label: "Low", cls: "text-faint" },
+  0: { label: "Urgent", tone: styles.red },
+  1: { label: "High", tone: styles.yellow },
+  2: { label: "Normal", tone: styles.blue },
+  3: { label: "Low", tone: styles.faint },
 };
 
 /** The card body for a Support row. `previewText` is the ticket's equivalent
@@ -422,7 +523,7 @@ export function SupportRowCard({
     t.assignee ? (
       t.assignee.name
     ) : (
-      <span className="text-faint">unassigned</span>
+      <span {...stylex.props(styles.faint)}>unassigned</span>
     ),
   ]);
   if (session) rows.push(["Session", session.title]);
@@ -430,32 +531,25 @@ export function SupportRowCard({
 
   return (
     <>
-      <div className="flex min-w-0 items-center gap-[7px]">
-        <span className="min-w-0 flex-1 truncate text-meta text-dim">
-          {customer}
-        </span>
-        <span className={`shrink-0 text-meta ${priority.cls}`}>
+      <div {...stylex.props(card.head)}>
+        <span {...stylex.props(styles.headLead)}>{customer}</span>
+        <span {...stylex.props(styles.headTail, priority.tone)}>
           {priority.label}
         </span>
       </div>
 
-      <div className="mt-[5px] text-label font-semibold leading-[1.3]">
+      <div {...stylex.props(card.title, card.afterHead)}>
         {t.title || customer}
       </div>
 
       {preview && (
-        <div className="selectable mt-1 text-meta leading-snug text-dim line-clamp-3">
-          {preview}
-        </div>
+        <div {...sx([card.line, card.clamp3], "selectable")}>{preview}</div>
       )}
 
       {labels.length > 0 && (
-        <div className="mt-2 flex flex-wrap gap-1">
+        <div {...stylex.props(styles.labels)}>
           {labels.map((l) => (
-            <span
-              key={l.id}
-              className="rounded-sm border border-line bg-surface px-1.5 py-0.5 text-meta text-dim"
-            >
+            <span key={l.id} {...stylex.props(styles.label)}>
               {l.icon ? `${l.icon} ` : ""}
               {l.name}
             </span>

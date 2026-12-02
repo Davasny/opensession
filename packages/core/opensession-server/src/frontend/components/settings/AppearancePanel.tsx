@@ -1,7 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { IconCheck } from "../icons";
-import { fetchFeeds, type RepoInfo } from "../../lib/api";
-import { errorMessage } from "../../lib/error-message";
+import { useIsPhone } from "../../hooks/useIsPhone";
 import {
   ACCENT_THEME_OPTIONS,
   getAccentTheme,
@@ -12,19 +11,27 @@ import {
   type AccentTheme,
 } from "../../lib/accent-theme";
 import {
-  onSidebarFeedsChanged,
-  readHiddenSidebarFeeds,
-  setSidebarFeedVisible,
-} from "../../lib/sidebar-feeds";
+  getDiffPalette,
+  onDiffPaletteChanged,
+  setDiffPalette,
+  type DiffPalette,
+} from "../../lib/diff-palette";
 import {
-  onSidebarToolsChanged,
-  readHiddenSidebarTools,
-  setSidebarToolVisible,
-  toolFitsViewport,
-  SIDEBAR_TOOL_IDS,
-  SIDEBAR_TOOL_LABELS,
-} from "../../lib/sidebar-tools";
-import { useIsPhone } from "../../hooks/useIsPhone";
+  setMaterialPref,
+  useMaterialPref,
+  type MaterialPref,
+} from "../../lib/glass-pref";
+import {
+  setMinibarIconsPref,
+  useMinibarIconsPref,
+  type MinibarIconsPref,
+} from "../../lib/minibar-icons-pref";
+import {
+  setTimeFormatPref,
+  useTimeFormatPref,
+  type TimeFormatPref,
+} from "../../lib/time-format-pref";
+import { systemHourCycle } from "../../lib/timezone-region";
 import {
   getThemePref,
   effectiveTheme,
@@ -32,69 +39,76 @@ import {
   setThemePref,
   type ThemePref,
 } from "../../lib/theme";
-import type { FeedDescriptor } from "../../lib/types";
-import {
-  setFilter,
-  useSidebarFilter,
-  type SortBy,
-} from "../../lib/sidebar-filter";
-import {
-  DENSITY_OPTIONS,
-  getSidebarDensity,
-  onSidebarDensityChanged,
-  setSidebarDensity,
-  type SidebarDensity,
-} from "../../lib/sidebar-density";
-import {
-  getWsTimePref,
-  onWsTimeChanged,
-  setWsTimePref,
-  type WsTimePref,
-} from "../../lib/workspace-time";
-import {
-  PLAIN_ID,
-  SUPPORT_SURFACE_OPTIONS,
-  setSupportSurface,
-  supportSurfaceOf,
-} from "../../lib/support-surface";
 import {
   SettingCard,
-  SettingGroup,
   SettingsGroupLabel,
   SettingsSection,
 } from "../../ui/settings";
-import { Segmented, SegmentedOption } from "../../ui/segmented";
-import { InlineAlert } from "../../ui/state";
+import { RadioGroup, RadioTile } from "../../ui/radio";
 import { Switch } from "../../ui/switch";
-import { usePeople } from "../../lib/people";
-import { useCurrentUser } from "../UserPicker";
-import { useAutomationOverview } from "../../lib/automation-overview";
-import { AGENT_NAME } from "../../lib/brand";
-import { AGENT_PERSON_KEY } from "../../lib/automation-audience";
-import {
-  GROUP_BY_OPTIONS,
-  LAST_USED_TIME_OPTIONS,
-  personFilterOptions,
-  PR_FILTER_OPTIONS,
-  repoFilterOptions,
-} from "../sidebar/filter-options";
 import { Tooltip } from "../../ui/tooltip";
 import { Select, SettingRow } from "./shared";
+import * as stylex from "@stylexjs/stylex";
+import {
+  color,
+  controlHeight,
+  corner,
+  focus,
+  media,
+  motion,
+  radius,
+  space,
+  stroke,
+  text,
+  weight,
+} from "../../ui/tokens.stylex";
+import {
+  accentSwatchMarker,
+  settingsShadow,
+  settingsSize,
+  themeCardMarker,
+} from "../../lib/settings.stylex";
 
-// The look of the app, as it appears inside Settings → Preferences. These used
-// to be their own Appearance section; they are per-device choices about the
-// same surfaces Preferences already covers, so they sit here rather than one
-// nav row away.
+// The look of the app, at the top of Settings → Preferences.
+
+const STYLE_OPTIONS: { value: MaterialPref; label: string }[] = [
+  { value: "glass", label: "Glass" },
+  { value: "calm", label: "Calm" },
+  { value: "plain", label: "Plain" },
+];
+
+const STYLE_DESC: Record<MaterialPref, string> = {
+  glass: "Glossy controls and a tinted window.",
+  calm: "A tinted window with flat controls.",
+  plain: "Neutral greys, no tint.",
+};
+
+const MINIBAR_ICON_OPTIONS: { value: MinibarIconsPref; label: string }[] = [
+  { value: "flat", label: "Flat" },
+  { value: "bubbly", label: "Bubbly" },
+  { value: "bubbly-open", label: "Bubbly when open" },
+];
+
+/** "System (24-hour)": which clock System gives here, so picking it is not a
+ * guess. */
+function timeFormatOptions(): { value: TimeFormatPref; label: string }[] {
+  const system = systemHourCycle();
+  return [
+    {
+      value: "system",
+      label: system
+        ? `System (${system === "h23" ? "24-hour" : "12-hour"})`
+        : "System",
+    },
+    { value: "12h", label: "12-hour" },
+    { value: "24h", label: "24-hour" },
+  ];
+}
 
 const THEME_OPTIONS: { value: ThemePref; label: string }[] = [
   { value: "system", label: "System" },
   { value: "light", label: "Light" },
   { value: "dark", label: "Dark" },
-];
-
-const SORT_OPTIONS: { value: SortBy; label: string }[] = [
-  { value: "updated", label: "Updated" },
-  { value: "created", label: "Created" },
 ];
 
 type ThemeMockStyle = React.CSSProperties & {
@@ -135,59 +149,40 @@ const MOCK_PALETTE: Record<"light" | "dark", ThemeMockStyle> = {
 // that has to rescale with the card, not a piece of chrome on the grid.
 function ThemeMock({ tone }: { tone: "light" | "dark" }) {
   return (
-    <div
-      className="absolute inset-0 bg-(--mk-bg) pt-[15%]"
-      style={MOCK_PALETTE[tone]}
-    >
-      <div className="mb-[9px] flex flex-col items-center gap-[5px]">
-        <div className="h-1.5 w-[56%] rounded-sm bg-(--mk-pill)" />
-        <div className="h-1.5 w-[42%] rounded-sm bg-(--mk-pill) opacity-65" />
+    <div {...stylex.props(styles.mock)} style={MOCK_PALETTE[tone]}>
+      <div {...stylex.props(styles.mockTitle)}>
+        <div {...stylex.props(styles.mockPillWide)} />
+        <div {...stylex.props(styles.mockPillNarrow)} />
       </div>
-      <div className="mr-[9%] ml-[14%] flex h-[56%] flex-col gap-2 rounded-t-md bg-(--mk-panel) px-3 py-[11px]">
-        <div className="h-1.5 w-[68%] rounded-xs bg-(--mk-line)" />
-        <div className="h-1.5 w-[84%] rounded-xs bg-(--mk-line)" />
-        <div className="h-1.5 w-[56%] rounded-xs bg-(--mk-line)" />
+      <div {...stylex.props(styles.mockWindow)}>
+        <div {...stylex.props(styles.mockLine68)} />
+        <div {...stylex.props(styles.mockLine84)} />
+        <div {...stylex.props(styles.mockLine56)} />
       </div>
     </div>
   );
 }
 
-function ThemeCard({
-  option,
-  active,
-  onClick,
-}: {
-  option: ThemePref;
-  active: boolean;
-  onClick: () => void;
-}) {
+function ThemeCard({ option }: { option: ThemePref }) {
   const label = THEME_OPTIONS.find((o) => o.value === option)?.label ?? option;
   return (
-    // Selection reads off `data-active` rather than an `.active` class so the
-    // swatch and label can style themselves with group-data-* variants. The
-    // old rules were compound selectors (`.theme-card.active .theme-swatch`),
-    // which outrank a single utility: leaving the class here would have let
-    // it keep winning against everything below.
-    <button
-      className="group flex w-20 cursor-pointer flex-col items-center gap-2.5 border-none bg-transparent p-0 desktop:w-28"
-      role="radio"
-      aria-checked={active}
-      data-active={active || undefined}
-      onClick={onClick}
+    // Selection reads off the radio's `data-checked`, so the swatch and label
+    // style themselves with group-data-* variants.
+    <RadioTile
+      value={option}
+      {...stylex.props(themeCardMarker, styles.themeCard)}
     >
-      <div className="relative aspect-16/10 w-full overflow-hidden rounded-row border-2 border-line transition-[border-color,box-shadow] group-hover:border-faint group-data-active:border-accent group-data-active:shadow-[0_0_0_1px_var(--accent)]">
+      <div {...stylex.props(styles.themePreview)}>
         {/* System = light base with the dark mock clipped over the right half. */}
         <ThemeMock tone={option === "dark" ? "dark" : "light"} />
         {option === "system" && (
-          <div className="absolute inset-0 [clip-path:inset(0_0_0_50%)]">
+          <div {...stylex.props(styles.systemDarkHalf)}>
             <ThemeMock tone="dark" />
           </div>
         )}
       </div>
-      <span className="text-label text-dim group-data-active:font-semibold group-data-active:text-fg">
-        {label}
-      </span>
-    </button>
+      <span {...stylex.props(styles.themeLabel)}>{label}</span>
+    </RadioTile>
   );
 }
 
@@ -195,12 +190,10 @@ function AccentSwatch({
   theme,
   active,
   tone,
-  onClick,
 }: {
   theme: AccentTheme;
   active: boolean;
   tone: "light" | "dark";
-  onClick: () => void;
 }) {
   const option = getAccentThemeOption(theme);
   const swatch = option[tone];
@@ -212,23 +205,16 @@ function AccentSwatch({
 
   return (
     <Tooltip label={option.label}>
-      <label
-        className="flex min-h-11 min-w-11 cursor-pointer items-center justify-center rounded-md p-1"
+      <RadioTile
+        value={theme}
+        aria-label={option.label}
+        {...stylex.props(accentSwatchMarker, styles.accentSwatch)}
         style={style}
       >
-        <input
-          type="radio"
-          name="accent-theme"
-          value={theme}
-          checked={active}
-          onChange={onClick}
-          aria-label={option.label}
-          className="peer sr-only"
-        />
-        <span className="flex size-8 items-center justify-center rounded-full border border-line bg-[linear-gradient(135deg,color-mix(in_srgb,var(--swatch)_97%,white),color-mix(in_srgb,var(--swatch)_94%,black))] text-(--swatch-ink) outline-offset-4 transition-[scale,box-shadow] duration-150 active:scale-[0.96] peer-checked:shadow-[0_0_0_2px_var(--bg-raised),0_0_0_4px_var(--swatch)] peer-focus-visible:outline-2 peer-focus-visible:outline-accent-ink">
-          {active && <IconCheck size={16} strokeWidth={2.4} />}
+        <span {...stylex.props(styles.swatchDisc)}>
+          {active && <IconCheck size={20} strokeWidth={2.4} />}
         </span>
-      </label>
+      </RadioTile>
     </Tooltip>
   );
 }
@@ -251,39 +237,53 @@ export function AppearanceSection() {
   );
   const [accent, setAccent] = useState<AccentTheme>(getAccentTheme);
   useEffect(() => onAccentThemeChanged(() => setAccent(getAccentTheme())), []);
+  const material = useMaterialPref();
+  const minibarIcons = useMinibarIconsPref();
+  const timeFormat = useTimeFormatPref();
+  const isPhone = useIsPhone();
+  const [diffPalette, setDiffPaletteState] =
+    useState<DiffPalette>(getDiffPalette);
+  useEffect(
+    () => onDiffPaletteChanged(() => setDiffPaletteState(getDiffPalette())),
+    [],
+  );
 
   return (
     <>
-      <SettingsGroupLabel>Appearance</SettingsGroupLabel>
+      <SettingsGroupLabel>Theme</SettingsGroupLabel>
       <SettingsSection>
-        <div
-          className="flex justify-start gap-3 desktop:gap-4"
-          role="radiogroup"
+        <RadioGroup
+          {...stylex.props(styles.themeGroup)}
           aria-label="Theme"
+          value={pref}
+          onValueChange={(value) => {
+            const next = THEME_OPTIONS.find((o) => o.value === value)?.value;
+            if (!next) return;
+            setThemePref(next);
+            setPref(next);
+          }}
         >
           {THEME_OPTIONS.map((o) => (
-            <ThemeCard
-              key={o.value}
-              option={o.value}
-              active={pref === o.value}
-              onClick={() => {
-                setThemePref(o.value);
-                setPref(o.value);
-              }}
-            />
+            <ThemeCard key={o.value} option={o.value} />
           ))}
-        </div>
-        <div className="mt-5">
-          <div className="mb-2 text-control-label font-medium text-faint">
-            Accent
-          </div>
-          <div
+        </RadioGroup>
+        <div {...stylex.props(styles.accent)}>
+          <div {...stylex.props(styles.accentLabel)}>Accent</div>
+          <RadioGroup
             // Keep the seven 44px targets together instead of stretching them
             // across the plate. They wrap only when the viewport cannot hold
             // the full group without shrinking its touch targets.
-            className="flex w-fit max-w-full flex-wrap gap-y-1"
-            role="radiogroup"
+            {...stylex.props(styles.accentGroup)}
             aria-label="Accent colour"
+            value={accent}
+            onValueChange={(value) => {
+              const next = ACCENT_THEME_OPTIONS.find(
+                (o) => o.value === value,
+              )?.value;
+              if (!next) return;
+              setAccentTheme(next);
+              setAccent(next);
+            }}
           >
             {ACCENT_THEME_OPTIONS.map((option) => (
               <AccentSwatch
@@ -291,304 +291,292 @@ export function AppearanceSection() {
                 theme={option.value}
                 active={accent === option.value}
                 tone={tone}
-                onClick={() => {
-                  setAccentTheme(option.value);
-                  setAccent(option.value);
-                }}
               />
             ))}
-          </div>
+          </RadioGroup>
         </div>
       </SettingsSection>
-    </>
-  );
-}
-
-/** The same sidebar filter controls, shown as Settings rows. */
-export function SidebarDisplayRows({ repos }: { repos: RepoInfo[] }) {
-  const filter = useSidebarFilter();
-  const currentUser = useCurrentUser();
-  const roster = usePeople();
-  const automationOverview = useAutomationOverview("settings");
-  const hasUnownedAutomation = Array.from(automationOverview.values()).some(
-    (automation) => !automation.owner,
-  );
-  const people = roster.map((person) => ({
-    key:
-      person.name.trim().split(/\s+/)[0]?.toLowerCase() ||
-      person.name.toLowerCase(),
-    label: person.name,
-  }));
-  if (
-    (hasUnownedAutomation || filter.person === AGENT_PERSON_KEY) &&
-    !people.some(({ key }) => key === AGENT_PERSON_KEY)
-  )
-    people.push({ key: AGENT_PERSON_KEY, label: AGENT_NAME });
-  if (
-    !["me", "everyone", "unassigned"].includes(filter.person) &&
-    !people.some(({ key }) => key === filter.person)
-  )
-    people.push({ key: filter.person, label: filter.person });
-
-  const availableRepos = repos.map(({ id }) => ({ id }));
-  if (
-    filter.repo !== "all" &&
-    !availableRepos.some(({ id }) => id === filter.repo)
-  )
-    availableRepos.push({ id: filter.repo });
-  const repoOptions = repoFilterOptions(availableRepos);
-  const personOptions = personFilterOptions({ people, currentUser });
-
-  const [density, setDensity] = useState<SidebarDensity>(getSidebarDensity);
-  useEffect(
-    () => onSidebarDensityChanged(() => setDensity(getSidebarDensity())),
-    [],
-  );
-  const [wsTime, setWsTime] = useState<WsTimePref>(getWsTimePref);
-  useEffect(() => onWsTimeChanged(() => setWsTime(getWsTimePref())), []);
-
-  return (
-    <>
-      {/* These rows describe one default view of the sidebar. */}
-      <SettingGroup>
-        <SettingRow
-          title="Group by"
-          control={
-            <Select
-              label="Group by"
-              value={filter.groupBy}
-              options={GROUP_BY_OPTIONS}
-              onChange={(groupBy) => setFilter({ groupBy })}
-            />
-          }
-        />
-        <SettingRow
-          title="Group by project"
-          control={
-            <Switch
-              aria-label="Group by project"
-              checked={filter.byProject}
-              onCheckedChange={(byProject) => setFilter({ byProject })}
-            />
-          }
-        />
-        <SettingRow
-          title="Repo"
-          control={
-            <Select
-              label="Repo"
-              value={filter.repo}
-              options={repoOptions}
-              onChange={(repo) => setFilter({ repo })}
-            />
-          }
-        />
-        <SettingRow
-          title="Person"
-          control={
-            <Select
-              label="Person"
-              value={filter.person}
-              options={personOptions}
-              onChange={(person) => setFilter({ person })}
-            />
-          }
-        />
-        {filter.groupBy === "status" && (
+      <div {...stylex.props(styles.switches)}>
+        <SettingCard>
           <SettingRow
-            title="Sort by"
+            title="Style"
+            desc={STYLE_DESC[material]}
             control={
               <Select
-                label="Sort by"
-                value={filter.sort}
-                options={SORT_OPTIONS}
-                onChange={(sort) => setFilter({ sort })}
+                label="Style"
+                value={material}
+                options={STYLE_OPTIONS}
+                onChange={setMaterialPref}
               />
             }
           />
-        )}
-        <SettingRow
-          title="Pull requests"
-          control={
-            <Select
-              label="Pull requests"
-              value={filter.prs}
-              options={PR_FILTER_OPTIONS}
-              onChange={(prs) => setFilter({ prs })}
-            />
-          }
-        />
-        <SettingRow
-          title="Show auto created"
-          control={
-            <Switch
-              aria-label="Show auto created"
-              checked={filter.autoCreated === "show"}
-              onCheckedChange={(shown) =>
-                setFilter({ autoCreated: shown ? "show" : "hide" })
-              }
-            />
-          }
-        />
-        <SettingRow
-          title="Hide empty projects"
-          control={
-            <Switch
-              aria-label="Hide empty projects"
-              checked={filter.emptyProjects === "hide"}
-              onCheckedChange={(hide) =>
-                setFilter({ emptyProjects: hide ? "hide" : "show" })
-              }
-            />
-          }
-        />
-      </SettingGroup>
-      <SettingGroup>
-        <SettingRow
-          title="Row density"
-          control={
-            <Segmented
-              label="Sidebar row density"
-              value={density}
-              onValueChange={(value) => {
-                const option = DENSITY_OPTIONS.find(
-                  (candidate) => candidate.value === value,
-                );
-                if (option) setSidebarDensity(option.value);
-              }}
-            >
-              {DENSITY_OPTIONS.map(({ value, label, Icon }) => (
-                <SegmentedOption key={value} value={value}>
-                  <Icon size={20} />
-                  {label}
-                </SegmentedOption>
-              ))}
-            </Segmented>
-          }
-        />
-        <SettingRow
-          title="Show last used time"
-          control={
-            <Select
-              label="Show last used time"
-              value={wsTime}
-              options={LAST_USED_TIME_OPTIONS}
-              onChange={setWsTimePref}
-            />
-          }
-        />
-      </SettingGroup>
-    </>
-  );
-}
-
-/** Which tools and sources the sidebar carries, as its own card. */
-export function SidebarItemsSection() {
-  const isPhone = useIsPhone();
-  const [hiddenSidebarTools, setHiddenSidebarTools] = useState(
-    readHiddenSidebarTools,
-  );
-  const [sidebarFeeds, setSidebarFeeds] = useState<FeedDescriptor[]>([]);
-  const [sidebarFeedsError, setSidebarFeedsError] = useState<string | null>(
-    null,
-  );
-  const [hiddenSidebarFeeds, setHiddenSidebarFeeds] = useState(
-    readHiddenSidebarFeeds,
-  );
-  useEffect(() => {
-    let alive = true;
-    fetchFeeds()
-      .then((feeds) => {
-        if (alive) setSidebarFeeds(feeds);
-      })
-      .catch((error) => {
-        if (alive)
-          setSidebarFeedsError(
-            errorMessage(error, "Failed to load sidebar sources"),
-          );
-      });
-    return () => {
-      alive = false;
-    };
-  }, []);
-  useEffect(
-    () =>
-      onSidebarToolsChanged(() =>
-        setHiddenSidebarTools(readHiddenSidebarTools()),
-      ),
-    [],
-  );
-  useEffect(
-    () =>
-      onSidebarFeedsChanged(() =>
-        setHiddenSidebarFeeds(readHiddenSidebarFeeds()),
-      ),
-    [],
-  );
-
-  return (
-    <>
-      <SettingsGroupLabel>Show in sidebar</SettingsGroupLabel>
-      {sidebarFeedsError && <InlineAlert>{sidebarFeedsError}</InlineAlert>}
-      <SettingCard>
-        {/* Support is one decision, not two switches. Its tool and its
-				    sidebar band are the same queue reached two ways, so they are
-				    set together here and left out of the lists below. Only
-				    offered when Plain is actually connected: with no queue behind
-				    it there is nowhere for either surface to lead. */}
-        {sidebarFeeds.some((feed) => feed.id === PLAIN_ID) && (
           <SettingRow
-            title="Support tickets"
-            desc="Choose where tickets appear."
-            control={
-              <Select
-                label="Where support tickets live"
-                value={supportSurfaceOf(
-                  !hiddenSidebarTools.has(PLAIN_ID),
-                  !hiddenSidebarFeeds.has(PLAIN_ID),
-                )}
-                options={SUPPORT_SURFACE_OPTIONS}
-                onChange={setSupportSurface}
-              />
-            }
-          />
-        )}
-        {SIDEBAR_TOOL_IDS.filter(
-          (toolId) => toolFitsViewport(toolId, isPhone) && toolId !== PLAIN_ID,
-        ).map((toolId) => (
-          <SettingRow
-            key={toolId}
-            title={SIDEBAR_TOOL_LABELS[toolId]}
+            title="Color-blind diffs"
+            desc="Blue and orange instead of green and red."
             control={
               <Switch
-                aria-label={`Show ${SIDEBAR_TOOL_LABELS[toolId]} in sidebar`}
-                checked={!hiddenSidebarTools.has(toolId)}
-                onCheckedChange={(visible) =>
-                  setSidebarToolVisible(toolId, visible)
-                }
+                aria-label="Color-blind diffs"
+                checked={diffPalette === "colorblind"}
+                onCheckedChange={(checked) => {
+                  const next: DiffPalette = checked ? "colorblind" : "default";
+                  setDiffPalette(next);
+                  setDiffPaletteState(next);
+                }}
               />
             }
           />
-        ))}
-        {sidebarFeeds
-          .filter((feed) => feed.id !== PLAIN_ID)
-          .map((feed) => (
+          <SettingRow
+            title="Time format"
+            desc="System follows where your computer is."
+            control={
+              <Select
+                label="Time format"
+                value={timeFormat}
+                options={timeFormatOptions()}
+                onChange={setTimeFormatPref}
+              />
+            }
+          />
+          {/* Calm keeps the minibar flat, so the choice only stands
+              beside the other styles. */}
+          {!isPhone && material !== "calm" && (
             <SettingRow
-              key={feed.id}
-              title={feed.title}
-              desc="Hidden sources stop refreshing."
+              title="Minibar icons"
+              desc="Bubbly draws each place as a glossy bubble."
               control={
-                <Switch
-                  aria-label={`Show ${feed.title} in sidebar`}
-                  checked={!hiddenSidebarFeeds.has(feed.id)}
-                  onCheckedChange={(visible) =>
-                    setSidebarFeedVisible(feed.id, visible)
-                  }
+                <Select
+                  label="Minibar icons"
+                  value={minibarIcons}
+                  options={MINIBAR_ICON_OPTIONS}
+                  onChange={setMinibarIconsPref}
                 />
               }
             />
-          ))}
-      </SettingCard>
+          )}
+        </SettingCard>
+      </div>
     </>
   );
 }
+
+const styles = stylex.create({
+  mock: {
+    position: "absolute",
+    inset: 0,
+    backgroundColor: "var(--mk-bg)",
+    paddingTop: "15%",
+  },
+  mockTitle: {
+    marginBottom: space.s8,
+    display: "flex",
+    flexDirection: "column",
+    alignItems: "center",
+    gap: space.s4,
+  },
+  mockPillWide: {
+    height: space.s6,
+    width: "56%",
+    borderRadius: radius.sm,
+    backgroundColor: "var(--mk-pill)",
+    ["cornerShape"]: corner.squircle,
+  },
+  mockPillNarrow: {
+    height: space.s6,
+    width: "42%",
+    borderRadius: radius.sm,
+    backgroundColor: "var(--mk-pill)",
+    opacity: 0.65,
+    ["cornerShape"]: corner.squircle,
+  },
+  mockWindow: {
+    marginRight: "9%",
+    marginLeft: "14%",
+    display: "flex",
+    height: "56%",
+    flexDirection: "column",
+    gap: space.s8,
+    borderTopLeftRadius: radius.md,
+    borderTopRightRadius: radius.md,
+    backgroundColor: "var(--mk-panel)",
+    paddingInline: space.s12,
+    paddingBlock: space.s12,
+    ["cornerShape"]: corner.squircle,
+  },
+  mockLine68: {
+    height: space.s6,
+    width: "68%",
+    borderRadius: radius.xs,
+    backgroundColor: "var(--mk-line)",
+    ["cornerShape"]: corner.squircle,
+  },
+  mockLine84: {
+    height: space.s6,
+    width: "84%",
+    borderRadius: radius.xs,
+    backgroundColor: "var(--mk-line)",
+    ["cornerShape"]: corner.squircle,
+  },
+  mockLine56: {
+    height: space.s6,
+    width: "56%",
+    borderRadius: radius.xs,
+    backgroundColor: "var(--mk-line)",
+    ["cornerShape"]: corner.squircle,
+  },
+  themeCard: {
+    display: "flex",
+    width: {
+      default: settingsSize.themeCard,
+      [media.desktop]: settingsSize.themeCardDesktop,
+    },
+    cursor: "pointer",
+    flexDirection: "column",
+    alignItems: "center",
+    gap: space.s10,
+    borderRadius: radius.control,
+    outlineStyle: "none",
+    ["cornerShape"]: corner.squircle,
+  },
+  themePreview: {
+    position: "relative",
+    aspectRatio: "16 / 10",
+    width: "100%",
+    overflow: "hidden",
+    borderRadius: radius.control,
+    borderStyle: "solid",
+    borderWidth: stroke.double,
+    borderColor: {
+      default: color.line,
+      [stylex.when.ancestor(":hover", themeCardMarker)]: {
+        default: null,
+        [media.hover]: color.faint,
+      },
+      [stylex.when.ancestor(":is([data-checked])", themeCardMarker)]:
+        color.accent,
+    },
+    transitionProperty: "border-color,box-shadow",
+    transitionTimingFunction: motion.ease,
+    transitionDuration: motion.micro,
+    outlineStyle: {
+      default: null,
+      [stylex.when.ancestor(":focus-visible", themeCardMarker)]: "solid",
+    },
+    outlineWidth: {
+      default: null,
+      [stylex.when.ancestor(":focus-visible", themeCardMarker)]: stroke.double,
+    },
+    outlineOffset: {
+      default: null,
+      [stylex.when.ancestor(":focus-visible", themeCardMarker)]: focus.offset,
+    },
+    outlineColor: {
+      default: null,
+      [stylex.when.ancestor(":focus-visible", themeCardMarker)]:
+        color.accentInk,
+    },
+    boxShadow: {
+      default: null,
+      [stylex.when.ancestor(":is([data-checked])", themeCardMarker)]:
+        settingsShadow.themeChecked,
+    },
+    ["cornerShape"]: corner.squircle,
+  },
+  systemDarkHalf: {
+    position: "absolute",
+    inset: 0,
+    clipPath: "inset(0 0 0 50%)",
+  },
+  themeLabel: {
+    fontSize: text.label,
+    color: {
+      default: color.dim,
+      [stylex.when.ancestor(":is([data-checked])", themeCardMarker)]: color.fg,
+    },
+    fontWeight: {
+      default: null,
+      [stylex.when.ancestor(":is([data-checked])", themeCardMarker)]:
+        weight.strong,
+    },
+  },
+  accentSwatch: {
+    display: "flex",
+    minHeight: controlHeight.touch,
+    minWidth: controlHeight.touch,
+    cursor: "pointer",
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: radius.md,
+    padding: space.s4,
+    outlineStyle: "none",
+    ["cornerShape"]: corner.squircle,
+  },
+  swatchDisc: {
+    display: "flex",
+    width: controlHeight.md,
+    height: controlHeight.md,
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: radius.pill,
+    ["cornerShape"]: "round",
+    borderStyle: "solid",
+    borderWidth: stroke.hairline,
+    borderColor: color.line,
+    backgroundImage:
+      "linear-gradient(135deg,color-mix(in srgb,var(--swatch) 97%,white),color-mix(in srgb,var(--swatch) 94%,black))",
+    color: "var(--swatch-ink)",
+    outlineOffset: space.s4,
+    transitionProperty: "scale,box-shadow",
+    transitionTimingFunction: motion.ease,
+    transitionDuration: motion.micro,
+    outlineStyle: {
+      default: null,
+      [stylex.when.ancestor(":focus-visible", accentSwatchMarker)]: "solid",
+    },
+    outlineWidth: {
+      default: null,
+      [stylex.when.ancestor(":focus-visible", accentSwatchMarker)]:
+        stroke.double,
+    },
+    outlineColor: {
+      default: null,
+      [stylex.when.ancestor(":focus-visible", accentSwatchMarker)]:
+        color.accentInk,
+    },
+    scale: {
+      default: null,
+      [stylex.when.ancestor(":active", accentSwatchMarker)]: motion.pressScale,
+    },
+    boxShadow: {
+      default: null,
+      [stylex.when.ancestor(":is([data-checked])", accentSwatchMarker)]:
+        settingsShadow.swatchChecked,
+    },
+  },
+  themeGroup: {
+    display: "flex",
+    justifyContent: "flex-start",
+    gap: {
+      default: space.s12,
+      [media.desktop]: space.s16,
+    },
+  },
+  accent: {
+    marginTop: space.s20,
+  },
+  accentLabel: {
+    marginBottom: space.s8,
+    fontSize: text.label,
+    fontWeight: weight.medium,
+    color: color.faint,
+  },
+  accentGroup: {
+    display: "flex",
+    width: "fit-content",
+    maxWidth: "100%",
+    flexWrap: "wrap",
+    rowGap: space.s4,
+  },
+  switches: {
+    marginTop: space.s12,
+  },
+});

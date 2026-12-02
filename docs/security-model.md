@@ -120,9 +120,11 @@ configuration for the run.
   user, gets no AWS credentials (unless the instance opts untrusted runs in
   with `integrations.aws.untrustedRuns`), and mounts only
   `opensession-plain-discussion`
-  (the Approve/Deny-gated customer reply and Stripe execution) in place of the
-  interactive set. The run-rpc fallback builder serves that same set, so a
-  hosted or sandboxed turn cannot ask for more.
+  (the Approve/Deny-gated customer reply and Stripe execution, and a question
+  card) in place of the interactive set. The run-rpc fallback builder serves
+  that same set, so a hosted or sandboxed turn cannot ask for more. An
+  approved reply is sent as the Plain user id in the approval webhook's
+  `resolvedBy`, which the signed webhook supplies and the model cannot choose.
 - `mode` is per automation. Ask has guarded read/find/grep/ls/bash tools but
   no Write/Edit. For an unsandboxed ordinary repository it uses a stable,
   shared detached worktree pinned to `origin/<defaultBranch>`; only a
@@ -265,9 +267,9 @@ state one; the audit line (`keychain_broker_call`) records it with the
 session and the person driving it, and the implicit grant's
 `keychain_grant_minted` line is marked `scope: workspace`. Making the
 credential personal again revokes every implicit grant, which also ends a run
-using one, while grants its owner approved keep working. A login can never be
-a workspace credential: its password reaches the agent, so each release stays
-the owner's decision.
+using one, while grants its owner approved keep working. A login can be a
+workspace credential too (see Logins below), with the difference that its
+password does reach every session that uses it.
 
 Automation-owned sessions never get the full keychain server. A turn a person
 sends into one (resolved by `interactivePrompter`, never the automation's own
@@ -337,7 +339,9 @@ The old broker URL (`/api/keychain/broker/...`) answers every caller with
 
 A login is the one keychain secret an agent is given. It holds a sign-in
 page (`https://` only), a username and a password, for a test account a
-session signs in with in its own browser. A password has to be typed into a
+session signs in with in its own browser. A login for a machine itself (its
+Screen Sharing or SSH password) names `vnc://host[:port]` or
+`ssh://host[:port]` instead of a sign-in page. A password has to be typed into a
 page the agent drives, and the agent can read back any field it typed into,
 so no relay could keep it hidden. The design makes that disclosure explicit
 and bounded instead.
@@ -366,7 +370,19 @@ audited (`keychain_login_released`).
 Nothing stops the agent from reading the file, copying the password, or
 putting it in a transcript, commit or log despite its instructions. Treat
 every release as disclosing the password to that session, and register only
-dedicated test accounts as logins, never a person's own sign-in.
+dedicated test accounts or shared machine logins as logins, never a person's
+own sign-in.
+
+An owner may make a login a workspace credential, when registering it (the
+card says so) or later with Share in Settings → Account or
+`update_credential` with `scope: "workspace"`. Then any interactive session
+gets the password through `use_login` without an ask: the call must state a
+purpose, mints a single-use implicit `release` grant (`keychain_grant_minted`
+marked `scope: workspace`), and the `keychain_login_released` line records
+the session, the person driving it and the purpose. Sharing a login means
+every session in the workspace may read its password, so do it only for a
+credential the whole team is meant to hold. Making it personal again revokes
+unspent implicit releases. Automation turns still get no logins.
 
 **Limit: the keychain does not protect secrets from a local agent that goes
 looking for them.** The store is a 0600 file owned by the service user, and
@@ -433,8 +449,19 @@ outlives the call and bills compute, so automation runs and workflow scripts
 cannot start one. The machine receives the session's checkpoint and a
 read-only GitHub App token for the repository and its configured
 `readRepos`, answered by an in-shell credential helper and never written to
-disk: a job can fetch but not push. Nothing else from this host enters it.
-The log copied back into the session's scratch folder is untrusted output.
+disk: a job can fetch but not push. Host files enter it only when the
+agent names them in `files`, and only from the session's worktree
+(gitignored files), its scratch folder or the repository's main checkout,
+with symlinks resolved before that check; they travel over the provider's
+file API, never through the checkpoint, a command line or the job record,
+and are removed when the job ends. Workload identity is the ordinary `run`
+lease unless the job asks for `identity: "portal"`, which grants the
+audiences configured for the repository's `setup`, `preview` and `run`
+lifecycles (interactive trust profile only) until the job ends. Nothing else
+from this host enters it. The log, the `$OPENSESSION_JOB_OUTPUT` files and
+`gpu_exec` fetches copied back into the session's scratch folder are
+untrusted output: only regular files are written there, under paths checked
+to stay inside the job's folder.
 
 ## Script runs
 
@@ -452,6 +479,27 @@ so it cannot outlive it while the server is down. The registry and per-run
 files are written `0600` in a `0700` directory under the state dir. Anyone who
 can view the session can read the run's output tail and stop it; automation
 identities cannot stop runs over HTTP.
+
+## Ask sessions
+
+Ask mode is read-only. The runner gives an Ask session the read tools and a
+bash screened through the read-only allowlist (`ASK_BASH_PERMISSIONS`), with
+no edit or write tool. In-process MCP servers do not pass through the
+session's `mcpServers` allowlist, so `interactiveMcpServers` also leaves out
+the three that would change the checkout anyway (`ASK_WITHHELD_SERVERS`):
+`opensession-scripts` and `opensession-portals`, which run commands in it, and
+`opensession-workflows`, whose `merge()` lands write agents' branches on it.
+This matters most for an Ask child of a Code session, which shares the
+parent's checkout so it can review uncommitted work (`request_review`).
+An Ask session can still delegate: a Code session it starts with
+`create_session` in a workspace that has a checkout works in that checkout,
+like any session in the workspace (`spawn_task` gives it a checkout of its
+own). That is a visible new session, not a write by the Ask session itself.
+The one exception is an Ask child that reads its parent's checkout, like a
+`request_review` reviewer: a Code session it starts, whichever parent it
+names, always gets a checkout of its own (`askChildReadsParentCheckout`). A
+branch that already has a checkout, or a fork of a Code session, is refused,
+so a reviewer never writes to the work it was asked to review.
 
 ## Local file requests
 
@@ -471,6 +519,60 @@ only files from the staged uploads directory into the session's own uploads
 folder; any other path is rejected. Automation identities and cross-origin
 requests cannot answer. File contents are untrusted input to the agent, like
 any attachment.
+
+## A server run by the Mac app
+
+The Mac app can carry the compiled server and run it for one person on their
+own computer ("This Mac", see
+[packages/clients/mac/README.md](../packages/clients/mac/README.md)). It is a
+default no-sign-in instance bound to loopback, with the same trust boundary:
+every process running as that macOS user can call it, and agents run commands
+as that user in the folders they are given. What it adds:
+
+- **No rebinding.** It sets `OPENSESSION_LOOPBACK_HOSTS_ONLY=1`. The gateway
+  then refuses any request whose `Host` is not a loopback name before routing
+  it, so a web page cannot turn a domain it controls into a same-origin caller
+  by resolving it to 127.0.0.1. The cross-site check alone would let that
+  through, because the browser reports such a request as same-origin.
+- **Its own state.** State, ports and the gateway ownership lock are separate
+  from a command-line install on the same machine.
+- **No remote control of it.** Starting, stopping and inspecting the server is
+  IPC that the app accepts only from its own packaged pages.
+- **It ends with the app.** Turns run inside the server process and the app
+  stops the server on quit. If the app dies without doing so, the server
+  notices its parent is gone and shuts down by itself.
+- **Downloaded tools are the publisher's, at a version the app names.** The
+  app downloads `claude`, and `codex` unless the Mac has one, from their
+  publishers over HTTPS into its state folder. Each app release names the
+  exact version and the checksum of every build, so the app never asks a
+  publisher what is newest and the address it fetches is built from that
+  version alone. A file is used only if it matches that checksum and
+  `codesign` confirms the publisher's Developer ID team. Nothing is fetched
+  from anywhere else, and the files are never modified.
+
+Other macOS users on a shared computer can still reach a loopback port. Do not
+use "This Mac" on a computer shared with people you do not trust.
+
+## Roadmap
+
+The `opensession-roadmap` server reads and edits the
+instance's one company roadmap (Library → Roadmap): the company direction,
+its products (each with its own direction and repositories), initiatives,
+and ideas with the evidence behind them, plus read-only meeting notes
+(summaries, never transcripts). Its writes change a plan every teammate sees
+and every interactive session reads, so an automation mounts it only when a
+person names `opensession-roadmap` in its MCP allowlist, and then a narrower
+build (`AUTOMATION_ROADMAP_TOOLS` in `roadmap-tools.ts`): it reads the plan
+and meeting notes, files ideas, links work and posts progress, but cannot
+change a direction, create, edit or delete an initiative, or edit a product.
+Its writes are attributed to the automation. A workflow
+script started from an interactive session may call the reads and
+`suggest_idea` only (`WORKFLOW_ROADMAP_TOOLS` in `workflow-mcp.ts`); every
+other roadmap tool is refused there. Signal links are stored only when they
+are `http(s)` URLs. The company direction and its Now and Next initiative
+titles, plus the same for each product whose repositories the session works
+in, ride interactive prompts as fenced `roadmap` context; ideas, which carry
+customer text, never do.
 
 ## Local folders
 
@@ -532,7 +634,19 @@ addresses, GitHub logins, and Slack ids resolve to the configured person.
   before the shared pool when they take over an automation's session. A
   machine sender (the automation's own tick, a review handoff, auto-continue)
   resolves to no account user and stays pool-only. `accountUser` never feeds
-  the MCP gate, GitHub credentials, or the trust profile. It is journaled
+  the MCP gate, GitHub credentials, or the trust profile.
+- GitHub credentials follow a person who steers an automation-owned root
+  session: `steeredBy` (session-run-inputs.ts) names a sender who pressed send
+  themselves (`interactivePrompter`, so never a scheduled, `/loop`, or wait
+  sender, and never a machine actor). pi-runner `resolveRunGithubActor` gives
+  that code turn the person's own connected token, found by exact identity
+  mapping in operator mode. It never falls back to the simple-mode sole
+  account or to the automation owner's token, and a Sandbox automation run
+  never holds it. When the person has no usable account, the turn keeps the
+  App token and its session context says so. The automation's MCP allowlist,
+  denials, and dropped MCP identity are unchanged; descendants never carry
+  `steeredBy`. It is journaled with the run so restart recovery keeps the
+  same credential. It is journaled
   with the run so restart recovery keeps the same routing. On every
   launch path (host, detached pi host, Runner, sandbox) a person's takeover
   turn carries no automation pin (`runAccountSpec`, `remoteRunAccountPolicy`),
@@ -832,6 +946,46 @@ sign-in there is, so an app without it refuses every attempt with
 that one code to a sentence naming the switch, since it is the failure that
 locks out a whole instance at once.
 
+### Member roles
+
+Each roster entry has a role: Owner, Admin or Member (`server/roles.ts`).
+An entry without one predates roles and counts as an Admin. A GitHub
+sign-in or an organization import joins as a Member; whoever turns sign-in
+on, or completes setup, is the Owner when there is none yet.
+
+The member routes (`routes/setup-team.ts`) check the role of the verified
+viewer: only Admins and Owners add members, change roles, remove members
+or sign someone else out everywhere; only an Owner makes an Owner or
+changes or removes one; and the last Owner cannot be demoted or removed.
+A roster with no Owner lets an Admin name the first. Signing out everywhere
+rotates the member's `authGeneration`, which every existing web session for
+them then fails to match.
+
+A Member edits only their own roster entry.
+
+The organization's other settings are an Admin's too. `routes/admin-gate.ts`
+holds one table of the API paths behind the admin-only Settings pages
+(Models and API keys, Repositories, Connections, General, and the Server
+group's Machines and System) and refuses a Member's write to any of them
+before a route runs, with the audit log closed to a Member's reads as well.
+Personal connections stay open: your own GitHub, Claude, Codex and xAI
+accounts, and your own MCP sign-in; a shared MCP sign-in is checked in
+`routes/connections.ts`. Runner registration and heartbeats authenticate
+with their own tokens and pass. The local automation principal passes,
+since it is the host itself.
+
+Agent tools follow the person behind the turn (`interactive-mcp.ts`): a
+Member's turn gets no Runner or self-deploy server, and the admin server
+leaves out its MCP connection tools (`managesOrganization`). A machine's turn on a Member's session (a worker
+report, an agent message) is judged as the session's creator.
+
+`/api/auth/status` reports the viewer's role, and the web app and the
+native app hide the admin-only pages from a Member. That is presentation;
+the server checks either way.
+
+Roles need a verified identity. Without web sign-in everyone is treated as
+an Owner, since the name picker cannot tell people apart.
+
 ## Self-management tools (Slack + interactive Open Session sessions)
 
 Slack is an ingress to regular native Open Session sessions, not a separate
@@ -888,9 +1042,12 @@ Automations never receive `opensession-admin` or the unrestricted interactive
 set:
 
 - Every automation receives `opensession-report`, `opensession-turn`,
-  `opensession-databases`, `opensession-health`, and `opensession-audit`. The
-  latter two expose aggregate host metrics and a bounded daily audit digest,
-  not arbitrary filesystem or command access.
+  `opensession-databases`, `opensession-health`, `opensession-audit`, and
+  `opensession-usage`. The latter three expose aggregate host metrics, a
+  bounded daily audit digest, and the used and remaining percent of shared
+  pool subscriptions (no personal accounts, tokens, or credential paths), not arbitrary
+  filesystem or command access. `opensession-usage` can trigger a usage
+  re-poll at most once per 5 minutes per provider for the whole instance.
 - `opensession-databases` is scoped the way `opensession-report` is: a run only
   sees databases tagged with its own automation id, and the ones it creates
   carry that tag. Every statement is screened before it reaches SQLite

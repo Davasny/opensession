@@ -1,10 +1,28 @@
+import * as stylex from "@stylexjs/stylex";
 import { AGENT_PERSON_KEY } from "../../lib/automation-audience";
+import { avatarFace } from "../../lib/sidebar.stylex";
 import type { GroupBy, PrsFilter } from "../../lib/sidebar-filter";
 import type { WsTimePref } from "../../lib/workspace-time";
 import type { SettingOption } from "../../ui/setting-row";
 import { RepoTile, repoLabel } from "../RepoTile";
 import { UserAvatar } from "../UserAvatar";
 import { IconRepo, IconRobot } from "../icons";
+import { color, corner, space } from "../../ui/tokens.stylex";
+
+const styles = stylex.create({
+  agent: {
+    display: "inline-flex",
+    width: space.s16,
+    height: space.s16,
+    flexShrink: 0,
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: avatarFace.radius,
+    ["cornerShape"]: corner.squircle,
+    backgroundColor: color.active,
+    color: color.dim,
+  },
+});
 
 export const GROUP_BY_OPTIONS: Array<SettingOption & { value: GroupBy }> = [
   { value: "inbox", label: "Inbox" },
@@ -30,7 +48,7 @@ export function repoFilterOptions(
   repos: Array<{ id: string }>,
 ): SettingOption[] {
   return [
-    { value: "all", label: "All repos", icon: <IconRepo size={16} /> },
+    { value: "all", label: "All repos", icon: <IconRepo size={20} /> },
     ...repos.map(({ id }) => ({
       value: id,
       label: repoLabel(id),
@@ -50,8 +68,8 @@ export function personFilterOptions({
   const avatar = (name: string) => <UserAvatar name={name} size={16} />;
   const icon = (key: string, label: string) =>
     key === AGENT_PERSON_KEY ? (
-      <span className="inline-flex size-4 shrink-0 items-center justify-center rounded-avatar bg-active text-dim">
-        <IconRobot size={13} />
+      <span {...stylex.props(styles.agent)}>
+        <IconRobot size={20} />
       </span>
     ) : (
       avatar(label)

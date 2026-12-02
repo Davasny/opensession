@@ -27,40 +27,50 @@
  *
  * The bridge transport remains the rollback path. This module has no import-
  * time sockets, timers, or subprocesses; queries start only from stream().
+ *
+ * The mapping from a pi conversation to its SDK session is also written to a
+ * small file beside pi's own session file (claude-sdk-session-file.ts). Every
+ * turn runs in a new process, and without the file each one replayed the whole
+ * conversation into a new SDK session, a prompt-cache write where a resume is
+ * a read. A process that finds an entry resumes that session from Claude
+ * Code's own files, after checking that pi's history still starts with the
+ * messages the session has seen.
+ *
+ * The SDK session's system prompt is the one the conversation started with,
+ * for as long as that conversation lasts. Pi records a later change to its
+ * prompt (instructions, AGENTS.md, skills) as a new system message in the
+ * transcript; sending the changed prompt would make the provider write the
+ * whole conversation to its cache again, so each change goes to the model as
+ * a short note at its place in the conversation instead (splitSystemPrompt).
+ *
+ * Where the Claude Code process runs is the one thing a transport changes:
+ * in this process by default (claude-sdk-query.ts), or with "remote" in a
+ * Claude host service that gets a placeholder instead of the account's
+ * credential (claude-host-client.ts, claude-token-proxy.ts). Everything else
+ * here is the same for both.
  */
 
-import { mkdir } from "node:fs/promises";
-import {
-  query,
-  createSdkMcpServer,
-  tool,
-  type EffortLevel,
-  type Query,
-  type SDKUserMessage,
-  type ThinkingConfig,
+import { createHash } from "node:crypto";
+import type {
+  EffortLevel,
+  SDKUserMessage,
+  ThinkingConfig,
 } from "@anthropic-ai/claude-agent-sdk";
-import { getCurrentSystemPrompt, getCurrentTools } from "@earendil-works/pi-ai";
+import { getCurrentTools } from "@earendil-works/pi-ai";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
-import { stateDir } from "./paths";
 import { buildPiAnthropicModels } from "./pi-anthropic-models";
 export { buildPiAnthropicModels } from "./pi-anthropic-models";
 import { audit, summarizeText } from "./audit";
 import {
-  DISALLOWED_BUILTINS,
-  SDK_BUILTIN_TOOLS,
-  PASSTHROUGH_MCP,
   PASSTHROUGH_PREFIX,
-  BRIDGE_CWD,
   bridgeDesignationError,
   cliPassthroughEnv,
-  ensureAnthropicBridgeCwd,
   IMAGE_ONLY_PROMPT,
   currentTurnStart,
   flatSdkTurn,
   flatSdkTurnContent,
   flatSdkTurnText,
   flattenMessageText,
-  jsonSchemaToZodShape,
   pickBridgeAccount,
   replayConversation,
   turnImages,
@@ -74,6 +84,7 @@ export {
   turnImages,
 } from "./anthropic-bridge";
 import { markExhausted, type ClaudeAccount } from "./claude-accounts";
+import { claudeCodeAuth } from "./claude-api-credentials";
 import {
   CACHE_WRITE_5M_FIELD,
   CLAUDE_1H_CACHE_WRITE_INPUT_MULTIPLIER,
@@ -89,13 +100,37 @@ import {
   shouldEarlyStop,
 } from "./meridian-passthrough";
 import {
-  CLAUDE_CODE_BIN,
   describeUsageLimitReset,
+  claudeLimitErrorMessage,
+  isClaudeAccountNotice,
+  isClaudeLimitErrorKind,
   isClaudeSubscriptionError,
   isClaudeUsageLimitError,
+  mayBecomeClaudeAccountNotice,
   usageLimitResetAt,
 } from "./runner-shared";
-import { spawnClaudeCodeInWorkload } from "./workload-scope";
+import { startRemoteClaudeQuery } from "./claude-host-client";
+import { readClaudeHostToken } from "./claude-host-endpoint";
+import {
+  ensureClaudeQueryDirs,
+  localClaudeQueryRuntime,
+} from "./claude-query-runtime";
+import {
+  ClaudeInputQueue,
+  startLocalClaudeQuery,
+  type ClaudeQueryHandle,
+  type ClaudeQueryIo,
+  type ClaudeQuerySpec,
+  type ClaudeToolReply,
+} from "./claude-sdk-query";
+import {
+  readSdkSessionEntries,
+  writeSdkSessionEntry,
+} from "./claude-sdk-session-file";
+import { leaseClaudeToken } from "./claude-token-proxy";
+import { piAnthropicTransport, piClaudeHostUrl } from "./pi-config";
+
+type ClaudeCodeAuth = Awaited<ReturnType<typeof claudeCodeAuth>>;
 
 const g = globalThis as any;
 
@@ -115,7 +150,7 @@ function isClaudeAccountUnavailable(
 export function shouldDeferClaudeText(text: string): boolean {
   return (
     text.length < ACCOUNT_NOTICE_PROBE_CHARS ||
-    isClaudeAccountUnavailable(text, false)
+    mayBecomeClaudeAccountNotice(text)
   );
 }
 
@@ -387,6 +422,161 @@ export function piImageBlockToAnthropic(
   };
 }
 
+/** Past this share of new text a changed prompt section is sent whole
+ *  instead of as its changed lines. */
+const SYSTEM_UPDATE_REWRITE_SHARE = 0.6;
+/** A removed line only has to be recognizable. */
+const SYSTEM_UPDATE_REMOVED_LINE_CHARS = 200;
+
+function systemMessageText(content: PiWireMessage["content"]): string {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content
+    .filter((b) => b?.type === "text" && typeof b.text === "string")
+    .map((b) => b.text as string)
+    .join("\n");
+}
+
+function systemMessageSections(
+  message: PiWireMessage,
+): Array<[string, string | null]> {
+  const sections = message.sections;
+  if (!sections || typeof sections !== "object") return [];
+  return Object.entries(sections as Record<string, unknown>).filter(
+    (entry): entry is [string, string | null] =>
+      entry[1] === null || typeof entry[1] === "string",
+  );
+}
+
+/** How a note names a prompt section. Pi sends the first one bare and wraps
+ *  every other in a tag of its name. */
+function promptPart(section: string): string {
+  return section === "preamble"
+    ? "opening part of your system prompt"
+    : `<${section}> part of your system prompt`;
+}
+
+/** What a changed section says differently, or "" when it only moved lines
+ *  around. */
+function sectionChangeNote(
+  section: string,
+  previous: string,
+  current: string,
+): string {
+  const before = new Set(previous.split("\n"));
+  const after = new Set(current.split("\n"));
+  const added = [...after].filter((line) => line.trim() && !before.has(line));
+  const removed = [...before].filter((line) => line.trim() && !after.has(line));
+  if (!added.length && !removed.length) return "";
+  const addedChars = added.reduce((sum, line) => sum + line.length, 0);
+  if (addedChars > current.length * SYSTEM_UPDATE_REWRITE_SHARE)
+    return `The ${promptPart(section)} now reads:\n\n${current}`;
+  const parts: string[] = [];
+  if (removed.length)
+    parts.push(
+      `In the ${promptPart(section)}, these lines were removed:\n${removed
+        .map((line) =>
+          line.length > SYSTEM_UPDATE_REMOVED_LINE_CHARS
+            ? `${line.slice(0, SYSTEM_UPDATE_REMOVED_LINE_CHARS)}…`
+            : line,
+        )
+        .join("\n")}`,
+    );
+  if (added.length)
+    parts.push(
+      `In the ${promptPart(section)}, these lines were added:\n${added.join("\n")}`,
+    );
+  return parts.join("\n\n");
+}
+
+/**
+ * The system prompt a conversation started with, and every later change to
+ * it as a message in the conversation.
+ *
+ * Pi keeps its prompt in the transcript: one leading system message, then a
+ * system message for each later change (new text, or named sections replaced
+ * or removed). Replaying them all into one current prompt, as pi does for
+ * providers without mid-conversation system messages, gives the SDK a
+ * different system prompt whenever anything in it moved between two turns: a
+ * teammate's memory edit, another person prompting, a deploy that moved the
+ * shipped skills. A changed system prompt is a new SDK session and a full
+ * prompt-cache write of the conversation behind it.
+ *
+ * So the leading message alone is the system prompt, byte for byte the same
+ * on every request of the conversation, and each later system message becomes
+ * a user-role note where it happened, saying what changed: for a replaced
+ * section its added and dropped lines, or the whole section when most of it is
+ * new. A change that only reorders lines says nothing. Tool changes are not
+ * text and stay with getCurrentTools. A compaction starts the transcript over
+ * with the then-current prompt as its leading message.
+ *
+ * Exported for tests.
+ */
+export function splitSystemPrompt(messages: readonly PiWireMessage[]): {
+  system: string;
+  messages: PiWireMessage[];
+  /** Later prompt changes that became notes. */
+  updates: number;
+} {
+  const first = messages.findIndex((m) => m?.role === "system");
+  if (first < 0) return { system: "", messages: [...messages], updates: 0 };
+  let end = first;
+  while (messages[end]?.role === "system") end++;
+  // The leading prompt, rendered as pi renders a system message: its text,
+  // then its sections in the order they were first given.
+  const texts: string[] = [];
+  const sections = new Map<string, string>();
+  for (const message of messages.slice(first, end)) {
+    const text = systemMessageText(message.content);
+    if (text) texts.push(text);
+    for (const [name, value] of systemMessageSections(message)) {
+      if (value === null) sections.delete(name);
+      else sections.set(name, value);
+    }
+  }
+  const system = [texts.join("\n\n"), ...sections.values()]
+    .filter(Boolean)
+    .join("\n\n");
+  const out: PiWireMessage[] = [];
+  let updates = 0;
+  messages.forEach((message, index) => {
+    if (message?.role !== "system") {
+      out.push(message);
+      return;
+    }
+    if (index < end) return;
+    const parts: string[] = [];
+    const text = systemMessageText(message.content).trim();
+    if (text) parts.push(`Added to your system prompt:\n\n${text}`);
+    for (const [name, value] of systemMessageSections(message)) {
+      const previous = sections.get(name);
+      if (value === null) {
+        sections.delete(name);
+        if (previous !== undefined)
+          parts.push(`The ${promptPart(name)} was removed.`);
+        continue;
+      }
+      sections.set(name, value);
+      if (previous === undefined)
+        parts.push(`New ${promptPart(name)}:\n\n${value}`);
+      else if (previous !== value) {
+        const note = sectionChangeNote(name, previous, value);
+        if (note) parts.push(note);
+      }
+    }
+    if (!parts.length) return;
+    updates++;
+    out.push({
+      role: "user",
+      content:
+        "<system-reminder>\nYour system prompt changed. Read the prompt you were given at the " +
+        "start of this conversation with these changes applied.\n\n" +
+        `${parts.join("\n\n")}\n</system-reminder>`,
+    });
+  });
+  return { system, messages: out, updates };
+}
+
 function assistantHasReplayable(content: PiWireMessage["content"]): boolean {
   if (!Array.isArray(content)) return false;
   return content.some(
@@ -500,13 +690,142 @@ export interface PiSdkSessionState {
    * fallback resumes here with exact tool results when no live query remains. */
   passthroughToolCallAssistantUuid?: string;
   passthroughToolCallIds?: string[];
+  /** historyDigest() of the pi-side messages that went into the last step
+   *  (the first `messageCount - 1`). Lets another process check that pi's
+   *  history still starts with what the SDK session has seen. */
+  historyDigest?: string;
   lastUsedAt: number;
 }
 
-// unified session id → SDK session mapping; globalThis-parked for hot reloads
-// (a real restart replays — correct, only slower). Exported for tests.
+// unified session id → SDK session mapping; globalThis-parked for hot reloads.
+// A new process starts empty and fills an entry from the session's file when
+// the provider was given one (hydrateSdkSession). Exported for tests.
 export function piSdkSessionStore(): Map<string, PiSdkSessionState> {
   return (g.__piAnthropicSdkSessions ??= new Map<string, PiSdkSessionState>());
+}
+
+/** Store keys read from a session file that this process has not yet
+ *  completed a step on. A resume that fails while its key is here is retried
+ *  as a fresh replay instead of failing the turn. */
+function coldSdkSessionKeys(): Set<string> {
+  return (g.__piAnthropicColdSdkSessions ??= new Set<string>());
+}
+
+/**
+ * Chained digest of `messages[from, to)`, continuing from `seed` (the digest
+ * of the messages before `from`). Chained so each step only hashes the
+ * messages added since the last one, however long the history is.
+ */
+export function historyDigest(
+  messages: readonly AnthropicMessage[],
+  to: number,
+  from = 0,
+  seed = "",
+): string {
+  let digest = seed;
+  for (let index = from; index < to; index++) {
+    digest = createHash("sha256")
+      .update(digest)
+      .update("\n")
+      .update(JSON.stringify(messages[index]))
+      .digest("hex");
+  }
+  return digest;
+}
+
+function parseStoredSdkSession(raw: unknown): PiSdkSessionState | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as Record<string, unknown>;
+  if (
+    typeof r.sdkSessionId !== "string" ||
+    !r.sdkSessionId ||
+    typeof r.accountId !== "string" ||
+    !r.accountId ||
+    typeof r.historyDigest !== "string" ||
+    !Number.isInteger(r.messageCount) ||
+    (r.messageCount as number) < 1
+  )
+    return null;
+  const checkpointIds = r.passthroughToolCallIds;
+  if (
+    r.passthroughToolCallAssistantUuid !== undefined &&
+    (typeof r.passthroughToolCallAssistantUuid !== "string" ||
+      !Array.isArray(checkpointIds) ||
+      !checkpointIds.every((id) => typeof id === "string"))
+  )
+    return null;
+  return {
+    sdkSessionId: r.sdkSessionId,
+    messageCount: r.messageCount as number,
+    accountId: r.accountId,
+    historyDigest: r.historyDigest,
+    ...(typeof r.passthroughToolCallAssistantUuid === "string"
+      ? {
+          passthroughToolCallAssistantUuid: r.passthroughToolCallAssistantUuid,
+          passthroughToolCallIds: [...(checkpointIds as string[])],
+        }
+      : {}),
+    lastUsedAt: typeof r.lastUsedAt === "number" ? r.lastUsedAt : 0,
+  };
+}
+
+/** Why a stored SDK session was not resumed. */
+export type SdkResumeMiss =
+  | "invalid_entry"
+  | "history_changed"
+  | "config_changed"
+  | "account_changed"
+  | "tail_not_resumable";
+
+/** `pi:<session key>:` of a store key: the part that names the conversation,
+ *  without the hash of its model, prompt and tools. */
+function storeKeyConversation(key: string): string {
+  const cut = key.lastIndexOf(":");
+  return cut < 0 ? key : key.slice(0, cut + 1);
+}
+
+/**
+ * Fill the in-memory mapping for `key` from the session's file, when the
+ * entry there still describes this conversation: pi's history must be longer
+ * than what the SDK session has seen, hold an assistant message where that
+ * session's last reply belongs, and start with exactly the messages it was
+ * given. Anything else (an edit, a compaction, a repaired interrupted turn)
+ * leaves the mapping empty and the turn replays, as it did before the file
+ * existed. `config_changed` reports that the file knows this conversation
+ * only under another model, prompt or tool set. Exported for tests.
+ */
+export async function hydrateSdkSession(
+  file: string,
+  key: string,
+  messages: readonly AnthropicMessage[],
+): Promise<"resumable" | SdkResumeMiss | undefined> {
+  const entries = await readSdkSessionEntries(file);
+  const raw = entries[key];
+  if (raw === undefined) {
+    const conversation = storeKeyConversation(key);
+    return Object.keys(entries).some((k) => k.startsWith(conversation))
+      ? "config_changed"
+      : undefined;
+  }
+  const stored = parseStoredSdkSession(raw);
+  if (!stored) return "invalid_entry";
+  const seen = stored.messageCount - 1;
+  if (
+    messages.length <= stored.messageCount ||
+    messages[seen]?.role !== "assistant" ||
+    historyDigest(messages, seen) !== stored.historyDigest
+  )
+    return "history_changed";
+  piSdkSessionStore().set(key, stored);
+  coldSdkSessionKeys().add(key);
+  return "resumable";
+}
+
+/** Drop the mapping for `key`, in memory and in the session's file. */
+async function forgetSdkSession(key: string, file?: string): Promise<void> {
+  piSdkSessionStore().delete(key);
+  coldSdkSessionKeys().delete(key);
+  if (file) await writeSdkSessionEntry(file, key, null);
 }
 
 export interface PiSdkTurnPlan {
@@ -675,16 +994,23 @@ export function sdkPromptContent(plan: PiSdkTurnPlan): ContentBlock[] | null {
 export const MAX_PI_SDK_SESSIONS = 500;
 
 /** Record the post-turn mapping (+1: the assistant message this turn returns
- *  will be in pi's history on the next call) and prune oldest past the cap. */
+ *  will be in pi's history on the next call) and prune oldest past the cap.
+ *  With `history` (the step's `wireMessageCount` input messages) the mapping
+ *  also carries their digest, which a mapping written to a file needs. */
 export function rememberSdkTurn(
   key: string,
   sdkSessionId: string,
   wireMessageCount: number,
   accountId: string,
   checkpoint?: { assistantUuid: string; toolCallIds: string[] },
-): void {
+  history?: readonly AnthropicMessage[],
+): PiSdkSessionState {
   const store = piSdkSessionStore();
-  store.set(key, {
+  const previous = store.get(key);
+  // A step's history extends the previous step's, so continue its digest.
+  const covered =
+    previous?.historyDigest === undefined ? -1 : previous.messageCount - 1;
+  const state: PiSdkSessionState = {
     sdkSessionId,
     messageCount: wireMessageCount + 1,
     accountId,
@@ -694,14 +1020,31 @@ export function rememberSdkTurn(
           passthroughToolCallIds: [...checkpoint.toolCallIds],
         }
       : {}),
+    ...(history
+      ? {
+          historyDigest:
+            covered >= 0 && covered <= wireMessageCount
+              ? historyDigest(
+                  history,
+                  wireMessageCount,
+                  covered,
+                  previous!.historyDigest,
+                )
+              : historyDigest(history, wireMessageCount),
+        }
+      : {}),
     lastUsedAt: Date.now(),
-  });
-  if (store.size <= MAX_PI_SDK_SESSIONS) return;
-  const byAge = [...store.entries()].sort(
-    (a, b) => a[1].lastUsedAt - b[1].lastUsedAt,
-  );
-  for (const [k] of byAge.slice(0, store.size - MAX_PI_SDK_SESSIONS))
-    store.delete(k);
+  };
+  store.set(key, state);
+  coldSdkSessionKeys().delete(key);
+  if (store.size > MAX_PI_SDK_SESSIONS) {
+    const byAge = [...store.entries()].sort(
+      (a, b) => a[1].lastUsedAt - b[1].lastUsedAt,
+    );
+    for (const [k] of byAge.slice(0, store.size - MAX_PI_SDK_SESSIONS))
+      store.delete(k);
+  }
+  return state;
 }
 
 // ── Usage / cost ─────────────────────────────────────────────────────────────
@@ -773,6 +1116,8 @@ export interface PiAnthropicProviderOpts {
   /** Unified session id — the SDK session-store key and audit attribution. */
   unifiedSessionId: string;
   user?: string;
+  /** Verified login a personal API account may bill (accountServesUser). */
+  billingLogin?: string;
   /** Run-level account pin, honored only within the bridge designation. */
   accountId?: string;
   accountStrict?: boolean;
@@ -787,20 +1132,10 @@ export interface PiAnthropicProviderOpts {
    *  live SDK conversation, and its claude process, as soon as each request
    *  settles instead of keeping it warm for a resume that never comes. */
   ephemeral?: boolean;
-}
-
-/** Per-account isolated SDK config dir — never host ~/.claude. Created by
- *  ensureSdkDirs before a conversation starts. */
-function claudeConfigDirFor(accountId: string): string {
-  return `${stateDir("pi")}/claude-cfg/${accountId.replace(/[^A-Za-z0-9._-]/g, "_")}`;
-}
-
-/** Create the SDK cwd and the account's config dir off the event loop. */
-async function ensureSdkDirs(accountId: string): Promise<void> {
-  await Promise.all([
-    ensureAnthropicBridgeCwd(),
-    mkdir(claudeConfigDirFor(accountId), { recursive: true }),
-  ]);
+  /** File that keeps this session's SDK-session mapping for the next turn's
+   *  process (claude-sdk-session-file.ts). Absent: the mapping lives and dies
+   *  with this process. */
+  sdkSessionFile?: string;
 }
 
 /**
@@ -905,56 +1240,14 @@ function sdkThinkingKey(options: SdkThinkingOptions): string {
 const MAX_LIVE_SDK_CONVERSATIONS = 24;
 const LIVE_SDK_IDLE_MS = 15 * 60_000;
 const LIVE_SDK_PENDING_MAX_MS = 2 * 60 * 60_000;
-const LIVE_MCP_TOOL_TIMEOUT_MS = 24 * 60 * 60_000;
 
-type SdkToolReply = {
-  content: Array<
-    | { type: "text"; text: string }
-    | { type: "image"; data: string; mimeType: string }
-  >;
-  isError?: boolean;
-};
-
-class SdkInputQueue implements AsyncIterable<SDKUserMessage> {
-  readonly #items: SDKUserMessage[] = [];
-  readonly #waiters: Array<(result: IteratorResult<SDKUserMessage>) => void> =
-    [];
-  #closed = false;
-
-  push(message: SDKUserMessage): void {
-    if (this.#closed) throw new Error("Claude SDK input is closed");
-    const waiter = this.#waiters.shift();
-    if (waiter) waiter({ value: message, done: false });
-    else this.#items.push(message);
-  }
-
-  close(): void {
-    if (this.#closed) return;
-    this.#closed = true;
-    for (const waiter of this.#waiters.splice(0)) {
-      waiter({ value: undefined, done: true });
-    }
-  }
-
-  [Symbol.asyncIterator](): AsyncIterator<SDKUserMessage> {
-    return {
-      next: () => {
-        const message = this.#items.shift();
-        if (message) return Promise.resolve({ value: message, done: false });
-        if (this.#closed) {
-          return Promise.resolve({ value: undefined, done: true });
-        }
-        return new Promise((resolve) => this.#waiters.push(resolve));
-      },
-    };
-  }
-}
+type SdkToolReply = ClaudeToolReply;
 
 export interface LiveSdkConversation {
   key: string;
   accountId: string;
-  query: Query;
-  input: SdkInputQueue;
+  query: ClaudeQueryHandle;
+  input: ClaudeInputQueue;
   controller: AbortController;
   pendingToolIds: string[];
   suppliedToolResults: Map<string, SdkToolReply>;
@@ -964,6 +1257,14 @@ export interface LiveSdkConversation {
   disposed: boolean;
   /** Thinking and effort the query started with; fixed for its lifetime. */
   thinkingKey: string;
+  /** The credential the Claude Code process was spawned with (claudeCodeAuth). */
+  credentialKey: string;
+  /** The API request whose usage the last finished step reported. */
+  reportedRequest?: SdkReportedRequest;
+  /** Ends the token placeholder a remote Claude host was given. */
+  releaseCredential?: () => void;
+  /** The session file holding this conversation's mapping, if any. */
+  sessionFile?: string;
 }
 
 /** Live SDK conversations keyed by store key. Exported for tests. */
@@ -995,6 +1296,7 @@ function disposeLiveSdkConversation(
   live.input.close();
   live.controller.abort();
   live.query.close();
+  live.releaseCredential?.();
 }
 
 function pruneLiveSdkConversations(now = Date.now()): void {
@@ -1063,11 +1365,36 @@ const SDK_USAGE_FIELDS = [
  * per-step figure: its output count spans every step of the turn. */
 export type SdkStepUsage = Map<string, Record<string, number>>;
 
+/** The last API request a finished step reported, with the output tokens it
+ * counted. A step that ends at a tool call reports its usage as soon as the
+ * tool call arrives, before that request's closing `message_delta`, which the
+ * next step of the same live conversation then reads. Its input and cache
+ * figures were already reported; counting them again would make every later
+ * step of the turn report about twice its prompt, and pi compacts on that. */
+export interface SdkReportedRequest {
+  id: string;
+  output: number;
+}
+
 export function recordSdkStepUsage(
   step: SdkStepUsage,
   id: string,
   usage: Readonly<Record<string, unknown>>,
+  reported?: SdkReportedRequest,
 ): void {
+  if (reported && id === reported.id) {
+    // Only output the earlier step had not seen yet belongs to this step.
+    const output = usage.output_tokens;
+    if (typeof output === "number" && output > reported.output) {
+      const entry = step.get(id) ?? {};
+      entry.output_tokens = Math.max(
+        entry.output_tokens ?? 0,
+        output - reported.output,
+      );
+      step.set(id, entry);
+    }
+    return;
+  }
   const entry = step.get(id) ?? {};
   for (const field of SDK_USAGE_FIELDS) {
     const value = usage[field];
@@ -1077,6 +1404,20 @@ export function recordSdkStepUsage(
   const fiveMinute = reportedFiveMinuteWrites(usage);
   if (fiveMinute !== undefined) entry[CACHE_WRITE_5M_FIELD] = fiveMinute;
   step.set(id, entry);
+}
+
+/** The request this step reports last, for the next step's recordSdkStepUsage. */
+export function lastSdkStepRequest(
+  step: SdkStepUsage,
+  reported?: SdkReportedRequest,
+): SdkReportedRequest | undefined {
+  const id = [...step.keys()].at(-1);
+  if (id === undefined) return reported;
+  const output = step.get(id)?.output_tokens ?? 0;
+  return {
+    id,
+    output: id === reported?.id ? reported.output + output : output,
+  };
 }
 
 export function sumSdkStepUsage(
@@ -1161,14 +1502,6 @@ function awaitLiveToolResult(
   return new Promise((resolve) => live.toolWaiters.set(toolUseId, resolve));
 }
 
-function sdkToolUseId(extra: unknown): string | undefined {
-  if (!extra || typeof extra !== "object") return undefined;
-  const metadata = (extra as { _meta?: unknown })._meta;
-  if (!metadata || typeof metadata !== "object") return undefined;
-  const value = (metadata as Record<string, unknown>)["claudecode/toolUseId"];
-  return typeof value === "string" && value ? value : undefined;
-}
-
 function inputForPlan(plan: PiSdkTurnPlan): SDKUserMessage {
   return sdkUserMessage(sdkPromptContent(plan) ?? plan.prompt);
 }
@@ -1188,7 +1521,7 @@ function queryFacade(live: LiveSdkConversation): LiveQueryFacade {
           if (queued) {
             if (queued.__disposeLive === true) {
               disposeLiveSdkConversation(live, "unsupported SDK tool call");
-              piSdkSessionStore().delete(live.key);
+              await forgetSdkSession(live.key, live.sessionFile);
               delete queued.__disposeLive;
             }
             return { value: queued, done: false };
@@ -1248,77 +1581,50 @@ function queryFacade(live: LiveSdkConversation): LiveQueryFacade {
 function createLiveSdkConversation(input: {
   key: string;
   account: ClaudeAccount;
+  auth: ClaudeCodeAuth;
   model: PiCatalogModel;
   system: string;
   tools: readonly PiToolShape[];
   plan: PiSdkTurnPlan;
   thinking: SdkThinkingOptions;
+  sessionFile?: string;
 }): LiveSdkConversation {
-  const prompt = new SdkInputQueue();
+  const prompt = new ClaudeInputQueue();
   const controller = new AbortController();
   let live: LiveSdkConversation;
-  const passthroughTools = input.tools.map((definition) =>
-    tool(
-      definition.name,
-      definition.description || definition.name,
-      jsonSchemaToZodShape(definition.parameters),
-      async (_arguments, extra) => {
-        const toolUseId = sdkToolUseId(extra);
-        if (!toolUseId) {
-          return {
-            content: [
-              { type: "text" as const, text: "Missing Claude tool call id" },
-            ],
-            isError: true,
-          };
-        }
-        return awaitLiveToolResult(live, toolUseId);
-      },
-    ),
-  );
-  const mcpServers = passthroughTools.length
-    ? {
-        [PASSTHROUGH_MCP]: createSdkMcpServer({
-          name: PASSTHROUGH_MCP,
-          tools: passthroughTools,
-        }),
-      }
-    : {};
-  const sdkQuery = query({
+  const spec: ClaudeQuerySpec = {
+    accountId: input.account.id,
+    model: input.model.id,
+    system: input.system,
+    tools: [...input.tools],
+    ...(input.plan.resume ? { resume: input.plan.resume } : {}),
+    ...(input.plan.resumeSessionAt
+      ? { resumeSessionAt: input.plan.resumeSessionAt }
+      : {}),
+    ...input.thinking,
+    env: { ...input.auth.env, ...cliPassthroughEnv(input.model) },
+  };
+  const io: ClaudeQueryIo = {
     prompt,
-    options: {
-      cwd: BRIDGE_CWD,
-      model: input.model.id,
-      resume: input.plan.resume,
-      ...(input.plan.resumeSessionAt
-        ? { resumeSessionAt: input.plan.resumeSessionAt }
-        : {}),
-      abortController: controller,
-      includePartialMessages: true,
-      ...input.thinking,
-      systemPrompt: input.system || " ",
-      settingSources: [],
-      mcpServers: mcpServers as any,
-      strictMcpConfig: true,
-      tools: SDK_BUILTIN_TOOLS,
-      disallowedTools: DISALLOWED_BUILTINS,
-      allowedTools: input.tools.map(
-        (definition) => `${PASSTHROUGH_PREFIX}${definition.name}`,
-      ),
-      pathToClaudeCodeExecutable: CLAUDE_CODE_BIN,
-      executable: "bun" as const,
-      spawnClaudeCodeProcess: spawnClaudeCodeInWorkload("model"),
-      env: {
-        PATH: process.env.PATH,
-        HOME: process.env.HOME,
-        LANG: process.env.LANG,
-        CLAUDE_CODE_OAUTH_TOKEN: input.account.token,
-        CLAUDE_CONFIG_DIR: claudeConfigDirFor(input.account.id),
-        MCP_TOOL_TIMEOUT: String(LIVE_MCP_TOOL_TIMEOUT_MS),
-        ...cliPassthroughEnv(input.model),
-      },
-    },
-  });
+    abortController: controller,
+    onToolCall: (toolUseId) => awaitLiveToolResult(live, toolUseId),
+  };
+  let releaseCredential: (() => void) | undefined;
+  let sdkQuery: ClaudeQueryHandle;
+  if (piAnthropicTransport() === "remote") {
+    // The Claude host runs the process; it gets a placeholder and this
+    // process's proxy address instead of the account's credential.
+    const lease = leaseClaudeToken(input.auth.env);
+    releaseCredential = lease.release;
+    const url = piClaudeHostUrl();
+    sdkQuery = startRemoteClaudeQuery(
+      { ...spec, env: { ...lease.env, ...cliPassthroughEnv(input.model) } },
+      io,
+      readClaudeHostToken().then((token) => ({ url, token })),
+    );
+  } else {
+    sdkQuery = startLocalClaudeQuery(spec, io, localClaudeQueryRuntime());
+  }
   live = {
     key: input.key,
     accountId: input.account.id,
@@ -1332,6 +1638,9 @@ function createLiveSdkConversation(input: {
     inUse: false,
     disposed: false,
     thinkingKey: sdkThinkingKey(input.thinking),
+    credentialKey: input.auth.key,
+    ...(releaseCredential ? { releaseCredential } : {}),
+    ...(input.sessionFile ? { sessionFile: input.sessionFile } : {}),
   };
   liveSdkConversations().set(input.key, live);
   prompt.push(inputForPlan(input.plan));
@@ -1341,11 +1650,13 @@ function createLiveSdkConversation(input: {
 function acquireLiveSdkQuery(input: {
   key: string;
   account: ClaudeAccount;
+  auth: ClaudeCodeAuth;
   model: PiCatalogModel;
   system: string;
   tools: readonly PiToolShape[];
   plan: PiSdkTurnPlan;
   thinking: SdkThinkingOptions;
+  sessionFile?: string;
 }): LiveQueryFacade {
   pruneLiveSdkConversations();
   let live = liveSdkConversations().get(input.key);
@@ -1399,6 +1710,23 @@ interface CapturedToolUse {
   input: unknown;
 }
 
+/** The CLI labels an HTML edge block as authentication_failed too. Do not
+ * confuse it with an invalid token, a normal permission error, or quota. */
+function isCloudflareBlock(message: string): boolean {
+  return (
+    /\b403\b/.test(message) && /attention required!.*cloudflare/i.test(message)
+  );
+}
+
+interface SdkAttemptRetry {
+  retry: boolean;
+  cloudflareReplayed: boolean;
+  /** A resume of a session read from the session file failed and was
+   *  replayed fresh once. */
+  storedSessionReplayed: boolean;
+  replayAccount?: ClaudeAccount;
+}
+
 async function* runSdkStream(
   opts: PiAnthropicProviderOpts,
   model: PiCatalogModel,
@@ -1436,8 +1764,13 @@ async function* runSdkStream(
 
   // Never retry the same account twice during this turn's fallback walk.
   const excluded = new Set<string>();
+  const rotate: SdkAttemptRetry = {
+    retry: false,
+    cloudflareReplayed: false,
+    storedSessionReplayed: false,
+  };
   for (;;) {
-    const rotate = { retry: false };
+    rotate.retry = false;
     yield* runSdkAttempt(
       opts,
       model,
@@ -1454,7 +1787,9 @@ async function* runSdkStream(
 
 /** One attempt on one account. Sets `rotate.retry` instead of yielding a
  *  terminal error when the failure is a usage limit, nothing has streamed
- *  yet, and another account can serve. */
+ *  yet, and another account can serve. An edge-blocked continuation, and a
+ *  resume of a session another process left in the session file, each get
+ *  one fresh replay on the same account before surfacing the failure. */
 async function* runSdkAttempt(
   opts: PiAnthropicProviderOpts,
   model: PiCatalogModel,
@@ -1463,7 +1798,7 @@ async function* runSdkAttempt(
   partial: PiAssistantMessageShape,
   fail: (reason: "aborted" | "error", message: string) => PiStreamEvent,
   excluded: Set<string>,
-  rotate: { retry: boolean },
+  rotate: SdkAttemptRetry,
 ): AsyncGenerator<PiStreamEvent> {
   const signal = options?.signal;
   const requestId = crypto.randomUUID();
@@ -1481,17 +1816,22 @@ async function* runSdkAttempt(
   // Include the exact model/system/tool configuration so compaction and other
   // one-shot requests never evict an interactive conversation that happens to
   // carry the same routing session id.
-  const wireMessages = piMessagesToAnthropic(context.messages || []);
-  // Replays every system message, so a mid-conversation prompt or tool change
-  // reaches the SDK as the current state.
+  // The prompt the conversation started with stays the SDK's system prompt;
+  // later changes to it ride the conversation as notes (splitSystemPrompt).
+  // Tools are the current set: the SDK can only offer what pi will run.
+  const prompt = splitSystemPrompt(context.messages || []);
+  const wireMessages = piMessagesToAnthropic(prompt.messages);
   const requestTools: PiToolShape[] = getCurrentTools(context.messages || []);
-  const system = getCurrentSystemPrompt(context.messages || []);
+  const system = prompt.system;
   const storeKey = `pi:${sessionKey}:${liveConfigHash(model.id, system, requestTools)}`;
   // Set once the turn plan exists; the catch evicts the stored mapping on a
   // failed continuation so the NEXT turn replays fresh instead of resuming a
   // dead SDK session forever (count-based divergence never triggers while
   // history keeps growing — meridian evicts on resume failure the same way).
   let plannedContinuation = false;
+  // The planned continuation resumes a session this process only knows from
+  // the session file. If that resume fails, the turn replays fresh once.
+  let resumesStoredSession = false;
 
   const auditBase = {
     msg: "pi_anthropic_request",
@@ -1511,6 +1851,23 @@ async function* runSdkAttempt(
       return;
     }
 
+    // A new process knows nothing of the SDK session the previous turn left:
+    // read it from the session's file, before the account pick, which
+    // prefers the account that holds it.
+    let resumeMiss: SdkResumeMiss | undefined;
+    if (
+      opts.sdkSessionFile &&
+      !piSdkSessionStore().has(storeKey) &&
+      !liveSdkConversations().has(storeKey)
+    ) {
+      const hydrated = await hydrateSdkSession(
+        opts.sdkSessionFile,
+        storeKey,
+        wireMessages,
+      );
+      if (hydrated !== "resumable") resumeMiss = hydrated;
+    }
+
     // Stay on the account that already holds this session's SDK conversation
     // while it is usable. Every request re-picks, and the least-used tiebreak
     // round-robins equal accounts, so without this a session hopped
@@ -1521,17 +1878,74 @@ async function* runSdkAttempt(
     const stickyId =
       liveSdkConversations().get(storeKey)?.accountId ??
       piSdkSessionStore().get(storeKey)?.accountId;
-    const picked = pickBridgeAccount(model.id, {
-      accountId: opts.accountId,
-      accountStrict: opts.accountStrict,
-      usageCredits: opts.usageCredits,
-      user: opts.user,
-      excludeIds: excluded.size ? [...excluded] : undefined,
-      stickyId,
-    });
-    if ("error" in picked) throw new Error(picked.error);
-    account = picked;
-    await ensureSdkDirs(account.id);
+    // A credential that cannot be obtained (a revoked federation rule) is
+    // that account's problem, not the request's: skip it for this request
+    // and pick again. A strict pin never widens, and when nothing else is
+    // eligible the credential error, not "pool dry", is what the user sees.
+    // Null once the turn is canceled: a token exchange can outlast a stop, and
+    // a canceled turn must not try further accounts.
+    const acquire = async (): Promise<{
+      account: ClaudeAccount;
+      auth: ClaudeCodeAuth;
+    } | null> => {
+      let credentialError: Error | undefined;
+      for (;;) {
+        if (signal?.aborted) return null;
+        const picked =
+          rotate.replayAccount ??
+          pickBridgeAccount(model.id, {
+            accountId: opts.accountId,
+            accountStrict: opts.accountStrict,
+            usageCredits: opts.usageCredits,
+            user: opts.user,
+            billingLogin: opts.billingLogin,
+            excludeIds: excluded.size ? [...excluded] : undefined,
+            stickyId,
+          });
+        rotate.replayAccount = undefined;
+        if ("error" in picked) throw credentialError ?? new Error(picked.error);
+        try {
+          return { account: picked, auth: await claudeCodeAuth(picked) };
+        } catch (error) {
+          credentialError =
+            error instanceof Error ? error : new Error(String(error));
+          console.warn(
+            `[pi-model-runtime] ${picked.name}: credential unavailable, trying another account: ${credentialError.message}`,
+          );
+          if (opts.accountStrict) throw credentialError;
+          excluded.add(picked.id);
+        }
+      }
+    };
+    const acquired = await acquire();
+    if (!acquired) {
+      yield fail("aborted", "Request aborted");
+      return;
+    }
+    account = acquired.account;
+    const auth = acquired.auth;
+    // A remote Claude host creates its own directories.
+    if (piAnthropicTransport() !== "remote")
+      await ensureClaudeQueryDirs(account.id);
+    // Last await before Claude Code starts: an abort that landed during the
+    // exchange or the directory setup never fires the listener registered
+    // below, so check here or the canceled turn would still start a request.
+    if (signal?.aborted) {
+      yield fail("aborted", "Request aborted");
+      return;
+    }
+    // A Claude Code process keeps the credential it was spawned with. When
+    // the account's credential rotated (a refreshed federated token), retire
+    // the live conversation before planning so this turn resumes from the
+    // stored session in a process that carries the new one.
+    const existingLive = liveSdkConversations().get(storeKey);
+    if (
+      existingLive &&
+      !existingLive.inUse &&
+      existingLive.accountId === account.id &&
+      existingLive.credentialKey !== auth.key
+    )
+      disposeLiveSdkConversation(existingLive, "credential refreshed");
 
     // Continuation planning happens with the account known: a stored SDK
     // session lives in ITS account's isolated CLAUDE_CONFIG_DIR, so a turn
@@ -1545,23 +1959,39 @@ async function* runSdkAttempt(
         ? planLiveSdkTurn(usableStored, wireMessages)
         : null) ?? planSdkTurn(usableStored, wireMessages);
     plannedContinuation = plan.continuation;
+    if (stored && coldSdkSessionKeys().has(storeKey)) {
+      if (plan.continuation) resumesStoredSession = true;
+      else resumeMiss = usableStored ? "tail_not_resumable" : "account_changed";
+    }
+
+    // The file only ever names a session no step is running on: this step
+    // is about to add to it (or leave it behind), and if the process is
+    // killed before the step's own mapping is written, the next one must
+    // replay rather than resume a session holding a half-delivered step.
+    if (opts.sdkSessionFile && stored)
+      await writeSdkSessionEntry(opts.sdkSessionFile, storeKey, null);
 
     audit({
       ...auditBase,
       direction: "in",
       account: account.name,
       continuation: plan.continuation,
+      ...(prompt.updates ? { system_updates: prompt.updates } : {}),
+      ...(resumesStoredSession ? { sdk_resume: "stored" } : {}),
+      ...(resumeMiss ? { sdk_resume_miss: resumeMiss } : {}),
       ...summarizeText(plan.prompt),
     });
 
     const q = acquireLiveSdkQuery({
       key: storeKey,
       account,
+      auth,
       model,
       system,
       tools: requestTools,
       plan,
       thinking: sdkThinkingOptions(model, options),
+      sessionFile: opts.sdkSessionFile,
     });
     const controller = q.live.controller;
     q.live.inUse = true;
@@ -1570,6 +2000,11 @@ async function* runSdkAttempt(
 
     let sdkSessionId: string | undefined;
     const stepUsage: SdkStepUsage = new Map();
+    const reportedBefore = q.live.reportedRequest;
+    const reportStepUsage = () => {
+      q.live.reportedRequest = lastSdkStepRequest(stepUsage, reportedBefore);
+      return usageFromSdkResult(model, sumSdkStepUsage(stepUsage));
+    };
     let streamMessageId: string | undefined;
     const noteStreamUsage = (ev: Record<string, any>) => {
       if (ev.type === "message_start") {
@@ -1579,9 +2014,17 @@ async function* runSdkAttempt(
             stepUsage,
             streamMessageId ?? "stream",
             ev.message.usage,
+            reportedBefore,
           );
       } else if (ev.type === "message_delta" && ev.usage) {
-        recordSdkStepUsage(stepUsage, streamMessageId ?? "stream", ev.usage);
+        // A delta before this step's message_start closes the request the
+        // previous step ended on.
+        recordSdkStepUsage(
+          stepUsage,
+          streamMessageId ?? reportedBefore?.id ?? "stream",
+          ev.usage,
+          reportedBefore,
+        );
       }
     };
     let reachedResult = false;
@@ -1645,7 +2088,7 @@ async function* runSdkAttempt(
       }
       emittedCaptures = Math.min(emittedCaptures, captured.length);
       clientDone = true;
-      const usage = usageFromSdkResult(model, sumSdkStepUsage(stepUsage));
+      const usage = reportStepUsage();
       partial.usage = usage;
       const message: PiAssistantMessageShape = {
         ...partial,
@@ -1716,10 +2159,9 @@ async function* runSdkAttempt(
               typeof delta.text === "string"
             ) {
               pending.text += delta.text;
-              pending.accountUnavailable ||= isClaudeAccountUnavailable(
-                pending.text,
-                false,
-              );
+              // Judged on the whole text so far, not latched: an answer that
+              // opens like a notice and keeps going is still an answer.
+              pending.accountUnavailable = isClaudeAccountNotice(pending.text);
               if (
                 pending.accountUnavailable ||
                 shouldDeferClaudeText(pending.text)
@@ -1776,10 +2218,7 @@ async function* runSdkAttempt(
             const pending = pendingText.get(sdkIdx);
             if (pending) {
               pendingText.delete(sdkIdx);
-              if (
-                pending.accountUnavailable ||
-                isClaudeAccountUnavailable(pending.text, false)
-              ) {
+              if (isClaudeAccountNotice(pending.text)) {
                 deferredAccountUnavailable = pending.text;
                 continue;
               }
@@ -1823,6 +2262,27 @@ async function* runSdkAttempt(
           continue;
         }
         if (m.type === "assistant") {
+          // Synthetic CLI errors are not model output. In particular, exposing
+          // an edge-block page as text would make a safe empty-step retry look
+          // like a partially streamed answer.
+          if (m.error === "authentication_failed") {
+            const detail = (m.message?.content ?? [])
+              .filter((block: Record<string, any>) => block?.type === "text")
+              .map((block: Record<string, any>) => block.text)
+              .join("\n");
+            if (isCloudflareBlock(detail)) throw new Error(detail);
+          }
+          // Claude Code tags a limit it hit on the message itself; that
+          // metadata is authoritative whatever the text reads like. Its text
+          // is the CLI's, not the model's, so none of it reaches pi: an empty
+          // step lets the turn retry on the next account.
+          if (isClaudeLimitErrorKind(m.error)) {
+            deferredAccountUnavailable ||= claudeLimitErrorMessage(
+              m.error,
+              m.message?.content,
+            );
+            continue;
+          }
           const assistantAddedForwardedCall =
             captureVisibleSdkAssistantToolUses(
               earlyStop,
@@ -1835,6 +2295,7 @@ async function* runSdkAttempt(
               stepUsage,
               String(m.message.id || m.uuid || "") || "assistant",
               m.message.usage,
+              reportedBefore,
             );
           if (!clientDone && !sawStreamContent) {
             // Fallback (no partial stream events from the CLI): emit each text
@@ -1844,7 +2305,7 @@ async function* runSdkAttempt(
               for (const b of blocks) {
                 if (!b || typeof b !== "object" || b.type !== "text" || !b.text)
                   continue;
-                if (isClaudeAccountUnavailable(b.text, false)) {
+                if (isClaudeAccountNotice(b.text)) {
                   deferredAccountUnavailable = b.text;
                   continue;
                 }
@@ -1903,6 +2364,18 @@ async function* runSdkAttempt(
               "SDK run failed";
             throw new Error(String(detail));
           }
+          // Claude Code can also report a limit as a successful result with
+          // no assistant message ("5-hour limit reached ∙ resets 3am"). With
+          // no model output or tool calls, the whole result is that notice:
+          // fail like a tagged limit so the turn moves to the next account.
+          if (
+            !cappedStopReason &&
+            !captured.length &&
+            !partial.content.length &&
+            typeof m.result === "string" &&
+            isClaudeAccountNotice(m.result)
+          )
+            throw new Error(m.result);
           // Only fall back to the turn-wide result usage when this step saw
           // no per-request usage at all (see SdkStepUsage).
           if (stepUsage.size === 0 && m.usage)
@@ -1931,7 +2404,7 @@ async function* runSdkAttempt(
     }
 
     if (signal?.aborted) {
-      piSdkSessionStore().delete(storeKey);
+      await forgetSdkSession(storeKey, opts.sdkSessionFile);
       audit({
         ...auditBase,
         direction: "out",
@@ -1950,16 +2423,23 @@ async function* runSdkAttempt(
     }
 
     if (sdkSessionId && !q.live.disposed) {
-      rememberSdkTurn(
+      const state = rememberSdkTurn(
         storeKey,
         sdkSessionId,
         wireMessages.length,
         account.id,
         checkpoint,
+        opts.sdkSessionFile ? wireMessages : undefined,
       );
+      // Awaited: the process may exit as soon as the turn's last step ends,
+      // and that step's mapping is the one the next turn resumes.
+      if (opts.sdkSessionFile)
+        await writeSdkSessionEntry(opts.sdkSessionFile, storeKey, state);
     }
 
-    const usage = usageFromSdkResult(model, sumSdkStepUsage(stepUsage));
+    const usage = clientDone
+      ? usageFromSdkResult(model, sumSdkStepUsage(stepUsage))
+      : reportStepUsage();
     partial.usage = usage;
     const stopReason: "toolUse" | "stop" | "length" =
       cappedStopReason ?? (captured.length ? "toolUse" : "stop");
@@ -1995,7 +2475,7 @@ async function* runSdkAttempt(
     const failedLive = liveSdkConversations().get(storeKey);
     if (failedLive) disposeLiveSdkConversation(failedLive, "SDK turn failed");
     if (signal?.aborted) {
-      piSdkSessionStore().delete(storeKey);
+      await forgetSdkSession(storeKey, opts.sdkSessionFile);
       audit({
         ...auditBase,
         direction: "out",
@@ -2011,7 +2491,7 @@ async function* runSdkAttempt(
     // A facade failure after pi received the tool turn must not emit a second
     // terminal event. Evict the live query and let the next step replay.
     if (clientDone) {
-      piSdkSessionStore().delete(storeKey);
+      await forgetSdkSession(storeKey, opts.sdkSessionFile);
       audit({
         ...auditBase,
         direction: "out",
@@ -2024,8 +2504,58 @@ async function* runSdkAttempt(
     }
     // A failed continuation may mean the resumed SDK session is dead (config
     // dir swept/wiped): evict the mapping so the next turn replays fresh.
-    if (plannedContinuation) piSdkSessionStore().delete(storeKey);
+    if (plannedContinuation)
+      await forgetSdkSession(storeKey, opts.sdkSessionFile);
+    // Rebuild only the failed model step, not the agent turn: context already
+    // contains the results of executed tools. One fresh query can recover a
+    // blocked live continuation without replaying tools or benching good auth.
+    if (
+      account &&
+      plannedContinuation &&
+      isCloudflareBlock(message) &&
+      partial.content.length === 0 &&
+      !rotate.cloudflareReplayed
+    ) {
+      rotate.cloudflareReplayed = true;
+      rotate.replayAccount = account;
+      rotate.retry = true;
+      audit({
+        ...auditBase,
+        direction: "out",
+        ok: false,
+        account: account.name,
+        duration_ms: Date.now() - started,
+        error: message,
+        recovery: "cloudflare_fresh_replay",
+      });
+      return;
+    }
     const accountUnavailable = isClaudeAccountUnavailable(message, true);
+    // The session file named an SDK session this process could not resume
+    // (its Claude Code files are gone or cut short). The mapping is already
+    // dropped above: run the step again as the fresh replay it would have
+    // been without the file, instead of failing the person's turn.
+    if (
+      account &&
+      resumesStoredSession &&
+      !accountUnavailable &&
+      partial.content.length === 0 &&
+      !rotate.storedSessionReplayed
+    ) {
+      rotate.storedSessionReplayed = true;
+      rotate.replayAccount = account;
+      rotate.retry = true;
+      audit({
+        ...auditBase,
+        direction: "out",
+        ok: false,
+        account: account.name,
+        duration_ms: Date.now() - started,
+        error: message,
+        recovery: "stored_session_fresh_replay",
+      });
+      return;
+    }
     // Account-level death: sideline the picked designated account before
     // surfacing (claude-direct's markExhausted discipline); the preserved
     // message is what isPiUsageLimitShape classifies upstream.
@@ -2055,6 +2585,7 @@ async function* runSdkAttempt(
         accountStrict: opts.accountStrict,
         usageCredits: opts.usageCredits,
         user: opts.user,
+        billingLogin: opts.billingLogin,
         excludeIds: [...excluded],
       });
       if ("error" in next) poolRefusal = next.error;

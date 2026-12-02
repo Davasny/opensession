@@ -39,6 +39,7 @@ import {
 } from "./src/server/automations";
 import { startUsagePoller } from "./src/server/claude-accounts";
 import { startClaudeCodeUpgrade } from "./src/server/claude-code-version";
+import { startParentWatch } from "./src/server/parent-watch";
 import { startCodexUsagePoller } from "./src/server/codex-accounts";
 import { startXaiUsagePoller } from "./src/server/xai-accounts";
 import {
@@ -141,6 +142,7 @@ import { getAllSessions } from "./src/server/sessions";
 import {
   crossSiteViolation,
   ensureAutomationWebSession,
+  foreignHostViolation,
   keypadBearerAuthorized,
   resolveWebAuth,
   type WebIdentity,
@@ -199,6 +201,7 @@ import { loadLastRestartBy, websocketHandlers } from "./src/server/ws-handlers";
 import { loadTitleOverrides } from "./src/server/title-overrides";
 import { loadStatusOverrides } from "./src/server/status-overrides";
 import { routeHandlers, type RouteContext } from "./src/server/routes";
+import { adminGate } from "./src/server/routes/admin-gate";
 import { isRetiredKeychainBrokerPath } from "./src/server/routes/keychain";
 import { loadReviewRequests } from "./src/server/review-requests";
 import { warmGeneratedTitles } from "./src/server/generated-titles";
@@ -466,6 +469,14 @@ const server: import("bun").Server<WSClientData> = hotServe({
       "/tasks",
       "/issues",
       "/analytics",
+      "/chartmogul",
+      "/library",
+      "/mcp-analytics",
+      "/posthog",
+      "/meetings",
+      "/meetings/*",
+      "/roadmap",
+      "/roadmap/*",
       "/reports",
       "/reports/*",
       "/databases",
@@ -475,11 +486,23 @@ const server: import("bun").Server<WSClientData> = hotServe({
       "/settings",
       "/settings/*",
       "/archived",
+      "/feed",
+      "/people",
+      "/plain",
+      "/plain/*",
       "/inbox",
       "/catchup",
+      "/needs-you",
+      "/board",
+      "/channels",
+      "/channels/*",
       "/reviews",
       "/reviews/*",
       "/support/*",
+      ...(process.env.OPENSESSION_DEV === "1" ||
+      process.env.OPENSESSION_DEMO === "1"
+        ? ["/design-system"]
+        : []),
     ].map((p) => [
       p,
       p === "/session/*" || p === "/workspace/*" ? sessionSpaEntry : spaEntry,
@@ -492,6 +515,17 @@ const server: import("bun").Server<WSClientData> = hotServe({
     // that keeps flowing, so each one runs the O(1) staleness check; a
     // confirmed poisoning self-restarts the process (run-ws.ts tripwire).
     timerPoisonRequestCheck();
+    // A machine-local server refuses any request addressed to a name that
+    // is not this machine (web-auth.ts foreignHostViolation).
+    {
+      const violation = foreignHostViolation(req);
+      if (violation) {
+        return Response.json(
+          { error: `Request rejected (${violation})` },
+          { status: 403 },
+        );
+      }
+    }
     const url = new URL(req.url);
     // The bare domain root is the ONLY public URL form (os.tella.dev,
     // 2026-07-10 — prefixes dropped) and handlers below match bare
@@ -664,6 +698,9 @@ const server: import("bun").Server<WSClientData> = hotServe({
     // upgrades, the SPA fallback and the 404 stay here (they need `server`
     // or must run last).
     const ctx: RouteContext = { req, url, path, publicPrefix, authUser };
+    // The organization's settings are an admin's to change (roles.ts).
+    const adminOnly = adminGate(ctx);
+    if (adminOnly) return adminOnly;
     for (const handler of routeHandlers) {
       const res = await handler(ctx);
       if (res) return res;
@@ -1513,6 +1550,9 @@ if (!g.__opensessionBooted) {
   };
   process.on("SIGTERM", () => void gracefulShutdown("SIGTERM"));
   process.on("SIGINT", () => void gracefulShutdown("SIGINT"));
+  // Only when started by a program that asked for it (the Mac app): its
+  // crash or force quit then ends this server the same way a stop does.
+  startParentWatch();
   process.on("SIGUSR2", () => void gracefulShutdown("SIGUSR2"));
   // The run-ws timer-poison tripwire calls this when timer death is confirmed:
   // same snapshot+exit path as a signal, and the

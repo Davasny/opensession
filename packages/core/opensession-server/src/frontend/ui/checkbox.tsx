@@ -1,12 +1,29 @@
 import * as React from "react";
 import { Checkbox as BaseCheckbox } from "@base-ui/react/checkbox";
-import { cn } from "./cn";
+import * as stylex from "@stylexjs/stylex";
+import { choice } from "./choice-styles";
+import { sx, type Styles } from "./sx";
+import { color, geometry } from "./tokens.stylex";
+
+const styles = stylex.create({
+  indicator: {
+    display: { default: "flex", ":is([data-unchecked])": "none" },
+    color: color.onAccentControl,
+  },
+  glyph: { width: geometry.checkGlyph, height: geometry.checkGlyph },
+});
 
 type CheckboxProps = Omit<
   React.ComponentProps<typeof BaseCheckbox.Root>,
   "size"
 > & {
   className?: string;
+  /** Round, for a list item you tick off (a task), where the box is the
+   *  item's state rather than a form choice: the same box with the radio's
+   *  corner. */
+  round?: boolean;
+  /** StyleX merged after the box's own styles in one call (placement). */
+  xstyle?: Styles;
 };
 
 /**
@@ -23,24 +40,24 @@ type CheckboxProps = Omit<
  *     Include thread replies
  *   </label>
  */
-export function Checkbox({ className, ...props }: CheckboxProps) {
+export function Checkbox({
+  className,
+  round = false,
+  xstyle,
+  ...props
+}: CheckboxProps) {
   return (
     <BaseCheckbox.Root
-      className={cn(
-        "flex size-4 shrink-0 cursor-pointer items-center justify-center rounded-sm border border-line-strong bg-surface p-0 outline-none",
-        "transition-[background-color,border-color] duration-[var(--dur-micro)] ease-[var(--ease)]",
-        "hover:border-faint",
-        "data-[checked]:border-accent-control data-[checked]:bg-accent-control data-[checked]:hover:border-accent-control",
-        "focus-visible:ring-2 focus-visible:ring-accent/50 focus-visible:ring-offset-2 focus-visible:ring-offset-bg",
-        "data-[disabled]:cursor-default data-[disabled]:opacity-40",
+      {...sx(
+        [choice.box, round ? choice.round : choice.square, xstyle],
         className,
       )}
       {...props}
     >
-      <BaseCheckbox.Indicator className="flex text-on-accent-control data-[unchecked]:hidden">
+      <BaseCheckbox.Indicator {...stylex.props(styles.indicator)}>
         <svg
           viewBox="0 0 12 12"
-          className="size-3"
+          {...stylex.props(styles.glyph)}
           fill="none"
           stroke="currentColor"
           strokeWidth="2"

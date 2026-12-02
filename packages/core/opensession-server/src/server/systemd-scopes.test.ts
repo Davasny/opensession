@@ -4,10 +4,12 @@ import {
   PREVIEW_SLICE,
   controlPlaneWorkloadCommand,
   engineScopeSystemdArgs,
+  literalScopeArgs,
   processRunsInControlPlane,
   previewScopeCommand,
   previewScopeSystemdArgs,
   previewScopeUnit,
+  scriptScopeSystemdArgs,
 } from "./systemd-scopes";
 
 describe("systemd scope resource controls", () => {
@@ -20,6 +22,20 @@ describe("systemd scope resource controls", () => {
       "--property=TasksMax=1024",
       "--property=OOMPolicy=stop",
     ]);
+  });
+
+  test("script runs get a build-sized budget in the agents slice", () => {
+    expect(scriptScopeSystemdArgs({})).toEqual([
+      `--slice=${ENGINE_SLICE}`,
+      "--property=MemoryHigh=24G",
+      "--property=MemoryMax=32G",
+      "--property=MemorySwapMax=2G",
+      "--property=TasksMax=4096",
+      "--property=OOMPolicy=stop",
+    ]);
+    expect(
+      scriptScopeSystemdArgs({ OPENSESSION_SCRIPT_MEMORY_HIGH: "16G" }),
+    ).toContain("--property=MemoryHigh=16G");
   });
 
   test("previews get a separate budget and leave CPU headroom", () => {
@@ -64,6 +80,7 @@ describe("systemd scope resource controls", () => {
         cgroup:
           "0::/opensession.slice/opensession-control.slice/opensession.service",
         scopesAvailable: true,
+        systemdVersion: 255,
       },
     );
     expect(scoped.unit).toBe("opensession-agent-cmd-test");
@@ -74,6 +91,7 @@ describe("systemd scope resource controls", () => {
       "--collect",
       "--quiet",
       "--unit=opensession-agent-cmd-test",
+      "--expand-environment=no",
       "--slice=opensession-agents.slice",
       "--property=MemoryHigh=6G",
       "--property=MemoryMax=12G",
@@ -101,6 +119,26 @@ describe("systemd scope resource controls", () => {
     ).toEqual({ command, env: { PATH: "/bin" } });
   });
 
+  test("scoped commands stay literal where systemd-run can expand them", async () => {
+    // systemd 259 expands `$$` and `${VAR}` in a scope's argv by default.
+    expect(literalScopeArgs(259)).toEqual(["--expand-environment=no"]);
+    expect(literalScopeArgs(254)).toEqual(["--expand-environment=no"]);
+    // Older releases never expand and reject the flag.
+    expect(literalScopeArgs(252)).toEqual([]);
+    expect(literalScopeArgs(null)).toEqual([]);
+    const old = await previewScopeCommand(
+      ["bash", "-c", "echo $$"],
+      "/w",
+      "web",
+      {
+        env: { PATH: "/bin" },
+        scopesAvailable: true,
+        systemdVersion: 249,
+      },
+    );
+    expect(old.command).not.toContain("--expand-environment=no");
+  });
+
   test("preview unit names are stable without exposing worktree paths", () => {
     const first = previewScopeUnit("/srv/worktrees/a");
     expect(first).toBe(previewScopeUnit("/srv/worktrees/a"));
@@ -121,6 +159,7 @@ describe("systemd scope resource controls", () => {
       {
         env: { PATH: "/bin", HOME: "/tmp" },
         scopesAvailable: true,
+        systemdVersion: 259,
       },
     );
     expect(scoped.unit).toBe(previewScopeUnit("/srv/worktrees/a", "web"));
@@ -131,6 +170,7 @@ describe("systemd scope resource controls", () => {
       "--collect",
       "--quiet",
       `--unit=${scoped.unit}`,
+      "--expand-environment=no",
       "--slice=opensession-previews.slice",
       "--property=MemoryHigh=8G",
       "--property=MemoryMax=12G",

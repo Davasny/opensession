@@ -1,3 +1,17 @@
+import * as stylex from "@stylexjs/stylex";
+import {
+  color,
+  controlHeight,
+  corner,
+  leading,
+  media,
+  radius,
+  space,
+  text,
+  weight,
+} from "../ui/tokens.stylex";
+import { workspaceColor, wsRowMarker } from "../lib/workspace.stylex";
+import { section } from "../ui/section";
 import { useState } from "react";
 import {
   addWorkspaceCollaboratorApi,
@@ -5,37 +19,22 @@ import {
 } from "../lib/api";
 import { errorMessage } from "../lib/error-message";
 import { usePeople } from "../lib/people";
-import {
-  GIT_ACTION_CARET,
-  gitActionClass,
-  GIT_LABEL,
-  GIT_ROW,
-} from "../lib/pr-tone-classes";
-import {
-  INFO_LABEL_CLASS,
-  INFO_LIST_CLASS,
-  INFO_SECTION_CLASS,
-} from "../lib/session-viewer-classes";
+
 import {
   publishWorkspaceRecord,
   useWorkspaceRecord,
 } from "../lib/workspace-records";
-import {
-  WS_SUMMARY_LABEL,
-  WS_SUMMARY_RAIL,
-  WS_SUMMARY_ROW,
-  WS_SUMMARY_SECTION,
-  WS_SUMMARY_STATE,
-} from "../lib/workspace-summary-classes";
-import { cn } from "../ui/cn";
-import { Menu, MENU_ICON } from "../ui/menu";
-import { IconChevronDown, IconChevronRight, IconPeople } from "./icons";
+import { wsSummary } from "../lib/workspace-summary-classes";
+import { focusStyles } from "../ui/focus-styles";
+import type { Styles } from "../ui/sx";
+import { Button } from "../ui/button";
+import { Menu, MENU_ICON, MenuLabel, MenuSubmenuArrow } from "../ui/menu";
+import { IconPeople } from "./icons";
 import { UserAvatar } from "./UserAvatar";
 import { getCurrentUser, TEAM } from "./UserPicker";
-import {
-  WorkspaceSummaryAdd,
-  WorkspaceSummaryAddRow,
-} from "./WorkspaceSummaryAdd";
+import { facepileAvatarStyle, workspacePeople } from "../lib/presence";
+import { WorkspaceSummaryAdd } from "./WorkspaceSummaryAdd";
+import { InlineAlert } from "../ui/state";
 
 /**
  * Add/remove state for a workspace's collaborators, shared by the info
@@ -55,7 +54,15 @@ export function useWorkspaceCollaborators(
   const collaborators = workspace.collaborators || [];
   const names = new Set(collaborators.map((c) => c.name.toLowerCase()));
   const creator = workspace.createdBy.toLowerCase();
-  const candidates = TEAM.filter((name) => name.toLowerCase() !== creator);
+  // Everyone already added stays in the picker, roster or not, so they can
+  // always be taken off again.
+  const candidates = [
+    ...collaborators.map((c) => c.name),
+    ...TEAM.filter(
+      (name) =>
+        name.toLowerCase() !== creator && !names.has(name.toLowerCase()),
+    ),
+  ];
   if (!candidates.length && !collaborators.length) return null;
 
   function toggle(name: string) {
@@ -114,8 +121,8 @@ export function CollaboratorMenuItems({
   return candidates.map((name) => (
     <Menu.Item key={name} closeOnClick={false} onClick={() => toggle(name)}>
       <UserAvatar name={name} size={22} />
-      <span className="min-w-0 flex-1 truncate">{name}</span>
-      <Menu.Check on={isOn(name)} size={20} className="text-dim" />
+      <span {...stylex.props(styles.menuName)}>{name}</span>
+      <Menu.Check on={isOn(name)} size={20} />
     </Menu.Item>
   ));
 }
@@ -141,23 +148,28 @@ export function WorkspaceCollaborators({
     ? collaborators.map((c) => c.name).join(", ")
     : "Only the creator";
   return (
-    <div className={INFO_SECTION_CLASS}>
-      <div className={INFO_LABEL_CLASS}>Collaborators</div>
-      <div className={INFO_LIST_CLASS}>
-        <div className={`${GIT_ROW} rounded-md py-2`}>
+    <div {...stylex.props(section.panelStack)}>
+      <div {...stylex.props(section.label, section.panelLabel)}>
+        Collaborators
+      </div>
+      <div {...stylex.props(section.panelPlate)}>
+        <div {...stylex.props(styles.panelRow)}>
           {shown.length ? (
-            <span className="flex shrink-0 -space-x-1.5">
+            <span {...stylex.props(styles.panelFaces)}>
               {shown.map((c) => (
                 <UserAvatar key={c.name} name={c.name} size={20} />
               ))}
             </span>
           ) : (
-            <span className="inline-flex size-5 shrink-0 items-center justify-center text-dim">
-              <IconPeople size={18} />
+            <span {...stylex.props(styles.panelGlyph)}>
+              <IconPeople size={20} />
             </span>
           )}
           <span
-            className={`${GIT_LABEL} ${collaborators.length ? "" : "text-dim"}`}
+            {...stylex.props(
+              styles.panelLabel,
+              !collaborators.length && styles.dim,
+            )}
             title={collaborators
               .map((c) => `${c.name}, added by ${c.by}`)
               .join("\n")}
@@ -166,28 +178,111 @@ export function WorkspaceCollaborators({
           </span>
           <Menu.Root>
             <Menu.Trigger
-              className={gitActionClass("muted", true)}
               aria-label="Collaborators"
+              render={<Button variant="soft" size="sm" caret />}
             >
               {collaborators.length ? "Change" : "Add"}
-              <IconChevronDown size={14} className={GIT_ACTION_CARET} />
             </Menu.Trigger>
-            <Menu.Popup align="start" sideOffset={6} className="min-w-[200px]">
+            <Menu.Popup align="start" sideOffset={6}>
               <CollaboratorMenuItems {...state} />
             </Menu.Popup>
           </Menu.Root>
         </div>
       </div>
       {error && (
-        <div className="px-3 text-meta font-medium text-red">{error}</div>
+        <InlineAlert appearance="plain" xstyle={styles.panelAlert}>
+          {error}
+        </InlineAlert>
       )}
     </div>
   );
 }
 
+/** Faces the header pile draws before folding the rest into a count. */
+const PILE_MAX = 5;
+
 /**
- * Collaborators in the header's ⋯ menu. The presence pile stays presence
- * only, so this submenu is where collaborators are seen and changed.
+ * The session header's people: whoever else has the session open, at full
+ * strength, then the workspace's other people (its creator and collaborators)
+ * faded while they are away. Clicking it opens the collaborator picker. Your
+ * own face never shows: you know you're here.
+ */
+export function WorkspacePeoplePile({
+  workspaceId,
+  sessionId,
+  viewers,
+}: {
+  workspaceId: string | null;
+  sessionId?: string;
+  /** Presence names minus your own devices (otherViewers). */
+  viewers: string[];
+}) {
+  const state = useWorkspaceCollaborators(workspaceId, sessionId);
+  const workspace = useWorkspaceRecord(workspaceId);
+  const collaborators = state?.collaborators ?? [];
+  // A workspace nobody was added to is one person's: only presence shows.
+  const members = collaborators.length
+    ? [workspace?.createdBy || "", ...collaborators.map((c) => c.name)]
+    : [];
+  const people = workspacePeople(viewers, members, getCurrentUser());
+  if (!people.length) return null;
+  const shown = people.slice(0, PILE_MAX);
+  const hidden = people.length - shown.length;
+  const title = people
+    .map((p) => `${p.name} · ${p.here ? "here" : "away"}`)
+    .join("\n");
+  const faces = (
+    <span {...stylex.props(styles.faces)}>
+      {shown.map((p, index) => (
+        <UserAvatar
+          key={p.name}
+          name={p.name}
+          size={24}
+          {...stylex.props(styles.face)}
+          style={facepileAvatarStyle(index, shown.length, "var(--bg)")}
+        >
+          {/* Away fades under a veil of the page colour rather than with
+              opacity, so the face it overlaps never shows through. */}
+          {!p.here && <span aria-hidden {...stylex.props(styles.awayVeil)} />}
+        </UserAvatar>
+      ))}
+      {hidden > 0 && <span {...stylex.props(styles.more)}>+{hidden}</span>}
+    </span>
+  );
+  if (!state) {
+    return (
+      <span {...stylex.props(styles.pile)} title={title}>
+        {faces}
+      </span>
+    );
+  }
+  return (
+    <Menu.Root>
+      <Menu.Trigger
+        aria-label="Collaborators"
+        title={title}
+        render={<Button variant="ghost" size="sm" />}
+      >
+        {faces}
+      </Menu.Trigger>
+      <Menu.Popup align="end" sideOffset={6}>
+        <Menu.Group>
+          <Menu.GroupLabel>Collaborators</Menu.GroupLabel>
+          <CollaboratorMenuItems {...state} />
+        </Menu.Group>
+        {state.error && (
+          <InlineAlert appearance="plain" xstyle={styles.menuAlert}>
+            {state.error}
+          </InlineAlert>
+        )}
+      </Menu.Popup>
+    </Menu.Root>
+  );
+}
+
+/**
+ * Collaborators in the header's ⋯ menu, where phones (which have no header
+ * pile) see and change them.
  */
 export function CollaboratorsSubmenu({
   workspaceId,
@@ -202,10 +297,10 @@ export function CollaboratorsSubmenu({
     <Menu.SubmenuRoot>
       <Menu.SubmenuTrigger title="Teammates who get this workspace in their sidebar">
         <IconPeople size={20} className={MENU_ICON} />
-        <span className="grow">Collaborators</span>
-        <IconChevronRight size={16} className="text-faint" />
+        <MenuLabel>Collaborators</MenuLabel>
+        <MenuSubmenuArrow />
       </Menu.SubmenuTrigger>
-      <Menu.Popup className="min-w-[200px]">
+      <Menu.Popup>
         <CollaboratorMenuItems {...state} />
       </Menu.Popup>
     </Menu.SubmenuRoot>
@@ -215,32 +310,22 @@ export function CollaboratorsSubmenu({
 /**
  * The same control in the header's summary card, in that card's row grammar:
  * a heading with a "+" that opens the picker, then one row per collaborator.
- * With nobody added yet it is a single add row, so the first collaborator can
- * be added from here even when you are the only one viewing.
+ * With nobody added yet the card shows nothing; the first collaborator is
+ * added from the header's ⋯ menu (CollaboratorsSubmenu).
  */
 export function WorkspaceSummaryCollaborators({
   state,
-  groupClass,
+  group,
 }: {
   state: WorkspaceCollaboratorsState;
-  groupClass: string;
+  /** The card's group box (WorkspaceSummary). */
+  group: Styles;
 }) {
   const { collaborators, error } = state;
-  const errorRow = error && (
-    <div className="px-4 py-1 text-meta font-medium text-red">{error}</div>
-  );
-  if (!collaborators.length)
-    return (
-      <div className={groupClass}>
-        <WorkspaceSummaryAddRow label="Collaborators" action="Add collaborator">
-          <CollaboratorMenuItems {...state} />
-        </WorkspaceSummaryAddRow>
-        {errorRow}
-      </div>
-    );
+  if (!collaborators.length) return null;
   return (
-    <div className={groupClass}>
-      <div className={cn(WS_SUMMARY_SECTION, "gap-2")}>
+    <div {...stylex.props(group)}>
+      <div {...stylex.props(wsSummary.section, styles.sectionHeading)}>
         <span>Collaborators</span>
         <WorkspaceSummaryAdd label="Add collaborator">
           <CollaboratorMenuItems {...state} />
@@ -249,17 +334,110 @@ export function WorkspaceSummaryCollaborators({
       {collaborators.map((c) => (
         <div
           key={c.name}
-          className={cn(WS_SUMMARY_ROW, "cursor-default hover:bg-transparent")}
+          {...stylex.props(
+            wsSummary.row,
+            focusStyles.ring,
+            wsRowMarker,
+            styles.stillRow,
+          )}
           title={`${c.name}, added by ${c.by}`}
         >
-          <span className={WS_SUMMARY_RAIL}>
+          <span {...stylex.props(wsSummary.rail)}>
             <UserAvatar name={c.name} size={16} edge={false} />
           </span>
-          <span className={WS_SUMMARY_LABEL}>{c.name}</span>
-          <span className={cn(WS_SUMMARY_STATE, "text-dim")}>added</span>
+          <span {...stylex.props(wsSummary.label)}>{c.name}</span>
+          <span {...stylex.props(wsSummary.state, styles.dim)}>added</span>
         </div>
       ))}
-      {errorRow}
+      {error && (
+        <InlineAlert appearance="plain" xstyle={styles.summaryAlert}>
+          {error}
+        </InlineAlert>
+      )}
     </div>
   );
 }
+
+const styles = stylex.create({
+  panelRow: {
+    display: "flex",
+    alignItems: "center",
+    gap: space.s8,
+    borderRadius: radius.md,
+    ["cornerShape"]: corner.squircle,
+    paddingInline: space.s8,
+    paddingBlock: space.s8,
+    fontSize: text.label,
+    color: color.fg,
+  },
+  panelLabel: {
+    flex: "1",
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+  },
+  dim: { color: color.dim },
+  panelAlert: { paddingInline: space.s12 },
+  // Faces overlap by 8px; the first keeps the row's edge.
+  face: {
+    marginLeft: { default: `-${space.s8}`, ":first-child": space.s0 },
+  },
+  menuAlert: { paddingInline: space.s12, paddingBlock: space.s4 },
+  summaryAlert: { paddingInline: space.s16, paddingBlock: space.s4 },
+  menuName: {
+    minWidth: 0,
+    flex: 1,
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+  },
+  panelFaces: {
+    display: "flex",
+    flexShrink: 0,
+  },
+  panelGlyph: {
+    display: "inline-flex",
+    width: controlHeight.xs,
+    height: controlHeight.xs,
+    flexShrink: 0,
+    alignItems: "center",
+    justifyContent: "center",
+    color: color.dim,
+  },
+  faces: {
+    display: "flex",
+    alignItems: "center",
+  },
+  awayVeil: {
+    position: "absolute",
+    inset: 0,
+    borderRadius: "inherit",
+    backgroundColor: workspaceColor.page60,
+    ["cornerShape"]: "inherit",
+  },
+  more: {
+    marginLeft: space.s4,
+    fontSize: text.label,
+    lineHeight: leading.small,
+    fontWeight: weight.medium,
+    color: color.dim,
+    fontVariantNumeric: "tabular-nums",
+  },
+  pile: {
+    marginInline: space.s6,
+    display: "flex",
+    alignItems: "center",
+  },
+  sectionHeading: {
+    gap: space.s8,
+  },
+  stillRow: {
+    cursor: "default",
+    backgroundColor: {
+      default: null,
+      ":hover": {
+        default: null,
+        [media.hover]: color.transparent,
+      },
+    },
+  },
+});

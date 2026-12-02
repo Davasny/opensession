@@ -1,9 +1,21 @@
 {
-  "raw-button": 305,
-  "raw-form-control": 113,
-  "arbitrary-text-size": 104,
-  "off-scale-radius": 18,
-  "patched-control-height": 37,
-  "adhoc-overlay": 11,
-  "raw-base-ui": 0
+  "raw-button": 0,
+  "raw-form-control": 0,
+  "solid-hover": 0,
+  "accent-focus-edge": 0,
+  "hand-styled-trigger": 0,
+  "off-scale-z": 0,
+  "raw-base-ui": 0,
+  "stylex-raw-value": 0,
+  "stylex-background-shorthand": 0,
+  "global-css-line": 1262,
+  "button-restyle": 0,
+  "sm-icon-label": 0,
+  "hover-reveal": 0,
+  "button-skin": 0,
+  "utility-class": 0,
+  "state-restyle": 13,
+  "content-loading-mark": 35,
+  "chart-outside-kit": 0,
+  "stat-outside-kit": 0
 }

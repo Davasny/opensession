@@ -58,12 +58,12 @@ enum AccentTheme: String, CaseIterable, Identifiable, Sendable {
     /// the page, which is why it is the only fill whose glyph changes.
     var fills: (light: UInt32, dark: UInt32) {
         switch self {
-        case .sky: (0x1D_82_BC, 0x24_95_D6)
-        case .indigo: (0x36_6E_F5, 0x53_86_F6)
+        case .sky: (0x1C_7D_B4, 0x24_95_D6)
+        case .indigo: (0x35_6D_F3, 0x53_86_F6)
         case .coral: (0xDD_23_3A, 0xF7_36_48)
-        case .orange: (0xD3_57_1C, 0xEB_62_21)
+        case .orange: (0xC6_52_1A, 0xEB_62_21)
         case .lime: (0xEE_C7_5C, 0xEE_C7_5C)
-        case .green: (0x1E_8E_45, 0x24_A3_51)
+        case .green: (0x1D_88_42, 0x24_A3_51)
         case .mono: (0x00_00_00, 0xFF_FF_FF)
         }
     }
@@ -113,6 +113,25 @@ enum AccentTheme: String, CaseIterable, Identifiable, Sendable {
         return Color(platformColor: AccentTheme.dynamic(
             light: AccentTheme.platformColor(0x8D_71_10),
             dark: AccentTheme.platformColor(fills.dark)
+        ))
+    }
+
+    /// Your own message bubble: the fill softened into the surface it
+    /// replaces, so your turns are easy to spot in a long chat. Opaque, so the
+    /// body text keeps its contrast. 12% into white in light; 22% into the
+    /// dark bubble grey, because a thinner wash disappears on a dark page.
+    /// Honey is about as light as the page, so 12% of it leaves the bubble
+    /// almost invisible: in light it washes 20% of a deeper gold instead.
+    /// Same mix as the web's --bubble-user.
+    var userBubble: Color {
+        let light = self == .lime
+            ? AccentTheme.blend(0xF0_B4_00, toward: 0xFF_FF_FF, by: 0.80)
+            : AccentTheme.blend(fills.light, toward: 0xFF_FF_FF, by: 0.88)
+        return Color(platformColor: AccentTheme.dynamic(
+            light: AccentTheme.platformColor(light),
+            dark: AccentTheme.platformColor(
+                AccentTheme.blend(fills.dark, toward: 0x31_31_31, by: 0.78)
+            )
         ))
     }
 

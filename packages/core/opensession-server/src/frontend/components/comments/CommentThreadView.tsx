@@ -1,4 +1,6 @@
 import React, { useState } from "react";
+import { markdownStyles } from "../../lib/markdown-classes";
+import * as stylex from "@stylexjs/stylex";
 import {
   askAgentInThreadApi,
   deleteThreadCommentApi,
@@ -14,8 +16,13 @@ import { openLightbox } from "../../lib/media-lightbox";
 import { usePeople } from "../../lib/people";
 import type { CommentThread, ThreadComment } from "../../lib/types";
 import { Button } from "../../ui/button";
+import { Tooltip } from "../../ui/tooltip";
 import { cn } from "../../ui/cn";
-import { Menu } from "../../ui/menu";
+import { SELECTABLE } from "../../ui/dialog-styles";
+import type { Styles } from "../../ui/sx";
+import { Textarea } from "../../ui/input";
+import { MediaButton } from "../../ui/media-button";
+import { Menu, MENU_ICON } from "../../ui/menu";
 import { TextShimmer } from "../../ui/text-shimmer";
 import { toast } from "../../ui/toast";
 import {
@@ -34,22 +41,39 @@ import { MentionText } from "../MentionText";
 import { UserAvatar } from "../UserAvatar";
 import { useCurrentUser } from "../UserPicker";
 import { CommentComposer } from "./CommentComposer";
+import { clockOptions } from "../../lib/time";
+import { reviewSize } from "../../lib/review.stylex";
+import {
+  color,
+  corner,
+  leading,
+  radius,
+  space,
+  stroke,
+  text,
+  tint,
+  weight,
+} from "../../ui/tokens.stylex";
 
 export function commentTime(ts: number): string {
   const d = new Date(ts);
-  const time = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const time = d.toLocaleTimeString([], {
+    hour: "numeric",
+    minute: "2-digit",
+    ...clockOptions(),
+  });
   if (d.toDateString() === new Date().toDateString()) return time;
   return `${d.toLocaleDateString([], { month: "short", day: "numeric" })} ${time}`;
+}
+
+/** Supporting copy stays selectable in unselectable chrome (`SELECTABLE`). */
+function selectable(...parts: Styles[]) {
+  return { className: cn(SELECTABLE, stylex.props(parts).className) };
 }
 
 function same(a?: string, b?: string): boolean {
   return !!a && !!b && a.trim().toLowerCase() === b.trim().toLowerCase();
 }
-
-/** A quiet "…" trigger: visible on hover, keyboard focus, or while open,
- *  and always on touch, where there is no hover. */
-const QUIET_TRIGGER =
-  "flex size-7 shrink-0 items-center justify-center rounded-control border-0 bg-transparent text-dim transition-opacity hover:bg-hover hover:text-fg data-[popup-open]:bg-hover data-[popup-open]:text-fg phone:size-11";
 
 function CommentBody({
   comment,
@@ -64,20 +88,21 @@ function CommentBody({
         (comment.agent ? (
           <MarkdownBody
             html={renderMarkdown(comment.text, { sessionId })}
-            className="markdown text-body leading-relaxed text-fg"
+            className={cn(
+              "markdown",
+              stylex.props(markdownStyles.root, styles.text).className,
+            )}
           />
         ) : (
-          <div className="whitespace-pre-wrap break-words text-body leading-relaxed text-fg">
+          <div {...stylex.props(styles.text, styles.plainText)}>
             <MentionText text={comment.text} />
           </div>
         ))}
       {!!comment.images?.length && (
-        <div className="mt-2 flex flex-wrap gap-2">
+        <div {...stylex.props(styles.images)}>
           {comment.images.map((src, index) => (
-            <button
+            <MediaButton
               key={src}
-              type="button"
-              className="focus-ring block cursor-zoom-in rounded-lg leading-[0]"
               onClick={(event) =>
                 openLightbox(
                   comment.images!.map((image) => ({
@@ -94,9 +119,9 @@ function CommentBody({
                 src={src}
                 alt=""
                 loading="lazy"
-                className="max-h-60 max-w-full rounded-lg object-contain"
+                {...stylex.props(styles.image)}
               />
-            </button>
+            </MediaButton>
           ))}
         </div>
       )}
@@ -137,45 +162,43 @@ function CommentItem({
   }
 
   return (
-    <div
-      className="group/comment flex flex-col gap-1"
-      data-comment-id={comment.id}
-    >
-      <div className="flex min-h-7 items-center gap-2">
+    <div {...stylex.props(styles.comment)} data-comment-id={comment.id}>
+      <div {...stylex.props(styles.head)}>
         {!comment.agent && <UserAvatar name={comment.user} size={20} />}
-        <span className="min-w-0 truncate text-supporting font-semibold text-fg">
-          {comment.user}
-        </span>
+        <span {...selectable(styles.author)}>{comment.user}</span>
         {label}
-        <span className="shrink-0 text-meta text-faint">
+        <span {...stylex.props(styles.time)}>
           {commentTime(comment.ts)}
           {comment.editedAt ? " · edited" : ""}
         </span>
         {trailing ? (
-          <span className="ml-auto flex shrink-0 items-center gap-0.5">
+          <span {...stylex.props(styles.slot, styles.trailing)}>
             {trailing}
           </span>
         ) : (mine || canDelete) && !editing ? (
           <Menu.Root>
-            <Menu.Trigger
-              aria-label="Comment actions"
-              className={cn(
-                QUIET_TRIGGER,
-                "ml-auto opacity-0 focus-visible:opacity-100 group-hover/comment:opacity-100 data-[popup-open]:opacity-100 pointer-coarse:opacity-100",
-              )}
-            >
-              <IconDotsHorizontal size={16} />
-            </Menu.Trigger>
+            <span {...stylex.props(styles.slot)}>
+              <Menu.Trigger
+                render={
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    aria-label="Comment actions"
+                    icon={<IconDotsHorizontal size={20} />}
+                  />
+                }
+              />
+            </span>
             <Menu.Popup align="end">
               {mine && (
                 <Menu.Item onClick={() => setEditing(true)}>
-                  <IconPencil size={18} className="text-faint" />
+                  <IconPencil size={20} {...stylex.props(styles.faint)} />
                   Edit
                 </Menu.Item>
               )}
               {mine && <Menu.Separator />}
-              <Menu.Item onClick={() => void remove()} className="text-red">
-                <IconTrash size={18} />
+              <Menu.Item onClick={() => void remove()} tone="danger">
+                <IconTrash size={20} />
                 Delete
               </Menu.Item>
             </Menu.Popup>
@@ -204,7 +227,7 @@ function CommentItem({
           }}
         />
       ) : (
-        <div className="pl-7">
+        <div {...stylex.props(styles.indent)}>
           <CommentBody comment={comment} sessionId={sessionId} />
         </div>
       )}
@@ -231,8 +254,8 @@ function EditComment({
     await onSave(text).finally(() => setBusy(false));
   }
   return (
-    <div className="flex flex-col gap-2 pl-7">
-      <textarea
+    <div {...stylex.props(styles.edit, styles.indent)}>
+      <Textarea
         autoFocus
         value={value}
         disabled={busy}
@@ -249,9 +272,9 @@ function EditComment({
             void save();
           }
         }}
-        className="block min-h-16 w-full resize-y rounded-control border border-line bg-surface px-2.5 py-2 text-body leading-snug text-fg outline-none focus-visible:border-accent phone:text-input-phone"
+        xstyle={styles.editBox}
       />
-      <div className="flex justify-end gap-2">
+      <div {...stylex.props(styles.editActions)}>
         <Button size="sm" variant="ghost" onClick={onCancel} disabled={busy}>
           Cancel
         </Button>
@@ -271,18 +294,16 @@ function EditComment({
 /** Quote of the passage a thread points at, for surfaces away from it. */
 export function ThreadPassage({
   thread,
-  className,
+  lines = 3,
 }: {
   thread: CommentThread;
-  className?: string;
+  /** How many lines of the passage to show before clipping. */
+  lines?: 2 | 3;
 }) {
   if (!thread.anchor) return null;
   return (
     <blockquote
-      className={cn(
-        "m-0 line-clamp-3 border-l-2 border-[color:var(--yellow)] pl-2.5 text-supporting text-dim",
-        className,
-      )}
+      {...selectable(styles.passage, lines === 2 && styles.passageShort)}
     >
       {thread.anchor.exact}
     </blockquote>
@@ -372,33 +393,39 @@ export function CommentThreadView({
 
   const actions = (
     <>
-      <Button
-        size="sm"
-        variant="ghost"
-        icon={resolved ? <IconUndo size={16} /> : <IconCheck size={16} />}
-        onClick={() => void setStatus(resolved ? "open" : "resolved")}
-        aria-label={resolved ? "Reopen" : "Resolve"}
-        className="phone:min-h-11"
-      >
-        {resolved ? "Reopen" : "Resolve"}
-      </Button>
+      <Tooltip label={resolved ? "Reopen" : "Resolve"}>
+        <Button
+          size="sm"
+          variant="ghost"
+          icon={resolved ? <IconUndo size={20} /> : <IconCheck size={20} />}
+          onClick={() => void setStatus(resolved ? "open" : "resolved")}
+          aria-label={resolved ? "Reopen" : "Resolve"}
+        />
+      </Tooltip>
       <Menu.Root>
-        <Menu.Trigger aria-label="Thread actions" className={QUIET_TRIGGER}>
-          <IconDotsHorizontal size={16} />
-        </Menu.Trigger>
-        <Menu.Popup align="end" className="min-w-[220px]">
+        <Menu.Trigger
+          render={
+            <Button
+              variant="ghost"
+              size="sm"
+              aria-label="Thread actions"
+              icon={<IconDotsHorizontal size={20} />}
+            />
+          }
+        />
+        <Menu.Popup align="end">
           {onSendToSession && (
             <Menu.Item onClick={() => onSendToSession(thread)}>
-              <IconArrowUpRight size={18} className="text-faint" />
+              <IconArrowUpRight size={20} {...stylex.props(styles.faint)} />
               Send to session
             </Menu.Item>
           )}
           <Menu.Item onClick={() => void askAgent()} disabled={answering}>
-            <IconSparkle size={18} className="text-faint" />
+            <IconSparkle size={20} {...stylex.props(styles.faint)} />
             Ask {AGENT_NAME}
           </Menu.Item>
           <Menu.Item onClick={copyLink}>
-            <IconLink size={18} className="text-faint" />
+            <IconLink size={20} className={MENU_ICON} />
             Copy link
           </Menu.Item>
           {(people.length > 0 || thread.assignee) && (
@@ -409,7 +436,7 @@ export function CommentThreadView({
                 <Menu.GroupLabel>Assign to</Menu.GroupLabel>
                 {thread.assignee && (
                   <Menu.Item onClick={() => void assign(null)}>
-                    <IconPerson size={18} className="text-faint" />
+                    <IconPerson size={20} {...stylex.props(styles.faint)} />
                     Nobody
                   </Menu.Item>
                 )}
@@ -433,14 +460,11 @@ export function CommentThreadView({
             <>
               <Menu.Separator />
               <Menu.Item onClick={() => setEditingId(root.id)}>
-                <IconPencil size={18} className="text-faint" />
+                <IconPencil size={20} {...stylex.props(styles.faint)} />
                 Edit
               </Menu.Item>
-              <Menu.Item
-                onClick={() => void deleteThread()}
-                className="text-red"
-              >
-                <IconTrash size={18} />
+              <Menu.Item onClick={() => void deleteThread()} tone="danger">
+                <IconTrash size={20} />
                 Delete thread
               </Menu.Item>
             </>
@@ -451,13 +475,13 @@ export function CommentThreadView({
   );
 
   return (
-    <div className="flex flex-col gap-3" data-thread-id={thread.id}>
+    <div {...stylex.props(styles.thread)} data-thread-id={thread.id}>
       {(thread.assignee || resolved) && (
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div {...stylex.props(styles.facts)}>
           {thread.assignee && (
-            <span className="inline-flex min-w-0 items-center gap-1 rounded-[999px] bg-fg/8 py-0.5 pl-1 pr-2 text-meta text-dim">
+            <span {...stylex.props(styles.assignee)}>
               <UserAvatar name={thread.assignee} size={14} />
-              <span className="truncate">
+              <span {...stylex.props(styles.truncate)}>
                 {same(thread.assignee, me)
                   ? "Assigned to you"
                   : `Assigned to ${thread.assignee}`}
@@ -465,8 +489,8 @@ export function CommentThreadView({
             </span>
           )}
           {resolved && (
-            <span className="inline-flex items-center gap-1 text-meta text-faint">
-              <IconCheck size={14} />
+            <span {...stylex.props(styles.resolved)}>
+              <IconCheck size={20} />
               Resolved{thread.resolvedBy ? ` by ${thread.resolvedBy}` : ""}
             </span>
           )}
@@ -486,21 +510,16 @@ export function CommentThreadView({
       ))}
       {footer}
       {answering && (
-        <div
-          className="flex items-center gap-2 text-supporting text-dim"
-          role="status"
-        >
+        <div {...selectable(styles.answering)} role="status">
           <TextShimmer>{`${AGENT_NAME} is reading the session`}</TextShimmer>
         </div>
       )}
       {thread.comments.some((c) => c.agent) && onSendToSession && !resolved && (
         <div>
           <Button
-            size="sm"
             variant="soft"
-            icon={<IconArrowUpRight size={16} />}
+            icon={<IconArrowUpRight size={20} />}
             onClick={() => onSendToSession(thread)}
-            className="phone:min-h-11"
           >
             Send to session
           </Button>
@@ -533,3 +552,117 @@ export function CommentThreadView({
     </div>
   );
 }
+
+const styles = stylex.create({
+  text: {
+    fontSize: text.body,
+    lineHeight: leading.relaxed,
+    color: color.fg,
+  },
+  plainText: { whiteSpace: "pre-wrap", overflowWrap: "break-word" },
+  images: {
+    marginTop: space.s8,
+    display: "flex",
+    flexWrap: "wrap",
+    gap: space.s8,
+  },
+  image: {
+    maxHeight: reviewSize.commentImageMax,
+    maxWidth: "100%",
+    borderRadius: radius.lg,
+    ["cornerShape"]: corner.squircle,
+    objectFit: "contain",
+  },
+  comment: { display: "flex", flexDirection: "column", gap: space.s4 },
+  head: {
+    display: "flex",
+    minHeight: reviewSize.commentHeadMin,
+    alignItems: "center",
+    gap: space.s12,
+  },
+  author: {
+    minWidth: 0,
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+    fontSize: text.label,
+    fontWeight: weight.strong,
+    color: color.fg,
+  },
+  time: {
+    flexShrink: 0,
+    fontSize: text.meta,
+    color: color.faint,
+    fontWeight: weight.regular,
+  },
+  // Holds a comment's "…" trigger, always shown like every row's own action.
+  slot: { marginLeft: "auto", display: "flex", flexShrink: 0 },
+  trailing: { alignItems: "center", gap: space.s2 },
+  faint: { color: color.faint },
+  indent: { paddingLeft: space.s32 },
+  edit: { display: "flex", flexDirection: "column", gap: space.s8 },
+  editBox: { minHeight: reviewSize.commentEditMin },
+  editActions: {
+    display: "flex",
+    justifyContent: "flex-end",
+    gap: space.s8,
+  },
+  passage: {
+    margin: 0,
+    overflow: "hidden",
+    display: "-webkit-box",
+    WebkitBoxOrient: "vertical",
+    WebkitLineClamp: 3,
+    borderLeftStyle: "solid",
+    borderLeftWidth: stroke.double,
+    borderLeftColor: color.yellow,
+    paddingLeft: space.s10,
+    fontSize: text.label,
+    color: color.dim,
+    fontWeight: weight.regular,
+  },
+  passageShort: { WebkitLineClamp: 2 },
+  thread: { display: "flex", flexDirection: "column", gap: space.s12 },
+  facts: {
+    display: "flex",
+    flexWrap: "wrap",
+    alignItems: "center",
+    gap: space.s6,
+  },
+  assignee: {
+    display: "inline-flex",
+    minWidth: 0,
+    alignItems: "center",
+    gap: space.s4,
+    borderRadius: radius.capsule,
+    ["cornerShape"]: corner.squircle,
+    backgroundColor: tint.fg8,
+    paddingBlock: space.s2,
+    paddingLeft: space.s4,
+    paddingRight: space.s8,
+    fontSize: text.meta,
+    color: color.dim,
+    fontWeight: weight.regular,
+  },
+  truncate: {
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+  },
+  resolved: {
+    display: "inline-flex",
+    alignItems: "center",
+    gap: space.s4,
+    fontSize: text.meta,
+    color: color.faint,
+    fontWeight: weight.regular,
+  },
+  answering: {
+    display: "flex",
+    alignItems: "center",
+    gap: space.s8,
+    fontSize: text.label,
+    color: color.dim,
+    fontWeight: weight.regular,
+  },
+});

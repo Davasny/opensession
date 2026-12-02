@@ -1,24 +1,28 @@
+import * as stylex from "@stylexjs/stylex";
 import React from "react";
 import type { ReviewQueueItem } from "../../lib/review-queue";
 import {
-  SIDEBAR_ATTN_COUNT,
-  SIDEBAR_GROUP_CHEVRON,
-  SIDEBAR_GROUP_CHEVRON_COLLAPSED,
-  SIDEBAR_GROUP_COUNT,
-  SIDEBAR_GROUP_HEADER,
-  SIDEBAR_GROUP_HEADER_INSET,
-  SIDEBAR_GROUP_NAME,
-  SIDEBAR_HEADER_ROW,
   SIDEBAR_RAIL,
-  SIDEBAR_REPO_TILE,
-  SIDEBAR_STICKY_LANE,
-  SIDEBAR_STUCK_BACKING,
+  sidebarAttnCount,
+  sidebarChevron,
+  sidebarStyles,
 } from "../../lib/sidebar-classes";
 import type { SidebarProjectBands } from "../../lib/sidebar-derived";
 import type { WsRow } from "../../lib/sidebar-types";
-import { cn } from "../../ui/cn";
+import { classString } from "../../ui/sx";
+import { focusStyles } from "../../ui/focus-styles";
+import {
+  color,
+  controlHeight,
+  corner,
+  media,
+  motion,
+  radius,
+  space,
+} from "../../ui/tokens.stylex";
 import { RepoTile, repoLabel } from "../RepoTile";
 import { IconChevronDown, IconEye, IconPlus } from "../icons";
+import { SidebarHeaderButton } from "./SidebarRowButton";
 
 interface ProjectBandRenderers {
   workspaceGrouping: (
@@ -34,10 +38,8 @@ interface ProjectBandRenderers {
     rows: WsRow[];
     prs?: ReviewQueueItem[];
     ns?: string;
-    renderRow?: (row: WsRow) => React.ReactNode;
   }) => React.ReactNode;
   workspaceRow: (row: WsRow) => React.ReactNode;
-  reviewWorkspaceRow: (row: WsRow) => React.ReactNode;
   prRow: (item: ReviewQueueItem) => React.ReactNode;
 }
 
@@ -64,6 +66,63 @@ interface ProjectBandDrag {
   swallowClick: (event: React.MouseEvent) => void;
 }
 
+const styles = stylex.create({
+  scratch: { marginBottom: space.s8 },
+  band: { marginTop: { default: null, ":not(:first-child)": space.s16 } },
+  grab: { cursor: { default: "grab", ":active": "grabbing" } },
+  // The differently sized name and count share a baseline while the pair
+  // stays vertically centred against the tile.
+  nameRow: {
+    display: "flex",
+    minWidth: 0,
+    flex: "0 1 auto",
+    alignItems: "baseline",
+    gap: { default: space.s6, [media.desktop]: space.s8 },
+  },
+  faint: { color: color.faint },
+  rows: { marginTop: space.s2 },
+  // The wash sits under the glyph through `isolation`, so the glyph needs
+  // no lifting.
+  newSession: {
+    position: "relative",
+    isolation: "isolate",
+    marginLeft: "auto",
+    display: "inline-flex",
+    width: { default: controlHeight.sm, [media.phone]: controlHeight.touch },
+    height: { default: controlHeight.sm, [media.phone]: controlHeight.touch },
+    flexShrink: 0,
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: radius.md,
+    ["cornerShape"]: corner.squircle,
+    marginBlock: { default: null, [media.phone]: `calc(-1 * ${space.s8})` },
+    marginRight: { default: null, [media.phone]: `calc(-1 * ${space.s8})` },
+    color: {
+      default: color.faint,
+      ":hover": { default: null, [media.hover]: color.fg },
+    },
+    transitionProperty:
+      "color, background-color, border-color, outline-color, text-decoration-color, fill, stroke",
+    transitionDuration: motion.micro,
+    transitionTimingFunction: motion.ease,
+    "::before": {
+      content: "''",
+      position: "absolute",
+      inset: space.s2,
+      zIndex: -1,
+      borderRadius: radius.sm,
+      ["cornerShape"]: corner.squircle,
+      backgroundColor: {
+        default: null,
+        ":hover": { default: null, [media.hover]: color.hover },
+      },
+      transitionProperty: "background",
+      transitionDuration: motion.micro,
+      transitionTimingFunction: motion.ease,
+    },
+  },
+});
+
 export function ProjectBands({
   projects,
   askBand,
@@ -89,7 +148,7 @@ export function ProjectBands({
     <>
       {(projects.scratchRows.length > 0 ||
         projects.scratchSnoozedRows.length > 0) && (
-        <div className="mb-2" data-sidebar-scratch-workspaces>
+        <div {...stylex.props(styles.scratch)} data-sidebar-scratch-workspaces>
           {renderers.workspaceGrouping(
             projects.scratchRows,
             "scratch::",
@@ -103,13 +162,21 @@ export function ProjectBands({
           follow this list, making them read as another row in the prior band.
           The gap is wider than a band's rows and lane headers by enough to
           separate one project from the next. */}
-      <div className="[&:not(:first-child)]:mt-4">
+      <div {...stylex.props(styles.band)}>
         {projects.bands.map((project) => {
           // What a collapsed band must not swallow. A row waiting for input
           // and a review being asked of you are both blocked on you. A question
           // counts whoever minted the session, including machine-started rows.
           const gkey = `repo:${project.repo}`;
           const open = isOpen(gkey);
+          const total =
+            project.rows.length +
+            project.snoozedRows.length +
+            project.needsReviewRows.length +
+            project.approvedRows.length +
+            project.awaitingReviewRows.length +
+            project.prs.length +
+            project.requestedPrs.length;
           // A collapsed band still surfaces the selected row(s) so the open
           // session never hides, without force-opening the band. Review rows
           // keep their renderer so a click still opens Review.
@@ -130,12 +197,7 @@ export function ProjectBands({
             : [...project.prs, ...project.requestedPrs].filter(selection.prRow);
           return (
             <div
-              className={cn(
-                "[&:not(:first-child)]:mt-4",
-                projects.canReorder && "cursor-grab active:cursor-grabbing",
-                drag.repoKey === project.repo &&
-                  "[&>[data-sticky-head]]:rounded-md [&>[data-sticky-head]]:bg-hover [&>[data-sticky-head]]:opacity-50 [&>[data-sticky-head]]:ring-1 [&>[data-sticky-head]]:ring-inset [&>[data-sticky-head]]:ring-line-strong",
-              )}
+              {...stylex.props(styles.band, projects.canReorder && styles.grab)}
               key={gkey}
               data-repo-id={project.repo}
               onDragOver={(event) =>
@@ -152,15 +214,12 @@ export function ProjectBands({
               }}
               onClickCapture={drag.swallowClick}
             >
-              <button
-                className={cn(
-                  SIDEBAR_GROUP_HEADER,
-                  SIDEBAR_GROUP_HEADER_INSET,
-                  SIDEBAR_HEADER_ROW,
-                  "group transition-colors",
-                  SIDEBAR_STICKY_LANE,
-                  SIDEBAR_STUCK_BACKING,
-                )}
+              <SidebarHeaderButton
+                header={{
+                  kind: "item",
+                  sticky: true,
+                  dragging: drag.repoKey === project.repo,
+                }}
                 data-sticky-head
                 draggable={projects.canReorder && project.repo !== askBand}
                 title={
@@ -185,65 +244,64 @@ export function ProjectBands({
                     the band reads as Ask sessions rather than a project named Ask. */}
                 <span className={SIDEBAR_RAIL}>
                   {project.repo === askBand ? (
-                    <IconEye size={16} className="text-faint" />
+                    <IconEye size={20} {...stylex.props(styles.faint)} />
                   ) : (
-                    <RepoTile
-                      name={project.repo}
-                      className={SIDEBAR_REPO_TILE}
-                    />
+                    <RepoTile name={project.repo} />
                   )}
                 </span>
                 {/* The differently sized name and count share a baseline while
                     the pair stays vertically centred against the tile. */}
-                <span className="flex min-w-0 flex-[0_1_auto] items-baseline gap-1.5 desktop:gap-[9px]">
+                <span {...stylex.props(styles.nameRow)}>
                   <span
-                    className={cn(
-                      SIDEBAR_GROUP_NAME,
-                      "flex-[0_1_auto] font-semibold",
+                    className={classString(
+                      sidebarStyles.groupName,
+                      sidebarStyles.groupNameStrong,
                     )}
                   >
                     {project.repo === askBand ? "Ask" : repoLabel(project.repo)}
                   </span>
-                  <span className={cn(SIDEBAR_GROUP_COUNT, "shrink-0")}>
-                    {project.rows.length +
-                      project.snoozedRows.length +
-                      project.needsReviewRows.length +
-                      project.approvedRows.length +
-                      project.awaitingReviewRows.length +
-                      project.prs.length +
-                      project.requestedPrs.length}
-                  </span>
+                  {/* An empty band says so by having no rows; a "0" beside
+                      its name is noise. */}
+                  {total > 0 && (
+                    <span
+                      {...stylex.props(
+                        sidebarStyles.count,
+                        sidebarStyles.shrink0,
+                      )}
+                    >
+                      {total}
+                    </span>
+                  )}
                 </span>
                 {/* Work blocked on you must not vanish into a closed band. The
                     header carries the count of rows waiting for input and of
                     reviews being asked of you. */}
                 {!open && project.urgent > 0 && (
                   <span
-                    className={cn(SIDEBAR_ATTN_COUNT, "bg-blue")}
+                    className={sidebarAttnCount("blue")}
                     aria-label={`${project.urgent} waiting on you`}
                   >
                     {project.urgent}
                   </span>
                 )}
                 <IconChevronDown
-                  className={cn(
-                    SIDEBAR_GROUP_CHEVRON,
-                    !open && SIDEBAR_GROUP_CHEVRON_COLLAPSED,
-                  )}
+                  className={sidebarChevron(!open)}
                   size={22}
                   style={{ transform: open ? "none" : "rotate(-90deg)" }}
                 />
-                {/* Hover action at the far end: start a new session with this
+                {/* Action at the far end, always shown: start a new session with this
                     repo already selected. It is a span rather than a nested
                     button. The 28px target's wash is inset by 2px because filling
                     its whole height reads as a slab. The proportion matches the
                     shared palette icon button, and corner-shape is restated on
-                    the pseudo-element because it does not inherit. */}
+                    the pseudo-element because it does not inherit. At phone
+                    width it is the 44px touch target, with negative margins so
+                    the row keeps its height. */}
                 {!borrowedLens && (
                   <span
                     role="button"
                     tabIndex={0}
-                    className="relative ml-auto inline-flex size-7 shrink-0 items-center justify-center rounded-md text-faint opacity-100 transition-[opacity,color] duration-150 hover:text-fg focus-visible:opacity-100 md:opacity-0 md:group-hover:opacity-100 before:absolute before:inset-0.5 before:z-0 before:rounded-sm before:[corner-shape:var(--cs)] before:transition-[background] before:content-[''] hover:before:bg-hover [&>*]:relative [&>*]:z-[1]"
+                    {...stylex.props(styles.newSession, focusStyles.ringInset)}
                     title={
                       project.repo === askBand
                         ? "New Ask session, no repo"
@@ -263,23 +321,21 @@ export function ProjectBands({
                     <IconPlus size={20} />
                   </span>
                 )}
-              </button>
+              </SidebarHeaderButton>
               {open ? (
-                <div className="mt-0.5">
+                <div {...stylex.props(styles.rows)}>
                   {renderers.labeledLane({
                     label: "Needs review",
                     name: "needsreview",
                     rows: project.needsReviewRows,
                     prs: project.requestedPrs,
                     ns: `repo:${project.repo}::`,
-                    renderRow: renderers.reviewWorkspaceRow,
                   })}
                   {renderers.labeledLane({
                     label: "Approved",
                     name: "approvedreview",
                     rows: project.approvedRows,
                     ns: `repo:${project.repo}::`,
-                    renderRow: renderers.reviewWorkspaceRow,
                   })}
                   {renderers.labeledLane({
                     label: "Awaiting review",
@@ -299,8 +355,8 @@ export function ProjectBands({
                 (selectedReviewRows.length > 0 ||
                   selectedRows.length > 0 ||
                   selectedPrs.length > 0) && (
-                  <div className="mt-0.5">
-                    {selectedReviewRows.map(renderers.reviewWorkspaceRow)}
+                  <div {...stylex.props(styles.rows)}>
+                    {selectedReviewRows.map(renderers.workspaceRow)}
                     {selectedRows.map(renderers.workspaceRow)}
                     {selectedPrs.map(renderers.prRow)}
                   </div>

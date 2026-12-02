@@ -85,6 +85,12 @@ export interface ActiveRunRecord {
    *  Preserved across resume so recovery does not fall back to pool-only;
    *  read by provider account selection only, never by MCP or GitHub policy. */
   accountUser?: string;
+  /** Person who steered an automation-owned session's turn (RunAgentOpts
+   *  .steeredBy), preserved across resume so a recovered turn keeps the same
+   *  GitHub credential and session-context identity. */
+  steeredBy?: string;
+  /** RunAgentOpts.automationAccounts, preserved across resume. */
+  automationAccounts?: boolean;
   deniedTools?: Record<string, string>; // per-run tool denials, preserved across resume
   publicationPolicy?: { repo: string; branch: string; headBranch: string };
   confirmTools?: Record<string, string>; // per-run human-confirmed tools, preserved across resume
@@ -96,8 +102,9 @@ export interface ActiveRunRecord {
   transientFallback?: boolean; // model must not replace selectedModel in session state
   effort?: string; // reasoning effort, preserved across resume
   fastMode?: boolean; // OpenAI priority service tier, preserved across resume
-  speed?: SessionSpeed; // unset falls back to fastMode; "ultrafast" needs GPT-6 Astra and a Pro $500 login
+  speed?: SessionSpeed; // unset falls back to fastMode; "ultrafast" needs Astra or Sol and a Pro $500 login
   pstackMode?: boolean; // pstack skill family visible to the model, preserved across resume
+  compaction?: { atTokens: number; keepRecentTokens: number }; // early compaction (the Desk), preserved across resume
   accountId?: string; // pinned provider account, preserved across resume
   accountStrict?: boolean; // hard pin: never rotate into the pool (automation cost cap)
   usageCredits?: boolean; // may run on accounts spending usage-credits past their limits
@@ -216,6 +223,8 @@ export function buildRunJournalRecord(
     transientFallback?: boolean;
     fallbackModel?: string;
     accountUser?: string;
+    steeredBy?: string;
+    automationAccounts?: boolean;
     accountId?: string;
     accountStrict?: boolean;
     usageCredits?: boolean;
@@ -251,6 +260,8 @@ export function buildRunJournalRecord(
     ...site,
     linearGrant: site.linearGrant ?? opts.linearGrant,
     accountUser: site.accountUser ?? opts.accountUser,
+    steeredBy: site.steeredBy ?? opts.steeredBy,
+    automationAccounts: site.automationAccounts ?? opts.automationAccounts,
     accountId: site.accountId ?? opts.accountId,
     accountStrict: site.accountStrict ?? opts.accountStrict,
     usageCredits: site.usageCredits ?? opts.usageCredits,

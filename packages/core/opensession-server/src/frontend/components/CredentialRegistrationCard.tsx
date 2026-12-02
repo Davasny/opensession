@@ -1,10 +1,21 @@
 import { useState } from "react";
-import { ASK_CARD_SHELL } from "../lib/ask-card-classes";
+import * as stylex from "@stylexjs/stylex";
+import { askCardStyles } from "../lib/ask-card-classes";
+import { SELECTABLE } from "../ui/dialog-styles";
+import {
+  color,
+  leading,
+  shadow,
+  space,
+  text,
+  weight,
+} from "../ui/tokens.stylex";
 import { BASE_PATH } from "../lib/base";
 import { AGENT_NAME } from "../lib/brand";
 import type { CredentialRequest } from "../lib/credential-registration-store";
 import { useCredentialRegistration } from "../hooks/useCredentialRegistration";
 import { Button } from "../ui/button";
+import { Dot } from "../ui/status";
 import { Input } from "../ui/input";
 
 /** POST an answer. Outside the component so its throws stay out of React
@@ -43,6 +54,38 @@ const FIELD_LABELS: Record<Changeable, string> = {
 };
 
 type FieldValues = NonNullable<CredentialRequest["previous"]>;
+
+/** What confirming an update does. A move to a new host or sign-in page
+ *  and a change of scope can come together, and each gets its sentence: a
+ *  login shared with the workspace must always say its password is read. */
+function updateNote(
+  request: CredentialRequest,
+  login: boolean,
+  word: string,
+): string {
+  const moved =
+    request.changed?.includes("host") || request.changed?.includes("loginUrl");
+  const notes: string[] = [];
+  if (moved)
+    notes.push(
+      `Its active grants are revoked: they were approved for the old ${login ? "sign-in page" : "host"}.`,
+    );
+  if (request.changed?.includes("scope"))
+    notes.push(
+      request.scope !== "workspace"
+        ? "Sessions must ask you again. Access they got without asking ends now."
+        : login
+          ? `Every session in the workspace can have the password released without asking you, and ${AGENT_NAME} can read it then. Each release is audited.`
+          : `Every session in the workspace can use it without asking you. Calls are audited, and ${AGENT_NAME} never sees the ${word}.`,
+    );
+  else if (!moved)
+    notes.push(
+      login
+        ? `Its active grants keep working. ${AGENT_NAME} can read the ${word} when it is released.`
+        : `Its active grants keep working. ${AGENT_NAME} never sees the ${word}.`,
+    );
+  return notes.join(" ");
+}
 
 /** One field's value in `values` as the card shows it. */
 function fieldValue(
@@ -163,7 +206,7 @@ function RequestCard({
 
   return (
     <section
-      className={ASK_CARD_SHELL}
+      {...stylex.props(askCardStyles.shell)}
       aria-label={
         deleting
           ? "Credential deletion"
@@ -172,22 +215,20 @@ function RequestCard({
             : "Credential request"
       }
     >
-      <div className="flex items-center gap-2">
-        <span
-          aria-hidden="true"
+      <div {...stylex.props(styles.status)}>
+        {/* Dot sets no shadow, so the halo class collides with nothing. */}
+        <Dot
+          tone={deleting ? "red" : "green"}
+          size="sm"
           className={
-            deleting
-              ? "h-1.5 w-1.5 shrink-0 rounded-full bg-red shadow-[0_0_0_3px_var(--red-soft)]"
-              : "h-1.5 w-1.5 shrink-0 rounded-full bg-green shadow-[0_0_0_3px_var(--green-soft)]"
+            stylex.props(deleting ? styles.haloRed : styles.haloGreen).className
           }
         />
-        <span className="text-label font-semibold text-dim">
-          {headline(request)}
-        </span>
+        <span {...stylex.props(styles.statusLabel)}>{headline(request)}</span>
       </div>
-      <div className="flex flex-col gap-1">
-        <p className="m-0 text-body leading-6 text-fg [overflow-wrap:anywhere]">
-          <span className="font-semibold">{request.service}</span>
+      <div {...stylex.props(styles.copy)}>
+        <p {...stylex.props(styles.lead)}>
+          <span {...stylex.props(styles.strong)}>{request.service}</span>
           {login ? (
             <>
               : {request.username} on {request.loginUrl}
@@ -197,31 +238,31 @@ function RequestCard({
           )}
         </p>
         {request.description && (
-          <p className="m-0 text-supporting text-dim [overflow-wrap:anywhere]">
+          // `selectable`: supporting copy stays selectable (base.css).
+          <p
+            className={`${SELECTABLE} ${stylex.props(styles.description).className}`}
+          >
             {request.description}
           </p>
         )}
         {changes.length > 0 ? (
-          <ul className="m-0 flex list-none flex-col gap-0.5 p-0">
+          <ul {...stylex.props(styles.changes)}>
             {changes.map((change) => (
-              <li
-                key={change.field}
-                className="text-meta text-dim [overflow-wrap:anywhere]"
-              >
+              <li key={change.field} {...stylex.props(styles.detail)}>
                 {FIELD_LABELS[change.field]}:{" "}
-                <span className="text-faint line-through">{change.from}</span> →{" "}
-                <span className="text-fg">{change.to}</span>
+                <span {...stylex.props(styles.from)}>{change.from}</span> →{" "}
+                <span {...stylex.props(styles.to)}>{change.to}</span>
               </li>
             ))}
           </ul>
         ) : (
           limits.length > 0 && (
-            <p className="m-0 text-meta text-dim [overflow-wrap:anywhere]">
+            <p {...stylex.props(styles.detail)}>
               Limited to {limits.join(" · ")}
             </p>
           )
         )}
-        <p className="m-0 text-meta text-faint">
+        <p {...stylex.props(styles.note)}>
           {!canAnswer
             ? deleting
               ? `Waiting for ${request.owner} to confirm.`
@@ -231,25 +272,20 @@ function RequestCard({
             : deleting
               ? "Its active grants are revoked, and any run using it stops."
               : updating
-                ? request.changed?.includes("host") ||
-                  request.changed?.includes("loginUrl")
-                  ? `Its active grants are revoked: they were approved for the old ${login ? "sign-in page" : "host"}.`
-                  : request.changed?.includes("scope")
-                    ? request.scope === "workspace"
-                      ? `Every session in the workspace can use it without asking you. Calls are audited, and ${AGENT_NAME} never sees the ${word}.`
-                      : "Sessions must ask you again. Access they got without asking ends now."
-                    : `Its active grants keep working. ${AGENT_NAME} never sees the ${word}.`
-                : login
-                  ? `Owned by you. Each time a session asks, you decide whether to release the password to it, and ${AGENT_NAME} can read it then. Use a test account.`
-                  : request.scope === "workspace"
-                    ? `Owned by you and shared with the workspace: every session can use it without asking. Calls are audited, and ${AGENT_NAME} never sees the secret.`
-                    : `Owned by you. Teammates' sessions must ask you before using it. ${AGENT_NAME} never sees the secret.`}
+                ? updateNote(request, login, word)
+                : login && request.scope === "workspace"
+                  ? `Owned by you and shared with the workspace: every session can have the password released without asking, and ${AGENT_NAME} can read it then. Each release is audited.`
+                  : login
+                    ? `Owned by you. Each time a session asks, you decide whether to release the password to it, and ${AGENT_NAME} can read it then. Use a test account.`
+                    : request.scope === "workspace"
+                      ? `Owned by you and shared with the workspace: every session can use it without asking. Calls are audited, and ${AGENT_NAME} never sees the secret.`
+                      : `Owned by you. Teammates' sessions must ask you before using it. ${AGENT_NAME} never sees the secret.`}
         </p>
       </div>
 
       {canAnswer && (
         <form
-          className="flex flex-col gap-3"
+          {...stylex.props(styles.form)}
           onSubmit={(event) => {
             event.preventDefault();
             void submit(false);
@@ -272,15 +308,14 @@ function RequestCard({
               value={secret}
               disabled={busy}
               onChange={(event) => setSecret(event.target.value)}
-              className="phone:min-h-11"
             />
           )}
           {error && (
-            <p className="m-0 text-meta text-red" role="alert">
+            <p {...stylex.props(styles.error)} role="alert">
               {error}
             </p>
           )}
-          <div className="flex items-center justify-end gap-2">
+          <div {...stylex.props(styles.actions)}>
             <Button
               type="button"
               variant="soft"
@@ -306,3 +341,66 @@ function RequestCard({
     </section>
   );
 }
+
+const styles = stylex.create({
+  status: { display: "flex", alignItems: "center", gap: space.s8 },
+  haloGreen: { boxShadow: shadow.haloGreen },
+  haloRed: { boxShadow: shadow.haloRed },
+  statusLabel: {
+    fontSize: text.label,
+    fontWeight: weight.strong,
+    color: color.dim,
+  },
+  copy: { display: "flex", flexDirection: "column", gap: space.s4 },
+  lead: {
+    margin: 0,
+    fontSize: text.body,
+    lineHeight: leading.box24,
+    overflowWrap: "anywhere",
+    color: color.fg,
+  },
+  strong: { fontWeight: weight.strong },
+  description: {
+    margin: 0,
+    fontSize: text.label,
+    fontWeight: weight.regular,
+    overflowWrap: "anywhere",
+    color: color.dim,
+  },
+  changes: {
+    margin: 0,
+    display: "flex",
+    listStyleType: "none",
+    flexDirection: "column",
+    gap: space.s2,
+    padding: 0,
+  },
+  detail: {
+    margin: 0,
+    fontSize: text.meta,
+    fontWeight: weight.regular,
+    overflowWrap: "anywhere",
+    color: color.dim,
+  },
+  from: { color: color.faint, textDecorationLine: "line-through" },
+  to: { color: color.fg },
+  note: {
+    margin: 0,
+    fontSize: text.meta,
+    fontWeight: weight.regular,
+    color: color.faint,
+  },
+  form: { display: "flex", flexDirection: "column", gap: space.s12 },
+  error: {
+    margin: 0,
+    fontSize: text.meta,
+    fontWeight: weight.regular,
+    color: color.red,
+  },
+  actions: {
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "flex-end",
+    gap: space.s8,
+  },
+});

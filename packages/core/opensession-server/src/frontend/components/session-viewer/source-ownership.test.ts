@@ -121,7 +121,6 @@ test("the main conversation region owns its complete bounded JSX contract", asyn
     "TranscriptActions",
     "TranscriptInteraction",
     "SlackRegion",
-    "EmptyConversationRegion",
     "ActionBandRegion",
     "ComposerState",
     "ComposerConfiguration",
@@ -235,7 +234,7 @@ test("SessionViewer delegates its complete header chrome through bounded consume
   expect(viewer).not.toContain("{!hideHeader &&");
   expect(chrome).toContain("{!hideHeader &&");
   expect(chrome).toContain("headerRepoEl &&");
-  expect(chrome).toContain("headerModelEl &&");
+  expect(chrome).toContain("headerStatusEl &&");
   for (const group of groups) {
     expect(interfaceMemberCount(chrome, group), group).toBeLessThanOrEqual(15);
   }
@@ -286,7 +285,9 @@ test("SessionViewer delegates overlays and the side panel through bounded contra
 
   for (const moduleSource of [dialogs, assetOverlay, sidePanel]) {
     expect(moduleSource).not.toMatch(/\buse(?:Memo|Callback)\(/);
-    expect(moduleSource).not.toMatch(/\{\s*\.\.\./);
+    // No props bags. A StyleX style spread is not one: it is the module's
+    // own class list.
+    expect(moduleSource).not.toMatch(/\{\s*\.\.\.(?!stylex\.props\(|sx\()/);
     expect(moduleSource).not.toMatch(/\bany\b|\bts-ignore\b|\bas\s+[A-Z]/);
   }
 });

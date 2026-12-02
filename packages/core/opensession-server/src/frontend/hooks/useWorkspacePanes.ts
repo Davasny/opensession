@@ -6,10 +6,10 @@ import {
   useEffectEvent,
   useLayoutEffect,
   useState,
-  useSyncExternalStore,
 } from "react";
 import { refWebPanel } from "../components/FeedWebPane";
-import { IconGlobe } from "../components/icons";
+import { IconFile, IconGlobe } from "../components/icons";
+import { useAssetTabPath } from "../lib/asset-tab-store";
 import {
   getActiveViewTab,
   saveActiveViewTab,
@@ -27,14 +27,15 @@ import {
 import { viewTabScope } from "../lib/kept-frames";
 import { findPrWorkspaceId } from "../lib/pr-workspace";
 import { markRead } from "../lib/reads";
-import type { ReviewQueueItem } from "../lib/review-queue";
+import { takeReviewAskLanding } from "../lib/review-ask-landing";
+import { prOwnerSessionId, type ReviewQueueItem } from "../lib/review-queue";
 import {
   sessionCarriesPr,
   sessionHasPr,
   sessionPrPresentation,
   sessionPrRefs,
 } from "../lib/session-prs";
-import { PR_DOT_TONE } from "../lib/session-tab-classes";
+import { PR_STATE_DOT_TONE } from "../lib/session-tab-classes";
 import type { ViewTab } from "../lib/session-tabs-types";
 import { sessionHasWorkspace } from "../lib/session-workspace";
 import type {
@@ -54,13 +55,6 @@ import {
 import type { useAppRoute } from "./useAppRoute";
 import type { useAppViewState } from "./useAppViewState";
 import { useOnDemandViewTabs } from "./useOnDemandViewTabs";
-import { useIsPhone } from "./useIsPhone";
-import {
-  getSidePanelState,
-  openSidePanelTab,
-  opensInSidePanel,
-  subscribeSidePanel,
-} from "../lib/side-panel-store";
 
 interface UseWorkspacePanesOptions {
   route: Route;
@@ -116,22 +110,6 @@ export function useWorkspacePanes({
     suppressWsSeedRef,
     composeInWorkspaceRef,
   } = viewState;
-  // Review opens in the side panel on desktop unless it was moved to the
-  // main strip (see lib/side-panel-store). Phones have no side panel.
-  const isPhone = useIsPhone();
-  const panelDock = useSyncExternalStore(
-    subscribeSidePanel,
-    () => getSidePanelState().dock,
-  );
-  const reviewInPanel = !isPhone && panelDock.review === "panel";
-  // Read at the moment a Review request lands, not a reason to re-run one.
-  const reviewInPanelNow = useEffectEvent(() => reviewInPanel);
-  /** Open Review in the current session's panel, when that is where it goes. */
-  const openReviewInPanelNow = useEffectEvent(() => {
-    if (!reviewInPanel) return false;
-    openSidePanelTab("review", currentSession?.id);
-    return true;
-  });
   // Stable key the view-tab state (Review/Preview/Assets panes) is stored
   // under: the workspace id, the shared isolated worktree, or the lone session
   // id — the same grouping rule as the tab strip (tabOrderKey below), so a
@@ -144,6 +122,17 @@ export function useWorkspacePanes({
     ? workspaces.find((p) => p.id === routeWorkspaceId) || null
     : null;
   const wsKey = routeWorkspaceId ?? wsKeyFor(currentSession);
+  // Open a session with its chat in front. A workspace remembers the pane it
+  // last showed, so a PR whose Review you once opened would land there again;
+  // a review ask comes for the agent's report, so forget that pane first.
+  const openSessionChat = (id: string, options?: { replace?: boolean }) => {
+    const key = wsKeyFor(sessionsRef.current.find((s) => s.id === id));
+    if (key) {
+      saveActiveViewTab(key, null);
+      if (key === wsKey) setActiveViewTabState(null);
+    }
+    navigate({ view: "session", id }, options);
+  };
   const wsRecord =
     routeWorkspace ??
     (currentSession?.workspaceId
@@ -187,7 +176,6 @@ export function useWorkspacePanes({
     closePortalTab,
   } = useOnDemandViewTabs({
     workspaceKey: wsKey,
-    sessionId: currentSession?.id,
     activeViewTab,
     setActiveViewTab,
   });
@@ -217,7 +205,7 @@ export function useWorkspacePanes({
   // consume the pulse. Runs after the reset effect above, so it wins.
   useEffect(() => {
     if (pendingReviewOpen && pendingReviewOpen === wsKey) {
-      if (!openReviewInPanelNow()) setActiveViewTab("review");
+      setActiveViewTab("review");
       setPendingReviewOpen(null);
     }
   }, [wsKey, pendingReviewOpen, setActiveViewTab, setPendingReviewOpen]);
@@ -322,14 +310,8 @@ export function useWorkspacePanes({
             )
           : undefined;
       const landOn = carrier ?? first;
-      // Review opens beside the session in its side panel, unless it was
-      // moved to the main strip or there is no session to sit beside.
-      if (landOn && reviewInPanelNow()) {
-        openSidePanelTab("review", landOn.id);
-      } else {
-        addReviewTab(setReviewOpen, setReviewClosed, key);
-        setActiveViewTab("review");
-      }
+      addReviewTab(setReviewOpen, setReviewClosed, key);
+      setActiveViewTab("review");
       if (landOn)
         navigate({ view: "session", id: landOn.id }, { replace: true });
     } else if (tab === "conversation") {
@@ -393,6 +375,7 @@ export function useWorkspacePanes({
   // Read through an effect event so the redirect doesn't re-run when the
   // refresh closure moves.
   const redirectRefreshWorkspaces = useEffectEvent(refreshWorkspaces);
+  const redirectToSessionChat = useEffectEvent(openSessionChat);
   useEffect(() => {
     let stale = false;
     const toWorkspace = (
@@ -405,6 +388,15 @@ export function useWorkspacePanes({
     };
     if (route.view === "pr") {
       setPrRefMissing(false);
+      // A review-request notification opens the chat of the session that
+      // made the PR (lib/review-ask-landing). Without one, Review it is.
+      const askedFrom = takeReviewAskLanding(route)
+        ? prOwnerSessionId(sessionsRef.current, route)
+        : null;
+      if (askedFrom) {
+        redirectToSessionChat(askedFrom, { replace: true });
+        return;
+      }
       // A deep link (or a fallback that landed here) whose workspace this
       // client already knows resolves without the round-trip, so the review
       // opens rather than the page spending the wait as a spinner.
@@ -520,11 +512,11 @@ export function useWorkspacePanes({
   const videoPanel = videoRef ? refWebPanel(videoRef) : null;
   const subagentStack = stackFor(currentSession?.id);
   const subagentActive = subagentSelected && subagentStack.length > 0;
-  const reviewDotClass = currentSession?.prState
+  const reviewDotTone = currentSession?.prState
     ? currentSession.prState === "OPEN" &&
       currentSession.prMergeable === "CONFLICTING"
-      ? PR_DOT_TONE.CONFLICT
-      : (PR_DOT_TONE[currentSession.prState] ?? null)
+      ? PR_STATE_DOT_TONE.CONFLICT
+      : (PR_STATE_DOT_TONE[currentSession.prState] ?? null)
     : null;
   // The PR the Review tab is about, so its label reads "Review #123".
   const reviewPrNumber =
@@ -532,17 +524,16 @@ export function useWorkspacePanes({
       ? (sessionPrPresentation(sessionPrRefs(currentSession)).primary?.number ??
         currentSession.prNumber)
       : undefined) ?? wsRecord?.prNumber;
+  const assetsPath = useAssetTabPath(currentSession?.id);
   const paneViewTabs: ViewTab[] = buildWorkspacePaneTabs({
     workspaceKey: wsKey,
     sessionId: currentSession?.id,
     activeViewTab,
     reviewCapable,
-    // With Review opening in the side panel, a session's strip no longer
-    // carries it by default; a session-less PR workspace still leads with it.
-    reviewIsDefault: prBackedWorkspace && (!currentSession || !reviewInPanel),
+    reviewIsDefault: prBackedWorkspace,
     reviewOpen,
     reviewClosed,
-    reviewDotClass,
+    reviewDotTone,
     reviewPrNumber,
     conversationThreadId,
     conversationClosed,
@@ -552,11 +543,18 @@ export function useWorkspacePanes({
     portalLabel: currentPortalTarget?.name ?? null,
     desktopOpen,
     assetsOpen,
+    assetsPath,
     terminalOpen,
     subagentLabel: subagentStack.at(-1)?.label ?? null,
   }).map(({ icon, ...tab }) =>
-    icon === "globe"
-      ? { ...tab, icon: createElement(IconGlobe, { size: 14 }) }
+    icon
+      ? {
+          ...tab,
+          icon: createElement(icon === "globe" ? IconGlobe : IconFile, {
+            size: 16,
+            dense: true,
+          }),
+        }
       : tab,
   );
 
@@ -600,10 +598,6 @@ export function useWorkspacePanes({
   // Foreground/dismiss the Review view-tab; onOpenReview re-adds a dismissed
   // one (fired by the PR status chip / "open PR" affordances in SessionViewer).
   function openReview() {
-    if (opensInSidePanel("review")) {
-      openSidePanelTab("review", currentSession?.id);
-      return;
-    }
     if (!wsKey) return;
     // Also un-dismisses a PR-backed workspace's default-present tab.
     addReviewTab(setReviewOpen, setReviewClosed, wsKey);
@@ -668,7 +662,16 @@ export function useWorkspacePanes({
   // the workspace carries several PRs — each has its own row, and without it
   // they'd all land on the primary. Falls back to the legacy preview routes if
   // the resolve fails, so a click is never dead.
+  //
+  // A PR an agent made (an automation run, usually: its session has no
+  // workspace row to cover the PR) opens that session instead. Its chat holds
+  // the report, the proof and the Merge button, which is what the person who
+  // merges needs; Review stays one tab away.
   const openPrWorkspace = async (item: ReviewQueueItem) => {
+    if (item.sessionId) {
+      openSessionChat(item.sessionId);
+      return;
+    }
     await (async () => {
       const { workspaceId } = await resolveWorkspaceApi({
         pr: {
@@ -817,5 +820,6 @@ export function useWorkspacePanes({
     openFeedItemWorkspace,
     openTicketWorkspace,
     openReviewForSession,
+    openSessionChat,
   };
 }

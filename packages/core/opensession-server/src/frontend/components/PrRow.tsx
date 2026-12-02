@@ -1,29 +1,33 @@
+import { StatusDot } from "../ui/status";
 import React from "react";
+import * as stylex from "@stylexjs/stylex";
+import { color, media } from "../ui/tokens.stylex";
 import type { ReviewQueueItem } from "../lib/review-queue";
 import { isBotAuthor } from "../lib/pr-comments";
 import { prStatusMark } from "../lib/pr-status";
 import {
-  SIDEBAR_HOVER_LAYER,
   SIDEBAR_RAIL,
-  SIDEBAR_STATUS_DOT,
-  SIDEBAR_WS_ACTION,
-  SIDEBAR_WS_ACTIONS,
-  SIDEBAR_WS_ACTIONS_HOVER,
-  SIDEBAR_WS_ROW,
-  SIDEBAR_WS_TIME,
-  SIDEBAR_WS_TIME_HOVER,
+  SIDEBAR_ROW_TITLE,
+  SIDEBAR_WS_ACTION_STYLES,
+  sidebarRowActions,
+  sidebarRowTime,
 } from "../lib/sidebar-classes";
 import { providerFromUrl } from "../lib/provider";
 import { shortTime } from "../lib/time";
-import { IconArrowUpRight, IconPin, IconPullRequest, IconX } from "./icons";
-import { cn } from "../ui/cn";
-import { ContextMenu } from "../ui/menu";
+import {
+  IconArrowUpRight,
+  IconPin,
+  IconPullRequest,
+  type IconSize,
+  IconX,
+} from "./icons";
+import { ContextMenu, MenuLabel } from "../ui/menu";
 import { Popover } from "../ui/popover";
 import { Tooltip } from "../ui/tooltip";
-import { SIDEBAR_ROW, SIDEBAR_ROW_TITLE } from "./sidebar/SidebarItem";
 import { ReviewAskerFace } from "./ReviewAskerFace";
 import { PrRowCard, RowCardPopup, useRowHoverCard } from "./SidebarRowCards";
 import { useIsPhone } from "../hooks/useIsPhone";
+import { SidebarRowButton } from "./sidebar/SidebarRowButton";
 
 /**
  * A session-less open PR, rendered inside a project's status lanes (ported
@@ -42,11 +46,17 @@ import { useIsPhone } from "../hooks/useIsPhone";
 // The ws rows' PR color language (prStatusMark), computed off the queue item's
 // OpenPr: red = blocked (conflict / failing checks / changes requested),
 // yellow = checks running, faint = draft, green = open and healthy.
-function PrStateMark({ item, size }: { item: ReviewQueueItem; size: number }) {
+function PrStateMark({
+  item,
+  size,
+}: {
+  item: ReviewQueueItem;
+  size: IconSize;
+}) {
   const status = prStatusMark(item.pr);
   return (
     <span title={item.status || status.label}>
-      <IconPullRequest size={size} className={status.className} />
+      <IconPullRequest size={size} {...stylex.props(status.ink)} />
     </span>
   );
 }
@@ -87,18 +97,15 @@ export function PrRow({
             <Popover.Trigger
               {...card.triggerProps}
               render={
-                <button
-                  type="button"
-                  className={cn(
-                    SIDEBAR_ROW,
-                    SIDEBAR_WS_ROW,
+                <SidebarRowButton
+                  row={{
+                    layout: "rail",
+                    selected,
                     // An unpinned row reveals one chip fewer (the pin only
                     // appears once there is something to unpin), so it gives
                     // that much of its right end back to the title.
-                    !pinned && "hover:pr-[68px]",
-                    SIDEBAR_HOVER_LAYER,
-                    selected && "bg-selected",
-                  )}
+                    chips: pinned ? 3 : 2,
+                  }}
                   data-sidebar-row=""
                   data-ws-row=""
                   data-selected={selected || undefined}
@@ -119,12 +126,9 @@ export function PrRow({
 			    The state glyph it replaces is a step away, in the hover card. */}
           <span className={SIDEBAR_RAIL}>
             {needsMyReview ? (
-              <span
-                className={`size-2 shrink-0 rounded-full ${SIDEBAR_STATUS_DOT.waiting}`}
-                title="Needs your review"
-              />
+              <StatusDot state="waiting" title="Needs your review" />
             ) : (
-              <PrStateMark item={item} size={18} />
+              <PrStateMark item={item} size={20} />
             )}
           </span>
           <span className={SIDEBAR_ROW_TITLE}>{item.pr.title}</span>
@@ -141,7 +145,7 @@ export function PrRow({
           )}
           {!isPhone && (
             <span
-              className={cn(SIDEBAR_WS_TIME, SIDEBAR_WS_TIME_HOVER)}
+              className={sidebarRowTime({ reveal: true })}
               aria-label={new Date(item.pr.updatedAt).toLocaleString()}
             >
               {shortTime(item.pr.updatedAt)}
@@ -152,7 +156,7 @@ export function PrRow({
 			    (confirmed). It deliberately does NOT wear the archive icon —
 			    this row sits beside workspace rows whose trailing icon archives
 			    locally, and a mis-click here closes someone's PR on GitHub. */}
-          <span className={cn(SIDEBAR_WS_ACTIONS, SIDEBAR_WS_ACTIONS_HOVER)}>
+          <span className={sidebarRowActions()}>
             {/* Pin only shows on a row that IS pinned, where it is the way
 				    back out. Pinning itself lives in the context menu. */}
             {pinned && (
@@ -160,9 +164,9 @@ export function PrRow({
                 <span
                   role="button"
                   tabIndex={0}
-                  // One colour, picked here rather than stacking two `text-*`
-                  // utilities, whose winner would be Tailwind's ordering.
-                  className={cn(SIDEBAR_WS_ACTION, "text-accent")}
+                  // One colour, picked here rather than stacking two class
+                  // strings, whose winner would be stylesheet order.
+                  {...stylex.props(SIDEBAR_WS_ACTION_STYLES, styles.pinned)}
                   aria-label="Unpin pull request"
                   onMouseEnter={card.close}
                   onClick={(e) => {
@@ -176,7 +180,7 @@ export function PrRow({
                     }
                   }}
                 >
-                  <IconPin size={19} fill="currentColor" />
+                  <IconPin size={20} fill="currentColor" />
                 </span>
               </Tooltip>
             )}
@@ -184,7 +188,7 @@ export function PrRow({
               <span
                 role="button"
                 tabIndex={0}
-                className={cn(SIDEBAR_WS_ACTION, "text-faint hover:text-fg")}
+                {...stylex.props(SIDEBAR_WS_ACTION_STYLES, styles.close)}
                 aria-label="Close pull request"
                 onMouseEnter={card.close}
                 onClick={(e) => {
@@ -198,33 +202,30 @@ export function PrRow({
                   }
                 }}
               >
-                <IconX size={19} />
+                <IconX size={20} />
               </span>
             </Tooltip>
           </span>
         </ContextMenu.Trigger>
-        <ContextMenu.Popup className="min-w-[220px]">
+        <ContextMenu.Popup>
           <ContextMenu.Item onClick={onOpen}>
-            <span className="grow">Open review</span>
+            {/* A PR an agent made opens its session (openPrWorkspace). */}
+            <MenuLabel>
+              {item.sessionId ? "Open session" : "Open review"}
+            </MenuLabel>
           </ContextMenu.Item>
           <ContextMenu.Item
             render={<a href={item.pr.url} target="_blank" rel="noopener" />}
           >
-            <IconArrowUpRight size={18} />
-            <span className="grow">
-              Open on {providerFromUrl(item.pr.url).name}
-            </span>
+            <IconArrowUpRight size={20} />
+            <MenuLabel>Open on {providerFromUrl(item.pr.url).name}</MenuLabel>
           </ContextMenu.Item>
           <ContextMenu.Separator />
-          <ContextMenu.Item
-            className="text-red data-[highlighted]:bg-red-soft"
-            disabled={closing}
-            onClick={onClose}
-          >
-            <IconX size={18} />
-            <span className="grow">
+          <ContextMenu.Item tone="danger" disabled={closing} onClick={onClose}>
+            <IconX size={20} />
+            <MenuLabel>
               {closing ? "Closing…" : "Close pull request…"}
-            </span>
+            </MenuLabel>
           </ContextMenu.Item>
         </ContextMenu.Popup>
       </ContextMenu.Root>
@@ -234,3 +235,14 @@ export function PrRow({
     </Popover.Root>
   );
 }
+
+const styles = stylex.create({
+  /** A pinned action stays accent even under the pointer. */
+  pinned: { color: color.accentInk },
+  close: {
+    color: {
+      default: color.faint,
+      ":hover": { default: color.faint, [media.hover]: color.fg },
+    },
+  },
+});

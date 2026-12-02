@@ -2,11 +2,14 @@ import type { Dispatch, SetStateAction } from "react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import type { SidebarHandle } from "../components/Sidebar";
 import { getCurrentUser } from "../components/UserPicker";
-import { isSettingsRoute, type Route } from "../lib/app-route";
+import {
+  isLibraryPageRoute,
+  isSettingsRoute,
+  type Route,
+} from "../lib/app-route";
 import { closestHTMLElement, eventTargetElement } from "../lib/event-target";
 import { trackKeyboardInset } from "../lib/keyboard-inset";
 import { initAlerts } from "../lib/notify";
-import { getPrLinksOnGithubPref } from "../lib/pr-links-on-github";
 import type { useSidebarFilter } from "../lib/sidebar-filter";
 import { personFilterFor, setFilter } from "../lib/sidebar-filter";
 import { getTabColors, onTabColorsChanged } from "../lib/tab-colors";
@@ -88,9 +91,13 @@ export function useAppDocumentInteractions({
   }, [setTabColors]);
 
   // Settings (and the tool surfaces it hosts) render as a full page on
-  // desktop, but as a bottom sheet over the root list on phones.
-  const settingsActive = isSettingsRoute(route);
+  // desktop, but as a bottom sheet over the root list on phones. Desktop takes
+  // the tool surfaces back: Automations, Goals and Security are pages of the
+  // app there, listed in Library, and Settings is not involved. So are
+  // Repositories, Skills and Memory.
   const isPhone = useIsPhone();
+  const toolPage = !isPhone && isLibraryPageRoute(route);
+  const settingsActive = isSettingsRoute(route) && !toolPage;
   const borrowedSidebar = sidebarFilter.person !== "me";
 
   // A pushed detail page is showing (anything but the sidebar-root home view).
@@ -124,8 +131,6 @@ export function useAppDocumentInteractions({
   //     PR on github.com in a new tab. That gesture means "open elsewhere",
   //     and elsewhere for a PR is GitHub — opening a second copy of this app
   //     in a tab is never what it was asked for.
-  // With "Open pull requests on GitHub" on (Preferences), a plain click goes
-  // to GitHub too, which on a phone with the GitHub app opens the app.
   // A repo with no GitHub name to go to keeps the browser's own behavior.
   useEffect(() => {
     const chipAt = (e: MouseEvent) => {
@@ -160,7 +165,6 @@ export function useAppDocumentInteractions({
       // Shift (new window) and alt (download) are deliberate browser
       // gestures on the href — leave them to it.
       if (e.shiftKey || e.altKey) return;
-      if (getPrLinksOnGithubPref() && openOnGithub(e, chip)) return;
       e.preventDefault();
       openPrRef.current(chip.repo, chip.number);
     };

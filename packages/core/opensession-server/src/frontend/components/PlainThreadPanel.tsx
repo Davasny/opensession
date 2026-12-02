@@ -1,17 +1,15 @@
+import * as stylex from "@stylexjs/stylex";
+import { markdownStyles, mediaStyles } from "../lib/markdown-classes";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import type {
   PlainEntryAttachment,
-  PlainLabelType,
   PlainThread,
   PlainTimelineEntry,
-  PlainWorkspaceUser,
 } from "../lib/types";
 import {
   API_BASE,
   changePlainThreadLabelsApi,
-  fetchPlainLabelTypesApi,
   fetchPlainThreadApi,
-  fetchPlainUsersApi,
   PLAIN_ATTACHMENTS_MAX_COUNT,
   PLAIN_ATTACHMENT_MAX_BYTES,
   PLAIN_NOTE_ATTACHMENTS_MAX_BYTES,
@@ -25,36 +23,41 @@ import {
   uploadPlainAttachmentApi,
 } from "../lib/api";
 import { BASE_PATH } from "../lib/base";
-import { Menu } from "../ui/menu";
+import { MENU_ICON, Menu, MenuLabel, MenuSubmenuArrow } from "../ui/menu";
+import { FloatingPillButton } from "../ui/floating-pill-button";
+import { TopBarAction } from "../ui/top-bar";
 import { renderMarkdown } from "../lib/markdown";
 import { MarkdownBody } from "./MarkdownBody";
 import { loadDraft, saveDraft, clearDraft } from "../lib/drafts";
 import { useCurrentUser } from "./UserPicker";
 import { cn } from "../ui/cn";
+import { SendButton } from "../ui/send-button";
+import { composer } from "../ui/composer-styles";
 import { PLAIN_WORKSPACE_ID, PRODUCT_NAME } from "../lib/brand";
 import { PlainStatusBadge } from "./PlainStatusBadge";
-import {
-  composerBox,
-  composerBoxExpanded,
-  composerSend,
-  composerSendDefault,
-  composerTextarea,
-  composerTextareaPadding,
-  composerToolbar,
-} from "../lib/composer-classes";
+import { composerBoxStyles } from "../lib/composer-classes";
+import { useIsPhone } from "../hooks/useIsPhone";
 import { noAutofill } from "../lib/composer-autofill";
 import { noteSurface } from "../lib/tinted-surface";
-import { paletteIconBtn, palettePill } from "../lib/palette-classes";
+import { ComposerContextChip } from "./ComposerContextChip";
+import { pickFiles } from "../lib/file-picker";
+import { Textarea } from "../ui/input";
+import { PaletteIconButton } from "../ui/palette-icon-button";
+import { Badge } from "../ui/badge";
+import { classString, sx } from "../ui/sx";
 import {
-  plainEntryBody,
-  plainEntryHead,
-  plainEntryIn,
-  plainEntryMeta,
-  plainEntryName,
-  plainEntryNote,
-  plainEntryOut,
-  plainEntryRow,
-} from "../lib/plain-classes";
+  color,
+  corner,
+  leading,
+  media,
+  opacity,
+  radius,
+  space,
+  stroke,
+  text,
+  weight,
+} from "../ui/tokens.stylex";
+import { plainScale } from "../lib/channels.stylex";
 import { Button } from "../ui/button";
 import { Tooltip } from "../ui/tooltip";
 import {
@@ -66,6 +69,7 @@ import {
   IconFlag,
   IconForbid,
   IconPaperclip,
+  IconNote,
   IconPencil,
   IconPerson,
   IconPlus,
@@ -74,7 +78,26 @@ import {
 } from "./icons";
 import { FileChips } from "./FileChips";
 import { UserAvatar } from "./UserAvatar";
+import { usePlainDirectory } from "../hooks/usePlainDirectory";
+import {
+  STATUS_LABEL,
+  plainStatusIcon,
+  plainStatusInk,
+} from "../lib/plain-status";
+import {
+  priorityLabel,
+  priorityTone,
+  type PlainStatusChoice,
+  type TicketLabel,
+} from "../lib/plain-ticket";
+import {
+  PlainAssigneeItems,
+  PlainLabelItems,
+  PlainPriorityItems,
+  PlainStatusItems,
+} from "./PlainTicketMenuItems";
 import { errorMessage } from "../lib/error-message";
+import { clockOptions } from "../lib/time";
 
 interface Props {
   sessionId: string;
@@ -98,8 +121,9 @@ function timeOf(iso: string): string {
   return d.toLocaleString([], {
     month: "short",
     day: "numeric",
-    hour: "2-digit",
+    hour: "numeric",
     minute: "2-digit",
+    ...clockOptions(),
   });
 }
 
@@ -169,11 +193,11 @@ export function PlainThreadPanel({ sessionId, threadId, plainUrl }: Props) {
   const status = thread?.status;
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-raised">
-      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-divider px-3 py-2">
-        <div className="flex min-w-0 items-center gap-2">
+    <div {...stylex.props(styles.panel)}>
+      <div {...stylex.props(styles.panelHead)}>
+        <div {...stylex.props(styles.panelHeadTitle)}>
           <span
-            className="truncate text-label font-semibold text-fg"
+            {...stylex.props(styles.panelCustomer)}
             title={thread?.customer?.email || ""}
           >
             {thread?.customer?.name ||
@@ -187,7 +211,7 @@ export function PlainThreadPanel({ sessionId, threadId, plainUrl }: Props) {
       {thread?.waitingSince && (
         <PlainWaitingBanner
           thread={thread}
-          className="shrink-0 mx-3 mt-2 rounded-md"
+          className={classString(styles.panelWaiting)}
         />
       )}
 
@@ -196,30 +220,23 @@ export function PlainThreadPanel({ sessionId, threadId, plainUrl }: Props) {
           threadId={threadId}
           thread={thread}
           onChanged={load}
-          className="shrink-0 px-3 py-2 border-b border-divider"
+          className={classString(styles.panelActions)}
         />
       )}
 
       {thread?.title && (
-        <div className="shrink-0 border-b border-divider px-3 py-2 text-label font-semibold text-fg">
-          {thread.title}
-        </div>
+        <div {...stylex.props(styles.panelTitle)}>{thread.title}</div>
       )}
 
-      <div
-        className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-3"
-        ref={bodyRef}
-      >
+      <div {...stylex.props(styles.panelBody)} ref={bodyRef}>
         {loading && !thread ? (
-          <div className="mt-5 text-center text-label text-faint">
-            Loading conversation…
-          </div>
+          <div {...stylex.props(styles.panelEmpty)}>Loading conversation…</div>
         ) : error && !thread ? (
-          <div className="mt-5 text-center text-label text-faint">
+          <div {...stylex.props(styles.panelEmpty)}>
             Couldn't load Plain thread: {error}
           </div>
         ) : thread && thread.entries.length === 0 ? (
-          <div className="mt-5 text-center text-label text-faint">
+          <div {...stylex.props(styles.panelEmpty)}>
             No messages in this thread yet.
           </div>
         ) : (
@@ -240,51 +257,32 @@ export function PlainThreadPanel({ sessionId, threadId, plainUrl }: Props) {
           threadId={threadId}
           customerName={thread.customer?.name || thread.customer?.email || null}
           onSent={load}
-          className="mx-3 mb-3"
+          className={classString(styles.panelReply)}
         />
       )}
     </div>
   );
 }
 
-/** Plain thread priorities, as Plain's own UI names them. */
-const PRIORITY_LABELS = new Map([
-  [0, "Urgent"],
-  [1, "High"],
-  [2, "Normal"],
-  [3, "Low"],
-]);
-
-const SNOOZE_OPTIONS: { label: string; seconds: number }[] = [
-  { label: "1 hour", seconds: 3_600 },
-  { label: "4 hours", seconds: 4 * 3_600 },
-  { label: "1 day", seconds: 86_400 },
-  { label: "3 days", seconds: 3 * 86_400 },
-  { label: "1 week", seconds: 7 * 86_400 },
-];
-
-/** A checkmark on the current choice, at the trailing edge — the app's own menu
- *  grammar (see Archived.tsx), where this row used to lead with a "✓" glyph in
- *  a hand-measured 16px gutter. */
-function MenuTick({ on }: { on: boolean }) {
-  return <Menu.Check on={on} className="ml-auto" />;
-}
-
 /**
  * Quick thread actions mirroring Plain's own inbox: status (Todo / Snoozed /
- * Done), priority, and mark-as-spam. Spam lives on the customer in Plain, so
- * marking spam also closes the thread. Shared by the session viewer's Plain
- * tab and the Support ticket preview — like the reply box, these are the
- * human gate: agent runs never get Plain writes as tools.
+ * Done), priority, assignee, labels, and mark-as-spam. Spam lives on the
+ * customer in Plain, so marking spam also closes the thread. Shared by the
+ * session viewer's Plain tab and the Support ticket preview — like the reply
+ * box, these are the human gate: agent runs never get Plain writes as tools.
+ *
+ * The row leads with the ticket's status as a picker that names it: the
+ * state's glyph in its colour, the word, and a caret. It used to be a bare
+ * badge beside a glyph-only check and clock, which left you to work out that
+ * the badge was the state and the two glyphs were the ways to change it. Now
+ * the state is the control, and the one change made most often, closing the
+ * ticket, is a labelled button beside it.
  *
  * Two layouts. `stack` is the row above a thread: it wraps onto a second line
  * when it runs out of width, and reports a failure underneath. `bar` is the
  * Support inbox's top bar, where there is one line and no room to grow, so the
  * row cannot wrap, a failure reads beside the controls instead of below them,
- * the two rarely-used actions (rename, spam) fold into an overflow menu, and
- * Done and Snooze drop to their glyphs. Those folds are what make the set fit
- * next to a subject, which is the difference between a readable ticket title
- * and an ellipsis.
+ * and the two rarely-used actions (rename, spam) fold into an overflow menu.
  */
 export function PlainThreadActions({
   threadId,
@@ -292,56 +290,31 @@ export function PlainThreadActions({
   onChanged,
   layout = "stack",
   className,
+  children,
 }: {
   threadId: string;
   thread: PlainThread;
   /** Called after any successful action so the owner can refresh. */
   onChanged: () => void;
-  layout?: "stack" | "bar";
+  /** `stack`: every action, in one wrapping row (the session's Plain tab).
+   *  `properties`: the ticket's fields as chips (status, priority, assignee,
+   *  labels). `commands`: Mark done and the overflow menu, for a bar. */
+  layout?: "stack" | "properties" | "commands" | "floating" | "menu";
   className?: string;
+  /** Extra items, placed after the chips or before the commands. In the
+   *  `menu` layout, menu items placed at its top. */
+  children?: React.ReactNode;
 }) {
-  const inBar = layout === "bar";
+  // The fields sit in a row of their own, so they are chips: a grey plate
+  // each, a step smaller than a standalone control. Elsewhere they share a
+  // row with the commands and keep the raised control's edge.
+  const chipVariant = layout === "properties" ? "soft" : "default";
+  const chipSize = layout === "properties" ? "sm" : undefined;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const currentUser = useCurrentUser();
-
-  // Assign/Labels menu data — server-cached (~5 min), so fetching per mount
-  // is cheap. Each menu owns its loader error so mutation feedback keeps the
-  // action row's existing error slot.
-  const [users, setUsers] = useState<PlainWorkspaceUser[] | null>(null);
-  const [usersLoadError, setUsersLoadError] = useState<string | null>(null);
-  const [labelTypes, setLabelTypes] = useState<PlainLabelType[] | null>(null);
-  const [labelTypesLoadError, setLabelTypesLoadError] = useState<string | null>(
-    null,
-  );
-  useEffect(() => {
-    let alive = true;
-    fetchPlainUsersApi()
-      .then((u) => {
-        if (!alive) return;
-        setUsers(u);
-        setUsersLoadError(null);
-      })
-      .catch((error) => {
-        if (alive)
-          setUsersLoadError(errorMessage(error, "Failed to load Plain users"));
-      });
-    fetchPlainLabelTypesApi()
-      .then((lt) => {
-        if (!alive) return;
-        setLabelTypes(lt);
-        setLabelTypesLoadError(null);
-      })
-      .catch((error) => {
-        if (alive)
-          setLabelTypesLoadError(
-            errorMessage(error, "Failed to load Plain labels"),
-          );
-      });
-    return () => {
-      alive = false;
-    };
-  }, []);
+  const { users, usersError, labelTypes, labelTypesError } =
+    usePlainDirectory();
 
   async function run(fn: () => Promise<void>) {
     if (busy) return;
@@ -360,10 +333,7 @@ export function PlainThreadActions({
   }
 
   const status = thread.status;
-  const setStatus = (
-    s: "todo" | "done" | "snoozed",
-    durationSeconds?: number,
-  ) =>
+  const setStatus = (s: PlainStatusChoice, durationSeconds?: number) =>
     run(() =>
       setPlainThreadStatusApi(threadId, s, {
         durationSeconds,
@@ -398,15 +368,32 @@ export function PlainThreadActions({
     ? "This customer is marked as spam in Plain. Click to undo."
     : "Mark this customer as spam in Plain (also closes the thread)";
 
-  // Every control carries its field's glyph, so the row reads as icons first:
-  // what "Low", "Johnny" and "Mac App +2" each MEAN is otherwise something you
-  // work out from the words. That costs the bar 96px it does not have (see
-  // ACTIONS_IN_BAR_MIN in ConversationPane), and the ticket's subject is what
-  // pays. So in the bar the two verbs go glyph-only and hand the width back:
-  // a check and a clock say Done and Snooze on their own, where a flag or a
-  // tag without its value would say nothing. The thread's own row has space
-  // for both, and keeps the words.
-  const verbLabel = (text: string) => (inBar ? false : text);
+  const labels: TicketLabel[] = (thread.labels || []).map((l) => ({
+    id: l.id,
+    typeId: l.labelTypeId,
+    name: l.name,
+  }));
+  const flagTone = priorityTone(thread.priority);
+  const StatusIcon = plainStatusIcon(status || "");
+  const statusLabel = status ? STATUS_LABEL[status] || status : "Status";
+  // The triggers' leading glyphs. The flag takes the priority's queue
+  // colour, so the pill and the ticket's dot in the list say the same thing;
+  // an assigned ticket leads with the person's picture, the way the Assign
+  // menu lists them, round in the pill's round end.
+  const statusGlyph = (
+    <StatusIcon size={20} className={plainStatusInk(status || "")} />
+  );
+  const flagGlyph = <IconFlag size={20} className={flagTone} />;
+  const assigneeGlyph =
+    thread.assignee && !usersError ? (
+      <UserAvatar
+        name={thread.assignee.name}
+        size={18}
+        style={{ borderRadius: radius.pill }}
+      />
+    ) : (
+      <IconPerson size={20} />
+    );
 
   // The way out to Plain, for the few things this pane cannot do. It belongs
   // with the ticket's other actions rather than beside them as a link: it
@@ -417,330 +404,459 @@ export function PlainThreadActions({
   // `render` and the `trailing` outbound arrow are for.
   const plainUrl = plainThreadUrl(threadId);
 
-  return (
-    <div
-      className={cn(
-        "flex gap-1",
-        inBar ? "min-w-0 items-center" : "flex-col",
-        className,
-      )}
-    >
-      {/* Each action draws its own edge (`default`, the raised control),
-			    rather than the set sharing one box. A ghost has no shape until
-			    you hover it, so beside a subject these read as loose words
-			    trailing off it; giving each one a hairline says where a control
-			    starts and ends, and keeps them separable: they are six unrelated
-			    fields, not one segmented choice. */}
-      <div
-        className={cn(
-          "flex items-center gap-1",
-          inBar ? "flex-nowrap" : "flex-wrap",
-        )}
-      >
-        {status === "DONE" ? (
+  const statusMenu = (
+    <Menu.Root>
+      <Menu.Trigger
+        render={
           <Button
-            size="sm"
-            variant="default"
-            icon={<IconRestore size={20} />}
+            variant={chipVariant}
+            size={chipSize}
+            icon={statusGlyph}
+            iconTone="full"
+            caret
             disabled={busy}
-            onClick={() => setStatus("todo")}
-            aria-label="Reopen this thread (back to Todo)"
-            title="Reopen this thread (back to Todo)"
+            aria-label={`Status: ${statusLabel}. Change status`}
+            title="Change status in Plain"
           >
-            {verbLabel("Reopen")}
+            {statusLabel}
           </Button>
-        ) : (
-          <>
-            <Button
-              size="sm"
-              variant="default"
-              icon={<IconCheck size={20} />}
-              className="hover:text-green"
-              disabled={busy}
-              onClick={() => setStatus("done")}
-              aria-label="Mark this thread Done in Plain"
-              title="Mark this thread Done in Plain"
-            >
-              {verbLabel("Done")}
-            </Button>
-            {status === "SNOOZED" ? (
-              <Button
-                size="sm"
-                variant="default"
-                icon={<IconRestore size={20} />}
-                disabled={busy}
-                onClick={() => setStatus("todo")}
-                aria-label="Unsnooze, back to Todo"
-                title="Unsnooze, back to Todo"
-              >
-                {verbLabel("Unsnooze")}
-              </Button>
+        }
+      />
+      <Menu.Popup align="start">
+        <PlainStatusItems status={status} onPick={setStatus} />
+      </Menu.Popup>
+    </Menu.Root>
+  );
+  const doneButton =
+    status === "DONE" ? (
+      <Button
+        variant="default"
+        icon={<IconRestore size={20} />}
+        disabled={busy}
+        onClick={() => setStatus("todo")}
+        title="Reopen this thread (back to Todo)"
+      >
+        Reopen
+      </Button>
+    ) : (
+      <Button
+        variant="default"
+        icon={<IconCheck size={20} />}
+        disabled={busy}
+        onClick={() => setStatus("done")}
+        title="Mark this thread Done in Plain"
+      >
+        Mark done
+      </Button>
+    );
+  const priorityMenu = (
+    <Menu.Root>
+      <Menu.Trigger
+        render={
+          <Button
+            variant={chipVariant}
+            size={chipSize}
+            icon={flagGlyph}
+            iconTone={flagTone ? "full" : "muted"}
+            caret
+            disabled={busy}
+            title="Change priority in Plain"
+          >
+            {priorityLabel(thread.priority)}
+          </Button>
+        }
+      />
+      <Menu.Popup align="start">
+        <PlainPriorityItems
+          priority={thread.priority}
+          onPick={(p) =>
+            run(() => setPlainThreadPriorityApi(threadId, p, currentUser))
+          }
+        />
+      </Menu.Popup>
+    </Menu.Root>
+  );
+  const assigneeMenu = (
+    <Menu.Root>
+      <Menu.Trigger
+        render={
+          <Button
+            variant={chipVariant}
+            size={chipSize}
+            icon={assigneeGlyph}
+            iconTone={thread.assignee ? "full" : "muted"}
+            caret
+            disabled={busy}
+            title={
+              usersError ??
+              (thread.assignee
+                ? `Assigned to ${thread.assignee.name} in Plain`
+                : "Assign this thread to a teammate in Plain")
+            }
+          >
+            {usersError
+              ? "Assign unavailable"
+              : thread.assignee
+                ? thread.assignee.name
+                : "Assign"}
+          </Button>
+        }
+      />
+      <Menu.Popup align="start">
+        <PlainAssigneeItems
+          assigneeId={thread.assignee?.id}
+          users={users}
+          error={usersError}
+          onPick={(userId) =>
+            run(() => setPlainThreadAssigneeApi(threadId, userId, currentUser))
+          }
+        />
+      </Menu.Popup>
+    </Menu.Root>
+  );
+  const labelsMenu = (labelTypesError || (labelTypes?.length || 0) > 0) && (
+    <Menu.Root>
+      <Menu.Trigger
+        render={
+          <Button
+            variant={chipVariant}
+            size={chipSize}
+            icon={<IconTag size={20} />}
+            iconTone={labels.length > 0 ? "full" : "muted"}
+            caret
+            disabled={busy}
+            title={
+              labelTypesError ??
+              (labels.length > 0
+                ? labels.map((l) => l.name).join(", ")
+                : "Labels on this thread in Plain")
+            }
+          >
+            {labelTypesError ? (
+              "Labels unavailable"
+            ) : labels.length > 1 ? (
+              // The first label is the value and the rest a count on a
+              // chip of its own, so "question +1" reads as one label and
+              // one more rather than as a two-word name. The tooltip names
+              // them all. Both are flex items of the button, so each trims
+              // to its cap band like a plain string label does.
+              <>
+                <span {...stylex.props(styles.capTrim)}>{labels[0].name}</span>
+                <Badge className={classString(styles.tabular)}>
+                  +{labels.length - 1}
+                </Badge>
+              </>
             ) : (
-              <Menu.Root>
-                <Menu.Trigger
-                  render={
-                    <Button
-                      size="sm"
-                      variant="default"
-                      icon={<IconClock size={20} />}
-                      caret
-                      className={cn(inBar && "w-auto px-2")}
-                      disabled={busy}
-                      aria-label="Snooze this thread"
-                      title="Snooze this thread"
-                    >
-                      {verbLabel("Snooze")}
-                    </Button>
-                  }
-                />
-                <Menu.Popup align="start">
-                  {SNOOZE_OPTIONS.map((o) => (
-                    <Menu.Item
-                      key={o.seconds}
-                      onClick={() => setStatus("snoozed", o.seconds)}
-                    >
-                      {o.label}
-                    </Menu.Item>
-                  ))}
-                </Menu.Popup>
-              </Menu.Root>
+              (labels[0]?.name ?? "Labels")
             )}
-          </>
-        )}
+          </Button>
+        }
+      />
+      <Menu.Popup align="start">
+        <PlainLabelItems
+          labels={labels}
+          labelTypes={labelTypes}
+          error={labelTypesError}
+          onToggle={(lt, existing) =>
+            run(() =>
+              changePlainThreadLabelsApi(
+                threadId,
+                existing
+                  ? { removeLabelIds: [existing.id] }
+                  : { addLabelTypeIds: [lt.id] },
+                currentUser,
+              ),
+            )
+          }
+        />
+      </Menu.Popup>
+    </Menu.Root>
+  );
+  const rareItems = (
+    <>
+      {plainUrl && (
+        <Menu.Item
+          render={<a href={plainUrl} target="_blank" rel="noreferrer" />}
+        >
+          <IconArrowUpRight size={20} className={MENU_ICON} />
+          <MenuLabel>Open in Plain</MenuLabel>
+        </Menu.Item>
+      )}
+      <Menu.Item onClick={renameThread}>
+        <IconPencil size={20} className={MENU_ICON} />
+        <MenuLabel>Rename</MenuLabel>
+      </Menu.Item>
+      <Menu.Item onClick={toggleSpam}>
+        <IconForbid size={20} className={MENU_ICON} />
+        <MenuLabel>{isSpam ? "Not spam" : "Mark as spam"}</MenuLabel>
+      </Menu.Item>
+    </>
+  );
+  // The way out to Plain folds in here with the two rare actions, so the
+  // ticket's own commands stay one button and a menu.
+  const overflowMenu = (
+    <Menu.Root>
+      <Menu.Trigger
+        render={
+          <Button
+            variant="default"
+            icon={<IconDotsHorizontal size={20} />}
+            disabled={busy}
+            aria-label="More ticket actions"
+            title="More actions"
+          />
+        }
+      />
+      <Menu.Popup align="end">{rareItems}</Menu.Popup>
+    </Menu.Root>
+  );
+  const errorLine = error && (
+    <span
+      {...stylex.props(
+        styles.errorLine,
+        layout === "commands" && styles.errorLineCommands,
+      )}
+      title={error}
+    >
+      {error}
+    </span>
+  );
+
+  // Floating over the top of the ticket, the transcript's own pills: close
+  // it, or the rest. The pills' lid is what separates them from the thread
+  // scrolling underneath, so they need no bar behind them.
+  if (layout === "floating")
+    return (
+      <div {...sx(styles.floating, className)}>
+        {errorLine}
+        {children}
+        <FloatingPillButton
+          disabled={busy}
+          onClick={() => setStatus(status === "DONE" ? "todo" : "done")}
+          title={
+            status === "DONE"
+              ? "Reopen this thread (back to Todo)"
+              : "Mark this thread Done in Plain"
+          }
+        >
+          {status === "DONE" ? (
+            <IconRestore
+              size={20}
+              className={classString(styles.dimGlyph)}
+              aria-hidden
+            />
+          ) : (
+            <IconCheck
+              size={20}
+              className={classString(styles.dimGlyph)}
+              aria-hidden
+            />
+          )}
+          {status === "DONE" ? "Reopen" : "Mark done"}
+        </FloatingPillButton>
         <Menu.Root>
           <Menu.Trigger
             render={
-              <Button
-                size="sm"
-                variant="default"
-                icon={<IconFlag size={20} />}
-                caret
+              <FloatingPillButton
+                kind="icon"
                 disabled={busy}
-                title="Change priority in Plain"
-              >
-                {thread.priority != null
-                  ? (PRIORITY_LABELS.get(thread.priority) ??
-                    `P${thread.priority}`)
-                  : "Priority"}
-              </Button>
+                aria-label="More ticket actions"
+                title="More actions"
+              />
             }
-          />
-          <Menu.Popup align="start">
-            {([0, 1, 2, 3] as const).map((p) => (
-              <Menu.Item
-                key={p}
-                onClick={() =>
+          >
+            <IconDotsHorizontal size={20} aria-hidden />
+          </Menu.Trigger>
+          <Menu.Popup align="end">{rareItems}</Menu.Popup>
+        </Menu.Root>
+      </div>
+    );
+
+  // Everything in one menu, for a phone's top bar: the screen is the
+  // conversation, and the ticket's fields are submenus that show their value.
+  if (layout === "menu")
+    return (
+      <Menu.Root>
+        <Menu.Trigger
+          render={
+            // The bar's own floating disc, the one Back sits in.
+            <TopBarAction
+              floating
+              icon={<IconDotsHorizontal size={22} />}
+              disabled={busy}
+              aria-label="Ticket actions"
+              title="Ticket actions"
+            />
+          }
+        />
+        <Menu.Popup align="end" sideOffset={6} xstyle={styles.phoneMenu}>
+          {children}
+          {status === "DONE" ? (
+            <Menu.Item onClick={() => setStatus("todo")}>
+              <IconRestore size={20} className={MENU_ICON} />
+              <MenuLabel>Reopen</MenuLabel>
+            </Menu.Item>
+          ) : (
+            <Menu.Item onClick={() => setStatus("done")}>
+              <IconCheck size={20} className={MENU_ICON} />
+              <MenuLabel>Mark done</MenuLabel>
+            </Menu.Item>
+          )}
+          <Menu.Separator />
+          <Menu.SubmenuRoot>
+            <Menu.SubmenuTrigger>
+              <StatusIcon size={20} className={plainStatusInk(status || "")} />
+              <MenuLabel>Status</MenuLabel>
+              <Menu.Shortcut>{statusLabel}</Menu.Shortcut>
+              <MenuSubmenuArrow />
+            </Menu.SubmenuTrigger>
+            <Menu.Popup>
+              <PlainStatusItems status={status} onPick={setStatus} />
+            </Menu.Popup>
+          </Menu.SubmenuRoot>
+          <Menu.SubmenuRoot>
+            <Menu.SubmenuTrigger>
+              <IconFlag size={20} className={flagTone ?? MENU_ICON} />
+              <MenuLabel>Priority</MenuLabel>
+              <Menu.Shortcut>{priorityLabel(thread.priority)}</Menu.Shortcut>
+              <MenuSubmenuArrow />
+            </Menu.SubmenuTrigger>
+            <Menu.Popup>
+              <PlainPriorityItems
+                priority={thread.priority}
+                onPick={(p) =>
                   run(() => setPlainThreadPriorityApi(threadId, p, currentUser))
                 }
-              >
-                <span className="min-w-0 flex-1">{PRIORITY_LABELS.get(p)}</span>
-                <MenuTick on={thread.priority === p} />
-              </Menu.Item>
-            ))}
-          </Menu.Popup>
-        </Menu.Root>
-        <Menu.Root>
-          <Menu.Trigger
-            render={
-              <Button
-                size="sm"
-                variant="default"
-                icon={<IconPerson size={20} />}
-                caret
-                disabled={busy}
-                title={
-                  usersLoadError ?? "Assign this thread to a teammate in Plain"
-                }
-              >
-                {usersLoadError
-                  ? "Assign unavailable"
-                  : thread.assignee
-                    ? thread.assignee.name
-                    : "Assign"}
-              </Button>
-            }
-          />
-          <Menu.Popup align="start">
-            {usersLoadError ? (
-              <div
-                role="alert"
-                className="max-w-[240px] px-2.5 py-1.5 text-label leading-snug text-red"
-              >
-                {usersLoadError}
-              </div>
-            ) : users === null ? (
-              <div className="px-2.5 py-1.5 text-label text-faint">
-                Loading…
-              </div>
-            ) : (
-              users.map((u) => (
-                <Menu.Item
-                  key={u.id}
-                  onClick={() =>
-                    run(() =>
-                      setPlainThreadAssigneeApi(threadId, u.id, currentUser),
-                    )
-                  }
-                >
-                  <UserAvatar name={u.name} size={18} />
-                  <span className="min-w-0 flex-1 truncate">{u.name}</span>
-                  <MenuTick on={thread.assignee?.id === u.id} />
-                </Menu.Item>
-              ))
-            )}
-            {thread.assignee && (
-              <>
-                <Menu.Separator />
-                <Menu.Item
-                  onClick={() =>
-                    run(() =>
-                      setPlainThreadAssigneeApi(threadId, null, currentUser),
-                    )
-                  }
-                >
-                  Unassign
-                </Menu.Item>
-              </>
-            )}
-          </Menu.Popup>
-        </Menu.Root>
-        {(labelTypesLoadError || (labelTypes?.length || 0) > 0) && (
-          <Menu.Root>
-            <Menu.Trigger
-              render={
-                <Button
-                  size="sm"
-                  variant="default"
-                  icon={<IconTag size={20} />}
-                  caret
-                  disabled={busy}
-                  title={
-                    labelTypesLoadError ?? "Labels on this thread in Plain"
-                  }
-                >
-                  {labelTypesLoadError
-                    ? "Labels unavailable"
-                    : (thread.labels?.length || 0) > 0
-                      ? `${thread.labels![0].name}${
-                          thread.labels!.length > 1
-                            ? ` +${thread.labels!.length - 1}`
-                            : ""
-                        }`
-                      : "Labels"}
-                </Button>
-              }
-            />
-            <Menu.Popup align="start">
-              {labelTypesLoadError ? (
-                <div
-                  role="alert"
-                  className="max-w-[240px] px-2.5 py-1.5 text-label leading-snug text-red"
-                >
-                  {labelTypesLoadError}
-                </div>
-              ) : (
-                labelTypes!.map((lt) => {
-                  const existing = (thread.labels || []).find(
-                    (l) => l.labelTypeId === lt.id,
-                  );
-                  return (
-                    <Menu.CheckboxItem
-                      key={lt.id}
-                      checked={!!existing}
-                      closeOnClick={false}
-                      onClick={() =>
-                        run(() =>
-                          changePlainThreadLabelsApi(
-                            threadId,
-                            existing
-                              ? { removeLabelIds: [existing.id] }
-                              : { addLabelTypeIds: [lt.id] },
-                            currentUser,
-                          ),
-                        )
-                      }
-                    >
-                      <span className="min-w-0 flex-1">{lt.name}</span>
-                      <MenuTick on={!!existing} />
-                    </Menu.CheckboxItem>
-                  );
-                })
-              )}
+              />
             </Menu.Popup>
-          </Menu.Root>
-        )}
+          </Menu.SubmenuRoot>
+          <Menu.SubmenuRoot>
+            <Menu.SubmenuTrigger>
+              <IconPerson size={20} className={MENU_ICON} />
+              <MenuLabel>Assign</MenuLabel>
+              {thread.assignee && (
+                <Menu.Shortcut xstyle={styles.shortcutValue}>
+                  {thread.assignee.name}
+                </Menu.Shortcut>
+              )}
+              <MenuSubmenuArrow />
+            </Menu.SubmenuTrigger>
+            <Menu.Popup>
+              <PlainAssigneeItems
+                assigneeId={thread.assignee?.id}
+                users={users}
+                error={usersError}
+                onPick={(userId) =>
+                  run(() =>
+                    setPlainThreadAssigneeApi(threadId, userId, currentUser),
+                  )
+                }
+              />
+            </Menu.Popup>
+          </Menu.SubmenuRoot>
+          {(labelTypesError || (labelTypes?.length || 0) > 0) && (
+            <Menu.SubmenuRoot>
+              <Menu.SubmenuTrigger>
+                <IconTag size={20} className={MENU_ICON} />
+                <MenuLabel>Labels</MenuLabel>
+                {labels.length > 0 && (
+                  <Menu.Shortcut xstyle={styles.shortcutValue}>
+                    {labels.length > 1
+                      ? `${labels[0].name} +${labels.length - 1}`
+                      : labels[0].name}
+                  </Menu.Shortcut>
+                )}
+                <MenuSubmenuArrow />
+              </Menu.SubmenuTrigger>
+              <Menu.Popup xstyle={styles.labelPopup}>
+                <PlainLabelItems
+                  labels={labels}
+                  labelTypes={labelTypes}
+                  error={labelTypesError}
+                  onToggle={(lt, existing) =>
+                    run(() =>
+                      changePlainThreadLabelsApi(
+                        threadId,
+                        existing
+                          ? { removeLabelIds: [existing.id] }
+                          : { addLabelTypeIds: [lt.id] },
+                        currentUser,
+                      ),
+                    )
+                  }
+                />
+              </Menu.Popup>
+            </Menu.SubmenuRoot>
+          )}
+          <Menu.Separator />
+          {rareItems}
+        </Menu.Popup>
+      </Menu.Root>
+    );
+
+  // The ticket's fields, as a row of quiet chips under its subject: what
+  // the ticket is, each one a menu to change it.
+  if (layout === "properties")
+    return (
+      <div {...sx(styles.properties, className)}>
+        {statusMenu}
+        {priorityMenu}
+        {assigneeMenu}
+        {labelsMenu}
+        {children}
+        {errorLine}
+      </div>
+    );
+
+  // What you do to the ticket, for the bar: close it, or the rest.
+  if (layout === "commands")
+    return (
+      <div {...sx(styles.commands, className)}>
+        {errorLine}
+        {children}
+        {doneButton}
+        {overflowMenu}
+      </div>
+    );
+
+  return (
+    <div {...sx(styles.actions, className)}>
+      <div {...stylex.props(styles.actionsRow)}>
+        {statusMenu}
+        {doneButton}
+        {priorityMenu}
+        {assigneeMenu}
+        {labelsMenu}
         {plainUrl && (
           <Button
-            size="sm"
             variant="default"
-            trailing={<IconArrowUpRight size={14} />}
-            // In the bar the destination is the whole label: the row
-            // there is already at the width the subject pays for, and
-            // the arrow says "open" on its own.
+            trailing={<IconArrowUpRight size={20} />}
             render={<a href={plainUrl} target="_blank" rel="noreferrer" />}
             title="Open this thread in Plain"
           >
-            {inBar ? "Plain" : "Open in Plain"}
+            Open in Plain
           </Button>
         )}
-        {inBar ? (
-          <Menu.Root>
-            <Menu.Trigger
-              render={
-                <Button
-                  size="sm"
-                  variant="default"
-                  icon={<IconDotsHorizontal size={20} />}
-                  disabled={busy}
-                  aria-label="More ticket actions"
-                  title="More actions"
-                />
-              }
-            />
-            <Menu.Popup align="end">
-              <Menu.Item onClick={renameThread}>Rename</Menu.Item>
-              <Menu.Item onClick={toggleSpam}>
-                {isSpam ? "Not spam" : "Mark as spam"}
-              </Menu.Item>
-            </Menu.Popup>
-          </Menu.Root>
-        ) : (
-          <>
-            <Button
-              size="sm"
-              variant="default"
-              icon={<IconPencil size={20} />}
-              disabled={busy}
-              onClick={renameThread}
-              title="Rename this thread in Plain"
-            >
-              Rename
-            </Button>
-            <Button
-              size="sm"
-              variant="default"
-              icon={<IconForbid size={20} />}
-              className={cn(!isSpam && "hover:text-red")}
-              disabled={busy}
-              onClick={toggleSpam}
-              title={spamTitle}
-            >
-              {isSpam ? "Not spam" : "Spam"}
-            </Button>
-          </>
-        )}
-      </div>
-      {error && (
-        <span
-          className={cn(
-            "text-red text-label truncate",
-            inBar && "max-w-[160px] shrink-0",
-          )}
-          title={error}
+        <Button
+          variant="default"
+          icon={<IconPencil size={20} />}
+          disabled={busy}
+          onClick={renameThread}
+          title="Rename this thread in Plain"
         >
-          {error}
-        </span>
-      )}
+          Rename
+        </Button>
+        <Button
+          variant="default"
+          icon={<IconForbid size={20} />}
+          disabled={busy}
+          onClick={toggleSpam}
+          title={spamTitle}
+        >
+          {isSpam ? "Not spam" : "Spam"}
+        </Button>
+      </div>
+      {errorLine}
     </div>
   );
 }
@@ -779,13 +895,40 @@ export function PlainReplyBox({
   useEffect(() => () => clearTimeout(sentTimer.current), []);
   const currentUser = useCurrentUser();
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
+  // On a phone the box rests as the session composer's one-line capsule
+  // ([+] [Reply…] [send]) and opens into the full box while you write.
+  const isPhone = useIsPhone();
+  const [focused, setFocused] = useState(false);
+  // A tap on one of the box's own buttons blurs the field before the click
+  // lands; without this the box would fold away under the finger.
+  const pressingRef = useRef(false);
+  const minimized =
+    isPhone && !focused && !text && attachments.length === 0 && !sending;
   useEffect(() => {
     const el = textareaRef.current;
     if (!el) return;
     el.style.height = "";
     if (text) el.style.height = `${el.scrollHeight}px`;
   }, [text]);
+
+  function addPicked(picked: File[]) {
+    const accepted = picked.filter(
+      (file) => file.size <= PLAIN_ATTACHMENT_MAX_BYTES,
+    );
+    const rejected = picked.find(
+      (file) => file.size > PLAIN_ATTACHMENT_MAX_BYTES,
+    );
+    if (accepted.length) {
+      setAttachments((current) => {
+        const available = PLAIN_ATTACHMENTS_MAX_COUNT - current.length;
+        if (accepted.length > available) {
+          setError(`You can attach up to ${PLAIN_ATTACHMENTS_MAX_COUNT} files`);
+        }
+        return [...current, ...accepted.slice(0, Math.max(0, available))];
+      });
+    }
+    if (rejected) setError(`${rejected.name} is too large (25 MB max)`);
+  }
 
   async function handleSend() {
     const t = text.trim();
@@ -841,13 +984,47 @@ export function PlainReplyBox({
   return (
     <div
       className={cn(
-        "composer shrink-0",
-        composerBox,
-        composerBoxExpanded,
+        "composer",
+        minimized && "composer-min",
+        stylex.props(
+          styles.shrink0,
+          composerBoxStyles.box,
+          minimized ? composerBoxStyles.minimized : composerBoxStyles.expanded,
+          !minimized && styles.replyBoxOpen,
+          composerBoxStyles.material,
+        ).className,
         className,
       )}
       style={noteStyle}
+      onPointerDownCapture={() => {
+        pressingRef.current = true;
+      }}
+      onClickCapture={() => {
+        setTimeout(() => {
+          pressingRef.current = false;
+        }, 0);
+      }}
+      onFocus={() => setFocused(true)}
+      onBlur={(e) => {
+        if (pressingRef.current) return;
+        const next = e.relatedTarget;
+        if (!(next instanceof Node) || !e.currentTarget.contains(next))
+          setFocused(false);
+      }}
     >
+      {kind === "note" && !minimized && (
+        <div {...stylex.props(styles.flex)}>
+          <ComposerContextChip
+            icon={<IconNote size={20} />}
+            label="Internal note"
+            title="Only your team sees it. The customer won't."
+            tone="note"
+            onRemove={() => setKind("reply")}
+            removeLabel="Switch to a customer reply"
+            disabled={sending}
+          />
+        </div>
+      )}
       <FileChips
         files={attachments.map((file) => ({
           name: file.name,
@@ -858,19 +1035,25 @@ export function PlainReplyBox({
         }
         disabled={sending}
       />
-      <textarea
+      <Textarea
+        appearance="bare"
         ref={textareaRef}
         rows={1}
         {...noAutofill}
-        className={cn(
-          "composer-textarea min-h-12 text-fg placeholder:text-faint",
-          composerTextarea,
-          composerTextareaPadding,
-        )}
+        // `composer-textarea` is the class NAME hook the swipe guard and the
+        // viewer's global keys look for, as on the session composer.
+        xstyle={[composer.field, minimized && composer.fieldMinimized]}
+        className={`composer-textarea ${classString(
+          styles.replyField,
+          minimized && styles.replyFieldMinimized,
+        )}`}
         placeholder={
           kind === "note"
             ? "Internal note for the team (English)…"
-            : `Reply to ${customerName || "the customer"}, sent via Plain…`
+            : minimized
+              ? // The resting capsule has one short line: who it goes to.
+                `Reply to ${customerName?.split(/[\s@]/)[0] || "the customer"}`
+              : `Reply to ${customerName || "the customer"}, sent via Plain…`
         }
         value={text}
         disabled={sending}
@@ -883,102 +1066,69 @@ export function PlainReplyBox({
         }}
       />
       {error && (
-        <div className="mt-1 truncate text-label text-red" title={error}>
+        <div {...stylex.props(styles.replyError)} title={error}>
           {error}
         </div>
       )}
-      <div className={composerToolbar}>
+      <div
+        {...stylex.props(
+          composer.toolbar,
+          minimized && composer.toolbarMinimized,
+        )}
+      >
         <Tooltip label="Add attachments">
-          <button
-            type="button"
-            className={cn(paletteIconBtn, "-ml-1.5")}
-            onClick={() => fileInputRef.current?.click()}
+          <PaletteIconButton
+            className={classString(
+              minimized ? styles.attachButtonMinimized : styles.attachButton,
+            )}
+            onClick={() => void pickFiles().then(addPicked)}
             disabled={sending}
             aria-label="Add attachments"
           >
             <IconPlus size={20} />
-          </button>
+          </PaletteIconButton>
         </Tooltip>
-        <input
-          ref={fileInputRef}
-          type="file"
-          multiple
-          hidden
-          onChange={(event) => {
-            const picked = Array.from(event.target.files || []);
-            const accepted = picked.filter(
-              (file) => file.size <= PLAIN_ATTACHMENT_MAX_BYTES,
-            );
-            const rejected = picked.find(
-              (file) => file.size > PLAIN_ATTACHMENT_MAX_BYTES,
-            );
-            if (accepted.length) {
-              setAttachments((current) => {
-                const available = PLAIN_ATTACHMENTS_MAX_COUNT - current.length;
-                if (accepted.length > available) {
-                  setError(
-                    `You can attach up to ${PLAIN_ATTACHMENTS_MAX_COUNT} files`,
-                  );
-                }
-                return [
-                  ...current,
-                  ...accepted.slice(0, Math.max(0, available)),
-                ];
-              });
-            }
-            if (rejected) setError(`${rejected.name} is too large (25 MB max)`);
-            event.target.value = "";
-          }}
-        />
-        {/* A labelled toggle rather than a bare glyph: which of the two
-				    things this box sends — a customer-facing reply or an internal
-				    note — is the one thing you must never have to guess. Same
-				    "Note" marker the session composer puts beside its own "+". */}
-        <Tooltip
-          label={
-            kind === "note"
-              ? "Switch to a customer reply"
-              : "Write a note only the team sees"
-          }
-        >
-          <button
-            type="button"
-            aria-pressed={kind === "note"}
-            className={cn(
-              palettePill,
-              "shrink-0",
-              kind === "note" &&
-                "bg-[color-mix(in_srgb,var(--yellow-tint)_22%,transparent)] text-yellow hover:bg-[color-mix(in_srgb,var(--yellow-tint)_32%,transparent)] hover:text-yellow",
-            )}
-            onClick={() =>
-              setKind((current) => (current === "note" ? "reply" : "note"))
-            }
-            disabled={sending}
-          >
-            <IconPencil size={14} />
-            Internal note
-          </button>
-        </Tooltip>
-        <span className="min-w-0 truncate text-meta text-faint phone:hidden">
+        {/* A labelled control rather than a bare glyph: which of the two
+				    things this box sends, a customer-facing reply or an internal
+				    note, is the one thing you must never have to guess. Like the
+				    session composer's team note: a control here turns it on, and
+				    once on it names itself in a chip above the field whose ✕
+				    turns it off. */}
+        {kind !== "note" && !minimized && (
+          <Tooltip label="Write a note only the team sees">
+            <Button
+              variant="ghost"
+              xstyle={styles.shrink0}
+              icon={<IconNote size={20} />}
+              onClick={() => {
+                setKind("note");
+                textareaRef.current?.focus({ preventScroll: true });
+              }}
+              disabled={sending}
+            >
+              Internal note
+            </Button>
+          </Tooltip>
+        )}
+        <span {...stylex.props(styles.replyVia)}>
           {kind === "note"
             ? `Posted as ${currentUser} (via ${PRODUCT_NAME})`
             : `Via Plain, signed “${currentUser.split(/\s+/)[0]}”`}
         </span>
-        {sent && (
-          <span className="shrink-0 text-meta font-semibold text-green">
-            Sent ✓
-          </span>
+        {sent && !minimized && (
+          <span {...stylex.props(styles.replySent)}>Sent ✓</span>
         )}
-        <button
-          type="button"
-          className={cn("ml-auto", composerSend, composerSendDefault)}
+        <SendButton
+          className={classString(
+            minimized ? styles.sendMinimized : styles.marginStartAuto,
+          )}
           onClick={handleSend}
           disabled={sending || (!text.trim() && attachments.length === 0)}
           title="Send (⌘↵)"
           aria-label={kind === "note" ? "Add internal note" : "Send reply"}
         >
           <IconArrowUp size={24} />
-        </button>
+        </SendButton>
       </div>
     </div>
   );
@@ -996,9 +1146,10 @@ function waitDuration(since: string): string {
 }
 
 /**
- * "Customer waiting 2d 4h" — the signal Plain gives a whole banner to and we
- * previously dropped. Uses Plain's own inbound/outbound tracking, so the
- * autoresponder never counts as an answer.
+ * "Waiting 2h 15m for a reply": the signal Plain gives a whole banner to,
+ * as one quiet line beside the ticket's fields. Uses Plain's own
+ * inbound/outbound tracking, so the autoresponder never counts as an answer.
+ * The clock carries the urgency in yellow; the words stay in the row's ink.
  */
 export function PlainWaitingBanner({
   thread,
@@ -1010,30 +1161,18 @@ export function PlainWaitingBanner({
   if (!thread.waitingSince || thread.status === "DONE") return null;
   const waited = waitDuration(thread.waitingSince);
   if (!waited) return null;
-  const who = thread.customer?.name || thread.customer?.email || "Customer";
+  const who = thread.customer?.name || thread.customer?.email || "The customer";
+  const what = thread.awaitingFirstResponse ? "a first response" : "a reply";
   return (
-    <div
-      className={cn(
-        "flex items-center gap-2 rounded-lg bg-yellow-soft px-3 py-1.5 text-supporting text-fg",
-        className,
-      )}
+    <span
+      {...sx(styles.waiting, className)}
+      title={`${who} is waiting for ${what}`}
     >
-      <IconClock size={16} className="shrink-0 text-yellow" />
-      <span className="min-w-0 truncate">
-        {thread.awaitingFirstResponse ? (
-          <>
-            <strong className="font-semibold">{who}</strong> is waiting for a
-            first response
-          </>
-        ) : (
-          <>
-            <strong className="font-semibold">{who}</strong> is waiting for a
-            reply
-          </>
-        )}
-        <span className="text-dim"> · {waited}</span>
+      <IconClock size={20} className={classString(styles.waitingClock)} />
+      <span {...stylex.props(styles.truncate)}>
+        Waiting {waited} for {what}
       </span>
-    </div>
+    </span>
   );
 }
 
@@ -1057,7 +1196,7 @@ function PlainAttachments({
 }) {
   const [failed, setFailed] = useState<Record<string, boolean>>({});
   return (
-    <div className="flex flex-wrap gap-2 mt-2">
+    <div {...stylex.props(styles.attachments)}>
       {attachments.map((a) => {
         const href = `${API_BASE}/plain/attachments/${encodeURIComponent(a.id)}`;
         const isImage = a.mimeType.startsWith("image/") && !failed[a.id];
@@ -1069,10 +1208,13 @@ function PlainAttachments({
             rel="noreferrer"
             title={`${a.fileName}${a.sizeBytes ? ` · ${fileSize(a.sizeBytes)}` : ""}`}
             className={cn(
-              "block overflow-hidden rounded-lg no-underline",
-              isImage
-                ? "md-image-link bg-surface"
-                : "inline-flex items-center gap-1.5 bg-active px-2.5 py-1.5 text-label text-dim hover:bg-hover hover:text-fg",
+              // md-image-link is what opens the lightbox (MediaLightbox.tsx).
+              isImage && "md-image-link",
+              classString(
+                isImage && mediaStyles.imageLink,
+                styles.attachment,
+                isImage ? styles.attachmentImageLink : styles.attachmentChip,
+              ),
             )}
           >
             {isImage ? (
@@ -1085,14 +1227,17 @@ function PlainAttachments({
 								   treatment is for a full-width transcript image, so the
 								   thumbnail keeps its cap and drops the border and margin
 								   the wrapper already provides. */
-                className="md-image m-0 block max-h-[220px] max-w-full border-0 bg-surface object-contain"
+                className={`md-image ${classString(mediaStyles.image, mediaStyles.zoom, styles.attachmentImage)}`}
               />
             ) : (
               <>
-                <IconPaperclip size={16} className="shrink-0 opacity-60" />
-                <span className="truncate">{a.fileName}</span>
+                <IconPaperclip
+                  size={20}
+                  className={classString(styles.attachmentGlyph)}
+                />
+                <span {...stylex.props(styles.truncate)}>{a.fileName}</span>
                 {a.sizeBytes ? (
-                  <span className="shrink-0 text-faint">
+                  <span {...stylex.props(styles.attachmentSize)}>
                     {fileSize(a.sizeBytes)}
                   </span>
                 ) : null}
@@ -1118,7 +1263,12 @@ function PlainAttachments({
  */
 function PlainEntryText({ text }: { text: string }) {
   const html = renderMarkdown(text);
-  return <MarkdownBody className={plainEntryBody} html={html} />;
+  return (
+    <MarkdownBody
+      className={`markdown ${classString(markdownStyles.root, styles.entryBody)}`}
+      html={html}
+    />
+  );
 }
 
 /**
@@ -1172,6 +1322,66 @@ function subjectWorthShowing(
   return bare(s) === bare(threadTitle) ? null : s;
 }
 
+/** How tall a note may stand before it folds behind "Show more". An agent's
+ *  note can carry a whole chat transcript, which would otherwise push the
+ *  conversation it annotates off the page. */
+const NOTE_FOLD_PX = 280;
+
+/**
+ * A note's body, folded to `NOTE_FOLD_PX` with a fade when it runs past it,
+ * and a toggle to read the rest. Short notes show whole, with no toggle.
+ */
+function FoldedNoteBody({ children }: { children: React.ReactNode }) {
+  const [box, setBox] = useState<HTMLDivElement | null>(null);
+  const [tall, setTall] = useState(false);
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (!box) return;
+    const measure = () => setTall(box.scrollHeight > NOTE_FOLD_PX + 40);
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(box);
+    return () => ro.disconnect();
+  }, [box]);
+  const folded = tall && !open;
+  return (
+    <>
+      <div
+        ref={setBox}
+        {...stylex.props(styles.noteFold, folded && styles.noteFolded)}
+        style={folded ? { maxHeight: NOTE_FOLD_PX } : undefined}
+      >
+        {children}
+      </div>
+      {tall && (
+        <Button
+          variant="ghost"
+          size="inline"
+          xstyle={noteToggle.self}
+          onClick={() => setOpen(!open)}
+          aria-expanded={open}
+        >
+          {open ? "Show less" : "Show more"}
+        </Button>
+      )}
+    </>
+  );
+}
+
+const noteToggle = stylex.create({ self: { alignSelf: "flex-start" } });
+
+/**
+ * One message in a ticket: the speaker's avatar, then their name, the channel
+ * and the time, with the message under it. The grammar of a Channels message
+ * (ChannelMessageRow), so a ticket reads like the rest of the app's
+ * conversations rather than like an email client.
+ *
+ * Both sides share it. Who spoke is the avatar and the name; our side is not
+ * moved to the other edge, because a support thread is read top to bottom
+ * like a channel, not as a chat between two people. An internal note keeps
+ * the same row with its words on the team note's yellow wash, labelled, and
+ * folds when it runs long.
+ */
 export function PlainEntryRow({
   entry,
   threadId,
@@ -1183,76 +1393,423 @@ export function PlainEntryRow({
   /** The thread's own subject, so a message that only echoes it stays quiet. */
   threadTitle?: string | null;
 }) {
-  if (entry.kind === "note") {
-    const author = noteAuthor(entry);
-    return (
-      <div
-        className={plainEntryNote}
-        style={{ background: noteSurface("transparent") }}
-      >
-        <div className={plainEntryHead}>
-          <span className={plainEntryName}>{author.name}</span>
-          <span
-            className="text-meta font-semibold text-yellow"
-            title="Only the team sees this note"
-          >
-            Note
+  const isNote = entry.kind === "note";
+  const author = isNote
+    ? noteAuthor(entry)
+    : { name: entry.actorName, isAgent: false, text: entry.text };
+  const subject = isNote
+    ? null
+    : subjectWorthShowing(entry.subject, threadTitle);
+  const words = (
+    <>
+      {subject && <div {...stylex.props(styles.entrySubject)}>{subject}</div>}
+      {author.text && <PlainEntryText text={author.text} />}
+      {entry.attachments?.length ? (
+        <PlainAttachments attachments={entry.attachments} />
+      ) : null}
+    </>
+  );
+  return (
+    <div {...stylex.props(styles.entryRow)}>
+      {/* A phone gives the words the full width: the picture moves into
+          the name line, small, instead of holding a column of its own. The
+          slots hide it: the avatar's own display would outrank a class. */}
+      <span {...stylex.props(styles.entryAvatar)}>
+        <UserAvatar
+          name={author.name || "?"}
+          size={36}
+          style={{ borderRadius: radius.md }}
+        />
+      </span>
+      <div {...stylex.props(styles.entryMain)}>
+        <div {...stylex.props(styles.entryHead)}>
+          <span {...stylex.props(styles.entryAvatarInline)}>
+            <UserAvatar
+              name={author.name || "?"}
+              size={22}
+              style={{ borderRadius: radius.sm }}
+            />
           </span>
+          <span {...stylex.props(styles.entryName)}>{author.name}</span>
+          {isNote && (
+            <span
+              {...stylex.props(styles.entryNoteTag)}
+              title="Only the team sees this note"
+            >
+              Internal note
+            </span>
+          )}
           {author.isAgent && (
             <span
-              className={plainEntryMeta}
+              {...stylex.props(styles.entryMeta)}
               title="Written by an agent run, not a teammate"
             >
               agent
             </span>
           )}
-          <span className={plainEntryMeta}>{timeOf(entry.timestamp)}</span>
+          <span {...stylex.props(styles.entryMeta)}>
+            {isNote ? "" : `${entry.kind} · `}
+            {timeOf(entry.timestamp)}
+          </span>
           {author.isAgent && threadId && (
             <a
-              className="ml-auto inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap text-meta font-semibold text-link no-underline hover:underline"
+              {...stylex.props(styles.entrySession)}
               href={`${BASE_PATH}/plain-triage/${encodeURIComponent(threadId)}`}
               target="_blank"
               rel="noreferrer"
               title="Open the triage session for this ticket"
             >
               Session
-              <IconArrowUpRight size={13} />
+              <IconArrowUpRight size={20} />
             </a>
           )}
         </div>
-        <PlainEntryText text={author.text} />
-        {entry.attachments?.length ? (
-          <PlainAttachments attachments={entry.attachments} />
-        ) : null}
-      </div>
-    );
-  }
-
-  const ours = entry.actorType !== "customer";
-  const subject = subjectWorthShowing(entry.subject, threadTitle);
-  return (
-    <div className={plainEntryRow}>
-      {/* The head sits above the message rather than inside it, so our own
-			    bubble holds nothing but the words — the transcript's grammar for a
-			    speaker label, and the only way the customer's side can lose its
-			    plate without losing who wrote it. */}
-      <div className={cn(plainEntryHead, ours && "flex-row-reverse")}>
-        <span className={plainEntryName}>{entry.actorName}</span>
-        <span className={plainEntryMeta}>
-          {entry.kind} · {timeOf(entry.timestamp)}
-        </span>
-      </div>
-      <div className={ours ? plainEntryOut : plainEntryIn}>
-        {subject && (
-          <div className="text-body font-semibold text-fg">{subject}</div>
+        {isNote ? (
+          <div
+            {...stylex.props(styles.entryNote)}
+            style={{ background: noteSurface("transparent") }}
+          >
+            <FoldedNoteBody>{words}</FoldedNoteBody>
+          </div>
+        ) : (
+          words
         )}
-        {entry.text && <PlainEntryText text={entry.text} />}
-        {entry.attachments?.length ? (
-          <PlainAttachments attachments={entry.attachments} />
-        ) : null}
       </div>
     </div>
   );
 }
+
+const styles = stylex.create({
+  panel: {
+    display: "flex",
+    height: "100%",
+    minHeight: 0,
+    flexDirection: "column",
+    backgroundColor: color.raised,
+  },
+  panelHead: {
+    display: "flex",
+    flexShrink: 0,
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: space.s8,
+    borderBottomWidth: stroke.hairline,
+    borderBottomStyle: "solid",
+    borderBottomColor: color.divider,
+    paddingInline: space.s12,
+    paddingBlock: space.s8,
+  },
+  panelHeadTitle: {
+    display: "flex",
+    minWidth: 0,
+    alignItems: "center",
+    gap: space.s8,
+  },
+  panelCustomer: {
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+    fontSize: text.label,
+    fontWeight: weight.strong,
+    color: color.fg,
+  },
+  panelWaiting: {
+    flexShrink: 0,
+    marginInline: space.s12,
+    marginTop: space.s8,
+  },
+  panelActions: {
+    flexShrink: 0,
+    paddingInline: space.s12,
+    paddingBlock: space.s8,
+    borderBottomWidth: stroke.hairline,
+    borderBottomStyle: "solid",
+    borderBottomColor: color.divider,
+  },
+  panelTitle: {
+    flexShrink: 0,
+    borderBottomWidth: stroke.hairline,
+    borderBottomStyle: "solid",
+    borderBottomColor: color.divider,
+    paddingInline: space.s12,
+    paddingBlock: space.s8,
+    fontSize: text.label,
+    fontWeight: weight.strong,
+    color: color.fg,
+  },
+  panelBody: {
+    display: "flex",
+    minHeight: 0,
+    flex: "1 1 0%",
+    flexDirection: "column",
+    gap: space.s12,
+    overflowY: "auto",
+    padding: space.s12,
+  },
+  panelEmpty: {
+    marginTop: space.s20,
+    textAlign: "center",
+    fontSize: text.label,
+    color: color.faint,
+  },
+  panelReply: {
+    marginInline: space.s12,
+    marginBottom: space.s12,
+  },
+  /** A label's words trimmed to their cap band, as a plain string label. */
+  capTrim: { textBox: "trim-both cap alphabetic" },
+  tabular: { fontVariantNumeric: "tabular-nums" },
+  flex: { display: "flex" },
+  shrink0: { flexShrink: 0 },
+  marginStartAuto: { marginLeft: "auto" },
+  truncate: {
+    minWidth: 0,
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+  },
+  errorLine: {
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+    fontSize: text.label,
+    color: color.red,
+  },
+  errorLineCommands: {
+    maxWidth: plainScale.errorMaxWidth,
+    flexShrink: 0,
+  },
+  properties: {
+    display: "flex",
+    minWidth: 0,
+    flexWrap: "wrap",
+    alignItems: "center",
+    gap: space.s4,
+  },
+  commands: {
+    display: "flex",
+    minWidth: 0,
+    alignItems: "center",
+    gap: space.s6,
+  },
+  actions: {
+    display: "flex",
+    flexDirection: "column",
+    gap: space.s4,
+  },
+  actionsRow: {
+    display: "flex",
+    flexWrap: "wrap",
+    alignItems: "center",
+    gap: space.s4,
+  },
+  replyField: {
+    color: {
+      default: color.fg,
+      "::placeholder": color.faint,
+    },
+  },
+  replyError: {
+    marginTop: space.s4,
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+    fontSize: text.label,
+    color: color.red,
+  },
+  attachButton: { marginLeft: `calc(-1 * ${space.s6})` },
+  /** The resting phone capsule: [+] [Reply…] [send], in that order. */
+  attachButtonMinimized: { order: 1, marginLeft: 0 },
+  replyFieldMinimized: { order: 2, minWidth: 0, flex: "1 1 auto" },
+  sendMinimized: { order: 3 },
+  /** Open on a phone, the box keeps 8px off the screen's edges. */
+  replyBoxOpen: { marginInline: { default: null, [media.phone]: space.s8 } },
+  replyVia: {
+    display: { default: null, [media.phone]: "none" },
+    minWidth: 0,
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+    fontSize: text.meta,
+    fontWeight: weight.regular,
+    color: color.faint,
+  },
+  replySent: {
+    flexShrink: 0,
+    fontSize: text.meta,
+    fontWeight: weight.strong,
+    color: color.green,
+  },
+  waiting: {
+    display: "inline-flex",
+    minWidth: 0,
+    alignItems: "center",
+    gap: space.s6,
+    fontSize: text.label,
+    color: color.dim,
+  },
+  waitingClock: { flexShrink: 0, color: color.yellow },
+  attachments: {
+    display: "flex",
+    flexWrap: "wrap",
+    gap: space.s8,
+    marginTop: space.s8,
+  },
+  attachment: {
+    display: "block",
+    overflow: "hidden",
+    borderRadius: radius.lg,
+    ["cornerShape"]: corner.squircle,
+    textDecoration: "none",
+  },
+  attachmentImageLink: { backgroundColor: color.page },
+  attachmentChip: {
+    display: "inline-flex",
+    alignItems: "center",
+    gap: space.s6,
+    backgroundColor: {
+      default: color.active,
+      ":hover": { default: color.active, [media.hover]: color.hover },
+    },
+    paddingInline: space.s10,
+    paddingBlock: space.s6,
+    fontSize: text.label,
+    color: {
+      default: color.dim,
+      ":hover": { default: color.dim, [media.hover]: color.fg },
+    },
+  },
+  attachmentImage: {
+    margin: 0,
+    display: "block",
+    maxHeight: plainScale.attachmentMaxHeight,
+    maxWidth: "100%",
+    borderWidth: 0,
+    backgroundColor: color.page,
+    objectFit: "contain",
+  },
+  attachmentGlyph: { flexShrink: 0, opacity: opacity.glyphMuted },
+  attachmentSize: { flexShrink: 0, color: color.faint },
+  /** The message itself, at the transcript's reading size: this is the
+   *  page's content, not a preview of it. Rendered markdown, the same as a
+   *  session message (`.markdown` in base-markdown.css trims its first and
+   *  last child's margins). `breaks: true` on the shared renderer
+   *  (lib/markdown.ts) keeps an email's hard line breaks, which is why this
+   *  does not need `white-space: pre-wrap`: that would double every one. */
+  entryBody: {
+    overflowWrap: "break-word",
+    fontSize: text.body,
+    lineHeight: leading.relaxed,
+    color: color.fg,
+  },
+  noteFold: { position: "relative" },
+  noteFolded: {
+    overflow: "hidden",
+    maskImage: plainScale.noteFoldMask,
+  },
+  entrySubject: {
+    fontSize: text.body,
+    fontWeight: weight.strong,
+    color: color.fg,
+  },
+  /** A message: the speaker's avatar beside the head and the message, the
+   *  way a Channels message sits (components/channels/ChannelMessageRow). */
+  entryRow: { display: "flex", gap: space.s12 },
+  /** The speaker's picture, a squircle tile like a Channels message's,
+   *  nudged down so its top meets the name's cap height. Its corner goes
+   *  inline (UserAvatar's own radius utility would win over a class). */
+  entryAvatar: {
+    display: { default: "flex", [media.phone]: "none" },
+    flexShrink: 0,
+    alignSelf: "flex-start",
+    marginTop: space.s2,
+  },
+  entryAvatarInline: {
+    display: { default: "none", [media.phone]: "flex" },
+    alignSelf: "center",
+  },
+  /** The ticket's pills, floating over its top. */
+  floating: {
+    display: "flex",
+    minWidth: 0,
+    alignItems: "center",
+    gap: space.s6,
+  },
+  dimGlyph: { color: color.dim },
+  /** A phone's one ticket menu: wide enough for a field and its value. */
+  phoneMenu: {
+    minWidth: plainScale.menuWide,
+    maxWidth: plainScale.phoneMenuMaxWidth,
+  },
+  /** A field's value beside it in the menu (MenuShortcut's xstyle). */
+  shortcutValue: {
+    maxWidth: plainScale.shortcutValue,
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+  },
+  labelPopup: { maxHeight: plainScale.labelSubmenuMaxHeight },
+  entryMain: {
+    display: "flex",
+    minWidth: 0,
+    flex: "1 1 0%",
+    flexDirection: "column",
+    gap: space.s4,
+  },
+  /** The name / channel / time line over a message. */
+  entryHead: {
+    display: "flex",
+    flexWrap: "wrap",
+    alignItems: "baseline",
+    columnGap: space.s8,
+    rowGap: space.s2,
+  },
+  /** Who spoke, at the reading size, bold: a Channels message's name. */
+  entryName: {
+    fontSize: text.body,
+    fontWeight: weight.bold,
+    color: color.fg,
+  },
+  entryNoteTag: {
+    fontSize: text.meta,
+    fontWeight: weight.strong,
+    color: color.yellow,
+  },
+  /** Channel and time, in one faint run: two separate spans read as two
+   *  facts when they are one aside. */
+  entryMeta: {
+    fontSize: text.meta,
+    fontWeight: weight.regular,
+    color: color.faint,
+    fontVariantNumeric: "tabular-nums",
+  },
+  entrySession: {
+    marginLeft: "auto",
+    display: "inline-flex",
+    flexShrink: 0,
+    alignItems: "center",
+    gap: space.s2,
+    whiteSpace: "nowrap",
+    fontSize: text.meta,
+    fontWeight: weight.strong,
+    color: color.link,
+    textDecoration: {
+      default: "none",
+      ":hover": { default: "none", [media.hover]: "underline" },
+    },
+  },
+  /** An internal note's words. Washed rather than plated, so it reads as an
+   *  aside on the thread instead of another message in it. The wash itself
+   *  is inline (lib/tinted-surface). */
+  entryNote: {
+    display: "flex",
+    flexDirection: "column",
+    gap: space.s4,
+    borderRadius: radius.xl,
+    ["cornerShape"]: corner.squircle,
+    paddingInline: space.s16,
+    paddingBlock: space.s12,
+  },
+});
 
 export default PlainThreadPanel;

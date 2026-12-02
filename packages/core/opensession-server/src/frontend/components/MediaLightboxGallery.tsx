@@ -5,6 +5,7 @@ import React, {
   useRef,
   useState,
 } from "react";
+import * as stylex from "@stylexjs/stylex";
 import { motion, useReducedMotion } from "motion/react";
 import {
   canUseNativeIOSShare,
@@ -13,6 +14,7 @@ import {
   shareURL,
 } from "../lib/native-file-save";
 import { copyImageToClipboard } from "../lib/image-clipboard";
+import { diagramCanvasColor } from "../lib/diagram-media";
 import { copyToClipboard } from "../lib/share-link";
 import { isApple } from "../lib/platform";
 import { eventChord } from "../lib/shortcut-chord";
@@ -25,7 +27,10 @@ import {
 import { useIsPhone } from "../hooks/useIsPhone";
 import { Button } from "../ui/button";
 import { cn } from "../ui/cn";
+import { SendButton } from "../ui/send-button";
 import { toast } from "../ui/toast";
+import { Menu, MENU_ICON } from "../ui/menu";
+import { Tooltip } from "../ui/tooltip";
 import {
   anchoredCommentPosition,
   type ImageRegion,
@@ -44,14 +49,37 @@ import {
   suggestedMediaName,
 } from "../lib/media-lightbox";
 import {
-  LIGHTBOX_ACTION_CLASS,
+  LIGHTBOX_COMPOSER_SELECTOR,
   LIGHTBOX_PREVIEW_LABEL,
-  MAX_VISIBLE_LIGHTBOX_DOTS,
 } from "../lib/media-lightbox-gallery";
-import { MediaLightboxViewer } from "./MediaLightboxViewer";
+import { lightbox } from "../lib/onboarding.stylex";
+import { floatingPill } from "../ui/floating-pill";
 import {
-  IconArrowDown,
-  IconArrowUp,
+  color,
+  controlHeight,
+  corner,
+  geometry,
+  layer,
+  leading,
+  media,
+  motion as motionTokens,
+  opacity,
+  radius,
+  shadow,
+  space,
+  stroke,
+  text,
+  tint,
+  weight,
+} from "../ui/tokens.stylex";
+import { platform } from "../lib/shell.stylex";
+import { screenLayer } from "../ui/screen-layer";
+import { Textarea } from "../ui/input";
+import { MediaButton } from "../ui/media-button";
+import { MediaLightboxViewer } from "./MediaLightboxViewer";
+import { StageVideo } from "./media/StageVideo";
+import {
+  IconDownload,
   IconArrowUpRight,
   IconCheck,
   IconChevronLeft,
@@ -88,19 +116,18 @@ export function MediaLightboxGallery({
   const phoneBottomRef = useRef<HTMLDivElement>(null);
   const filmstripRef = useRef<HTMLDivElement>(null);
   const filmstripIndexRef = useRef(index);
-  const dotStart = Math.min(
-    Math.max(0, index - Math.floor(MAX_VISIBLE_LIGHTBOX_DOTS / 2)),
-    Math.max(0, items.length - MAX_VISIBLE_LIGHTBOX_DOTS),
-  );
-  const dotIndexes = Array.from(
-    { length: Math.min(items.length, MAX_VISIBLE_LIGHTBOX_DOTS) },
-    (_, offset) => dotStart + offset,
-  );
   const [imageZoomed, setImageZoomed] = useState(false);
   // Which file the copy receipt belongs to, so a page turn shows the fresh
   // "Copy link" for the item now on screen rather than a stale "Copied".
   const [copiedSrc, setCopiedSrc] = useState<string | null>(null);
   const copied = !!item && copiedSrc === item.src;
+  const [copiedImageSrc, setCopiedImageSrc] = useState<string | null>(null);
+  const copiedImage = !!item && copiedImageSrc === item.src;
+  // The session input stays usable over a desktop viewer: the picture and
+  // its tools fit above it, and the scrim leaves it lit
+  // (LIGHTBOX_COMPOSER_SELECTOR). Null where the page has no input.
+  const [composerTop, setComposerTop] = useState<number | null>(null);
+  const composerRef = useRef<HTMLElement | null>(null);
   const [savingSrc, setSavingSrc] = useState<string | null>(null);
   const nativeShare = canUseNativeIOSShare();
   const saving = savingSrc === item.src;
@@ -131,6 +158,7 @@ export function MediaLightboxGallery({
   const [sendingComment, setSendingComment] = useState(false);
   const sendingCommentRef = useRef(false);
   const dialogRef = useRef<HTMLDivElement>(null);
+  const scrimRef = useRef<HTMLDivElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
   const commentInputRef = useRef<HTMLTextAreaElement>(null);
   const commentCardRef = useRef<HTMLFormElement>(null);
@@ -183,15 +211,11 @@ export function MediaLightboxGallery({
   // is what this whole surface is built to avoid. A rejected drag restores the
   // scrim over the same quarter-second that returns the picture.
   const dragScrim = (progress: number) => {
-    const el = dialogRef.current;
+    const el = scrimRef.current;
     if (!el) return;
     el.style.transition =
-      progress === 0 && !reduceMotion
-        ? "background-color 0.24s ease-out"
-        : "none";
-    el.style.backgroundColor = progress
-      ? `rgb(0 0 0 / ${(1 - progress * 0.55).toFixed(3)})`
-      : "";
+      progress === 0 && !reduceMotion ? "opacity 0.24s ease-out" : "none";
+    el.style.opacity = progress ? (1 - progress * 0.55).toFixed(3) : "";
   };
   const togglePhoneChrome = () => {
     if (!isPhone || commenting) return;
@@ -221,11 +245,15 @@ export function MediaLightboxGallery({
     });
   };
   const copyImage = () => {
-    void copyImageToClipboard(item.src).then(
-      () => setCopiedSrc(item.src),
+    const background =
+      item.kind === "diagram" ? diagramCanvasColor() : undefined;
+    void copyImageToClipboard(item.src, { background }).then(
+      () => setCopiedImageSrc(item.src),
       () => toast("Could not copy that image"),
     );
   };
+  const copyLink = () =>
+    copyToClipboard(shareableMediaSrc(item), () => setCopiedSrc(item.src));
   const commentable =
     item.kind === "image" &&
     (Boolean(item.onRegionComment) ||
@@ -349,10 +377,42 @@ export function MediaLightboxGallery({
   };
 
   useEffect(() => {
-    if (!copiedSrc) return;
-    const t = setTimeout(() => setCopiedSrc(null), 1600);
+    if (!copiedSrc && !copiedImageSrc) return;
+    const t = setTimeout(() => {
+      setCopiedSrc(null);
+      setCopiedImageSrc(null);
+    }, 1600);
     return () => clearTimeout(t);
-  }, [copiedSrc]);
+  }, [copiedSrc, copiedImageSrc]);
+
+  useLayoutEffect(() => {
+    if (isPhone) return;
+    const composer = Array.from(
+      document.querySelectorAll<HTMLElement>(LIGHTBOX_COMPOSER_SELECTOR),
+    ).find((element) => element.getClientRects().length > 0);
+    if (!composer) return;
+    composerRef.current = composer;
+    const root = document.documentElement;
+    root.dataset.lightboxComposer = "";
+    const measure = () => {
+      const top = composer.getBoundingClientRect().top;
+      setComposerTop((current) =>
+        current !== null && Math.abs(current - top) < 0.5 ? current : top,
+      );
+    };
+    measure();
+    // The input grows upward as a draft wraps, and the window can reflow it.
+    const observer = new ResizeObserver(measure);
+    observer.observe(composer);
+    window.addEventListener("resize", measure);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", measure);
+      delete root.dataset.lightboxComposer;
+      composerRef.current = null;
+      setComposerTop(null);
+    };
+  }, [isPhone]);
 
   // The image fits above the phone bar, whose height changes with captions and
   // the home indicator. Measure the rendered bar instead of assuming one size.
@@ -375,7 +435,6 @@ export function MediaLightboxGallery({
   // Swiping the main image and tapping a thumbnail keep the active still in
   // the middle of the strip. The first positioning is immediate.
   useEffect(() => {
-    if (!isPhone) return;
     const changed = filmstripIndexRef.current !== index;
     filmstripIndexRef.current = index;
     filmstripRef.current
@@ -477,6 +536,8 @@ export function MediaLightboxGallery({
     );
     return () => {
       cancelAnimationFrame(frame);
+      // Typing in the input is where the person went next: leave them there.
+      if (composerRef.current?.contains(document.activeElement)) return;
       if (previousFocus?.isConnected) previousFocus.focus(restore);
     };
   }, []);
@@ -489,6 +550,10 @@ export function MediaLightboxGallery({
       const editingText = Boolean(
         target?.matches("input, textarea, [contenteditable='true']"),
       );
+      // A diagram's right-click menu sits over the viewer and takes its
+      // own keys: Escape there closes the menu, not the viewer.
+      // The input's own suggestion list takes its keys the same way.
+      if (target?.closest('[role="menu"], [role="listbox"]')) return;
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
@@ -520,34 +585,40 @@ export function MediaLightboxGallery({
         e.preventDefault();
         next();
       } else if (e.key === "Tab") {
-        const focusable = Array.from(
-          dialogRef.current?.querySelectorAll<HTMLElement>(
-            'a[href], button:not([disabled]), input:not([disabled]), textarea:not([disabled]), video[controls], [tabindex]:not([tabindex="-1"])',
-          ) || [],
-        ).filter(
-          (element) =>
-            element.getClientRects().length > 0 && !element.closest("[inert]"),
-        );
+        // The input kept above the scrim is part of the viewer for Tab.
+        const focusable = [dialogRef.current, composerRef.current]
+          .flatMap((scope) =>
+            Array.from(
+              scope?.querySelectorAll<HTMLElement>(
+                'a[href], button:not([disabled]), input:not([disabled]), textarea:not([disabled]), video[controls], [contenteditable="true"], [tabindex]:not([tabindex="-1"])',
+              ) || [],
+            ),
+          )
+          .filter(
+            (element) =>
+              element.getClientRects().length > 0 &&
+              !element.closest("[inert]"),
+          );
         if (focusable.length === 0) {
           e.preventDefault();
           return;
         }
-        const first = focusable[0];
-        const last = focusable[focusable.length - 1];
         const active = document.activeElement;
-        if (
-          e.shiftKey &&
-          (active === first || !dialogRef.current?.contains(active))
-        ) {
-          e.preventDefault();
-          last.focus();
-        } else if (
-          !e.shiftKey &&
-          (active === last || !dialogRef.current?.contains(active))
-        ) {
-          e.preventDefault();
-          first.focus();
-        }
+        // Composer owns Tab while its field is focused (a prediction takes
+        // it); its own buttons still wrap back here at the end.
+        if (editingText && composerRef.current?.contains(active)) return;
+        // Stepped by hand: the dialog and the input are not neighbours in the
+        // document, so the browser's own order would leave between them.
+        const at = focusable.findIndex((element) => element === active);
+        e.preventDefault();
+        const step = e.shiftKey ? -1 : 1;
+        const nextIndex =
+          at === -1
+            ? e.shiftKey
+              ? focusable.length - 1
+              : 0
+            : (at + step + focusable.length) % focusable.length;
+        focusable[nextIndex].focus();
       }
     }
     window.addEventListener("keydown", onKey, true);
@@ -555,17 +626,18 @@ export function MediaLightboxGallery({
   });
 
   if (!item) return null;
-  // When it was taken, the way the rest of the app says it — "Today at 14:32",
+  // When it was taken, the way the rest of the app says it — "14:32" today,
   // "Jul 12 at 09:05" — rather than a raw locale stamp with seconds in it.
   const caption = [item.sessionTitle, item.at ? fullTime(item.at) : null]
     .filter(Boolean)
     .join(" · ");
   const description = item.description?.trim();
-  // z-10 keeps the chrome floating above a zoomed image, which is free to
-  // spread under it across the whole viewport (z-index applies to flex items
-  // without needing position).
-  const navBtn =
-    "z-10 grid h-10 w-10 shrink-0 place-items-center rounded-full border-0 bg-white/10 p-0 text-white hover:bg-white/20 phone:h-11 phone:w-11";
+  // Desktop centres the picture and its tools on the window and gives them
+  // its full width: the viewer sits over every pane, sidebars included, so
+  // an open sidebar or panel never pushes the picture aside or shrinks it.
+  const sidePadding = !isPhone
+    ? { paddingLeft: 16, paddingRight: 16 }
+    : undefined;
   // Wide enough for a sentence, never wider than the screen it floats on.
   const commentCardWidth = Math.min(340, Math.max(220, viewport.width - 24));
   const commentAnchor =
@@ -582,17 +654,210 @@ export function MediaLightboxGallery({
   // upward. Preserve the same fitted size, but share that clearance between the
   // top and bottom so the image's center stays at the viewport's center.
   const phoneStagePadding = (68 + phoneBottomHeight) / 2;
-  const phoneAction =
-    "grid size-11 shrink-0 place-items-center rounded-full border-0 bg-transparent p-0 text-white transition-[transform,background-color,opacity] duration-[var(--dur-micro)] ease-[var(--ease)] active:scale-[0.96] disabled:opacity-[0.35]";
+  const canCopyImage = item.kind !== "video";
+  const canCopyLink = !item.src.startsWith("data:");
+  const copiedAny = copied || copiedImage;
+  const downloadName =
+    item.src.startsWith("data:") || item.src.startsWith("blob:")
+      ? suggestedMediaName(item)
+      : undefined;
+  // Desktop's actions: on the right beside Close. `text` gives one its name
+  // in words rather than a tooltip.
+  const tool = (
+    label: string,
+    icon: React.ReactNode,
+    props: Omit<React.ComponentProps<typeof Button>, "icon" | "variant">,
+    text?: string,
+  ) =>
+    text ? (
+      <Button
+        variant="glass"
+        size="xl"
+        icon={icon}
+        className={ROUND_BUTTON}
+        {...props}
+      >
+        {text}
+      </Button>
+    ) : (
+      <Tooltip label={label} side="bottom">
+        <Button
+          variant="glass"
+          size="xl"
+          icon={icon}
+          className={ROUND_BUTTON}
+          {...props}
+        />
+      </Tooltip>
+    );
+  const tools = (
+    <div
+      role="group"
+      aria-label="Media actions"
+      {...stylex.props(styles.tools)}
+    >
+      {commentable &&
+        tool(
+          commenting ? "Cancel comment" : "Comment",
+          <IconMessage size={20} />,
+          {
+            onClick: toggleComment,
+            "aria-pressed": commenting,
+            "aria-keyshortcuts": "C",
+            "aria-label": commenting
+              ? "Cancel image comment"
+              : "Comment on image",
+          },
+          "Comment",
+        )}
+      {/* One Copy for both things a picture can be copied as: its pixels
+          for a paste into a document, its URL for a ticket or a message. */}
+      {canCopyImage && canCopyLink ? (
+        <Menu.Root>
+          <Tooltip label={copiedAny ? "Copied" : "Copy"} side="bottom">
+            <Menu.Trigger
+              render={
+                <Button
+                  variant="glass"
+                  size="xl"
+                  icon={
+                    copiedAny ? <IconCheck size={20} /> : <IconCopy size={20} />
+                  }
+                  className={ROUND_BUTTON}
+                  aria-label={copiedAny ? "Copied" : "Copy"}
+                />
+              }
+            />
+          </Tooltip>
+          <Menu.Popup side="bottom" align="end" sideOffset={6}>
+            <Menu.Item onClick={copyImage}>
+              <IconCopy size={20} className={MENU_ICON} />
+              Copy image
+            </Menu.Item>
+            <Menu.Item onClick={copyLink}>
+              <IconLink size={20} className={MENU_ICON} />
+              Copy link
+            </Menu.Item>
+          </Menu.Popup>
+        </Menu.Root>
+      ) : canCopyImage ? (
+        tool(
+          copiedImage ? "Copied" : "Copy image",
+          copiedImage ? <IconCheck size={20} /> : <IconCopy size={20} />,
+          {
+            onClick: copyImage,
+            "aria-label": copiedImage ? "Image copied" : "Copy image",
+          },
+        )
+      ) : canCopyLink ? (
+        tool(
+          copied ? "Copied" : "Copy link",
+          copied ? <IconCheck size={20} /> : <IconLink size={20} />,
+          {
+            onClick: copyLink,
+            "aria-label": copied ? "Link copied" : "Copy link",
+          },
+        )
+      ) : null}
+      {nativeShare
+        ? tool(saving ? "Preparing…" : "Download", <IconDownload size={20} />, {
+            onClick: saveItem,
+            disabled: saving,
+            "aria-label": saving ? "Preparing download" : "Download",
+          })
+        : tool("Download", <IconDownload size={20} />, {
+            "aria-label": "Download",
+            render: (
+              <a href={mediaDownloadHref(item)} download={downloadName} />
+            ),
+          })}
+      {!item.src.startsWith("data:") &&
+        (nativeShare
+          ? tool("Open or share", <IconArrowUpRight size={20} />, {
+              onClick: openItem,
+              "aria-label": "Open or share",
+            })
+          : tool("Open", <IconArrowUpRight size={20} />, {
+              "aria-label": "Open",
+              render: (
+                <a href={item.src} target="_blank" rel="noopener noreferrer" />
+              ),
+            }))}
+    </div>
+  );
+  // The other pictures in the set, the current one centred and full size.
+  // The phone keeps it above its actions; desktop has it under the picture.
+  const filmstrip = (
+    <div
+      ref={filmstripRef}
+      {...stylex.props(styles.filmstrip)}
+      role="group"
+      aria-label="Media filmstrip"
+    >
+      {items.map((thumb, thumbIndex) => {
+        const active = thumbIndex === index;
+        return (
+          <MediaButton
+            key={`${thumb.src}-${thumbIndex}`}
+            data-lightbox-thumb={thumbIndex}
+            xstyle={styles.thumbButton}
+            onClick={() => go(thumbIndex)}
+            aria-label={`Show ${thumb.kind} ${thumbIndex + 1} of ${items.length}`}
+            aria-current={active ? "true" : undefined}
+          >
+            <span
+              {...stylex.props(
+                styles.thumb,
+                active ? styles.thumbActive : styles.thumbIdle,
+              )}
+            >
+              {thumb.kind === "video" ? (
+                <video
+                  src={thumb.src}
+                  muted
+                  playsInline
+                  preload="metadata"
+                  {...stylex.props(styles.thumbMedia)}
+                />
+              ) : (
+                <img
+                  src={thumb.src}
+                  alt=""
+                  loading="lazy"
+                  {...stylex.props(styles.thumbMedia)}
+                />
+              )}
+            </span>
+          </MediaButton>
+        );
+      })}
+    </div>
+  );
+
+  // Comment mode swaps the tools for its one instruction until a region is
+  // drawn; the card beside the region takes over from there.
+  const commentHint =
+    commenting && !selection ? (
+      // A floating pill: an opaque lid over the page, like every other
+      // control that floats over content (ui/floating-pill).
+      <div {...stylex.props(floatingPill.pill, styles.hintPill)}>
+        <span>Drag over the part you mean</span>
+        <Button variant="ghost" size="sm" onClick={resetComment}>
+          Cancel
+        </Button>
+      </div>
+    ) : null;
 
   return (
     <motion.div
       ref={dialogRef}
       data-media-lightbox=""
-      className="fixed inset-0 z-[11000] flex flex-col bg-black/85 phone:h-[100dvh] phone:bg-black"
+      // Non-modal (ui/screen-layer): the session input stays live beside it.
+      {...stylex.props(screenLayer.root, styles.layer)}
       role="dialog"
       tabIndex={-1}
-      aria-modal="true"
+      // Not modal while the session input stays usable beside it.
+      aria-modal={composerTop !== null ? undefined : "true"}
       aria-label={LIGHTBOX_PREVIEW_LABEL[item.kind]}
       initial={useHeroTransition ? false : { opacity: 0 }}
       animate={{ opacity: 1 }}
@@ -606,144 +871,49 @@ export function MediaLightboxGallery({
         if (e.target === e.currentTarget) requestClose();
       }}
     >
+      <div ref={scrimRef} {...stylex.props(styles.scrim)} aria-hidden />
+      {/* Where you are in the set, centred on the picture rather than on
+          the top bar: the bar's sides differ in width (window controls on
+          the left, the actions on the right). */}
+      {many && !isPhone && (
+        <div {...stylex.props(styles.position)}>
+          {index + 1} of {items.length}
+        </div>
+      )}
       <div
-        className={cn(
-          "pointer-events-none absolute left-[calc(12px+env(safe-area-inset-left))] right-[calc(12px+env(safe-area-inset-right))] top-[calc(12px+env(safe-area-inset-top))] z-10 flex items-center justify-center",
-          isPhone &&
-            "transition-[opacity,transform] duration-[var(--dur)] ease-[var(--ease)] motion-reduce:transition-none",
-          isPhone && !chromeVisible && "-translate-y-2 opacity-0",
+        {...stylex.props(
+          styles.bar,
+          isPhone && styles.chromeFade,
+          isPhone && !chromeVisible && styles.barHidden,
         )}
         inert={isPhone && !chromeVisible ? true : undefined}
         aria-hidden={isPhone && !chromeVisible ? true : undefined}
       >
-        {/* Keep the actions on the viewport's centerline while Close owns the
-				    right corner. Grouping both at the edge made the row read like loose
-				    header controls rather than one action bar. */}
-        <div
-          role="group"
-          aria-label="Media actions"
-          className={
-            isPhone ? "hidden" : "pointer-events-auto flex items-center gap-1"
-          }
-        >
-          {commentable && (
-            <Button
-              variant="overlay"
-              size="md"
-              icon={<IconMessage size={20} />}
-              className={cn(
-                LIGHTBOX_ACTION_CLASS,
-                commenting && "bg-white/15 text-white",
-              )}
-              onClick={toggleComment}
-              aria-pressed={commenting}
-              aria-keyshortcuts="C"
-              aria-label={
-                commenting ? "Cancel image comment" : "Comment on image"
-              }
-            >
-              Comment
-            </Button>
-          )}
-          {nativeShare ? (
-            <Button
-              variant="overlay"
-              size="md"
-              icon={<IconArrowDown size={20} />}
-              className={LIGHTBOX_ACTION_CLASS}
-              onClick={saveItem}
-              disabled={saving}
-              aria-label={saving ? "Preparing download" : "Download"}
-            >
-              {saving ? "Preparing…" : "Download"}
-            </Button>
-          ) : (
-            <Button
-              variant="overlay"
-              size="md"
-              icon={<IconArrowDown size={20} />}
-              className={LIGHTBOX_ACTION_CLASS}
-              aria-label="Download"
-              render={
-                <a
-                  href={mediaDownloadHref(item)}
-                  download={
-                    item.src.startsWith("data:") || item.src.startsWith("blob:")
-                      ? suggestedMediaName(item)
-                      : undefined
-                  }
-                />
-              }
-            >
-              Download
-            </Button>
-          )}
-          {!item.src.startsWith("data:") && (
-            <>
-              {/* The file's own URL: what you paste into an upload, a
-							    ticket, or a message to someone who can reach this instance. */}
-              <Button
-                variant="overlay"
-                size="md"
-                icon={copied ? <IconCheck size={20} /> : <IconLink size={20} />}
-                className={LIGHTBOX_ACTION_CLASS}
-                aria-label={copied ? "Link copied" : "Copy link"}
-                onClick={() =>
-                  copyToClipboard(shareableMediaSrc(item), () =>
-                    setCopiedSrc(item.src),
-                  )
-                }
-              >
-                {copied ? "Copied" : "Copy link"}
-              </Button>
-              {nativeShare ? (
-                <Button
-                  variant="overlay"
-                  size="md"
-                  icon={<IconArrowUpRight size={20} />}
-                  className={LIGHTBOX_ACTION_CLASS}
-                  onClick={openItem}
-                  aria-label="Open or share"
-                >
-                  Open or share
-                </Button>
-              ) : (
-                <Button
-                  variant="overlay"
-                  size="md"
-                  icon={<IconArrowUpRight size={20} />}
-                  className={LIGHTBOX_ACTION_CLASS}
-                  aria-label="Open"
-                  render={
-                    <a
-                      href={item.src}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                    />
-                  }
-                >
-                  Open
-                </Button>
-              )}
-            </>
-          )}
+        {/* The caption reads under the picture, as on the phone, so the
+            corner beside the window controls stays clear. */}
+        <div />
+        <div />
+        <div {...stylex.props(styles.barEnd)}>
+          {!isPhone && tools}
+          <Button
+            ref={closeRef}
+            variant="glass"
+            size="xl"
+            icon={<IconX size={20} />}
+            className={ROUND_BUTTON_LIVE}
+            onClick={requestClose}
+            aria-label="Close"
+          />
         </div>
-        <button
-          ref={closeRef}
-          type="button"
-          className={cn(navBtn, "pointer-events-auto absolute right-0")}
-          onClick={requestClose}
-          aria-label="Close"
-        >
-          <IconX size={22} />
-        </button>
       </div>
 
+      {/* Positioned, so the stage paints above the absolute scrim before it.
+          A static stage only rose above it while the enter animation's
+          opacity made a stacking context; a video, whose wrapper is not
+          positioned the way the photo viewer's is, then sank under the
+          frost once the animation settled. */}
       <div
-        className={cn(
-          "flex min-h-0 flex-1 items-center justify-center gap-3 px-3 pb-2 pt-[calc(56px+env(safe-area-inset-top))] sm:px-4",
-          isPhone && "gap-0 px-0",
-        )}
+        {...stylex.props(styles.stage, isPhone && styles.stagePhone)}
         style={
           isPhone
             ? {
@@ -753,24 +923,17 @@ export function MediaLightboxGallery({
                   ? "none"
                   : "padding 0.25s cubic-bezier(0.77, 0, 0.175, 1)",
               }
-            : undefined
+            : sidePadding
         }
         onMouseDown={(e) => {
           if (e.target === e.currentTarget) requestClose();
         }}
       >
         {many && !isPhone && (
-          <button
-            type="button"
-            className={navBtn}
-            onClick={prev}
-            aria-label="Previous"
-          >
-            <IconChevronLeft size={24} />
-          </button>
+          <div {...stylex.props(styles.arrowRoom)} aria-hidden />
         )}
         <motion.div
-          className="flex min-h-0 min-w-0 flex-1 self-stretch"
+          {...stylex.props(styles.media)}
           initial={
             useHeroTransition
               ? false
@@ -840,52 +1003,71 @@ export function MediaLightboxGallery({
             // close too. Without this, only the thin strip outside this
             // wrapper was a backdrop and the lightbox felt stuck.
             <div
-              className="flex min-h-0 min-w-0 flex-1 items-center justify-center self-stretch"
+              {...stylex.props(styles.videoStage)}
               onMouseDown={(e) => {
                 if (e.target === e.currentTarget) requestClose();
               }}
             >
-              <video
+              <StageVideo
                 key={item.src}
                 src={item.src}
-                controls
+                startAt={item.startAt}
+                corners="xxl"
                 autoPlay
-                muted
-                playsInline
-                // Same hairline as the photo: a dark first frame needs
-                // an edge against the scrim just as much.
-                className="min-h-0 min-w-0 max-h-full max-w-full rounded-2xl border border-white/20"
+                lifted
               />
             </div>
           )}
         </motion.div>
         {many && !isPhone && (
-          <button
-            type="button"
-            className={navBtn}
-            onClick={next}
-            aria-label="Next"
-          >
-            <IconChevronRight size={24} />
-          </button>
+          <div {...stylex.props(styles.arrowRoom)} aria-hidden />
         )}
       </div>
+      {/* The page arrows sit on the window's middle, not the picture's: the
+          input and caption under the picture lift it above the middle, and
+          arrows riding with it read as off centre. The stage keeps their
+          room with the spacers either side of the picture. */}
+      {many && !isPhone && (
+        <>
+          <div {...stylex.props(styles.arrow, styles.arrowPrev)}>
+            <Button
+              variant="glass"
+              size="xl"
+              icon={<IconChevronLeft size={22} />}
+              className={ROUND_BUTTON}
+              onClick={prev}
+              aria-label="Previous"
+            />
+          </div>
+          <div {...stylex.props(styles.arrow, styles.arrowNext)}>
+            <Button
+              variant="glass"
+              size="xl"
+              icon={<IconChevronRight size={22} />}
+              className={ROUND_BUTTON}
+              onClick={next}
+              aria-label="Next"
+            />
+          </div>
+        </>
+      )}
 
       {isPhone && (
         <div
           ref={phoneBottomRef}
-          className={cn(
-            "absolute inset-x-0 bottom-0 z-10 flex flex-col gap-3 bg-linear-to-b from-transparent via-black/85 to-black px-0 pb-[max(14px,env(safe-area-inset-bottom))] pt-8 transition-[opacity,transform] duration-[var(--dur)] ease-[var(--ease)] motion-reduce:transition-none",
-            !chromeVisible && "pointer-events-none translate-y-3 opacity-0",
+          {...stylex.props(
+            styles.phoneBottom,
+            styles.chromeFade,
+            !chromeVisible && styles.phoneBottomHidden,
           )}
           inert={!chromeVisible ? true : undefined}
           aria-hidden={!chromeVisible ? true : undefined}
         >
           {!commenting && (item.walkthroughLabel || caption || description) && (
-            <div className="flex max-w-full flex-col items-center gap-0.5 px-6 text-center">
-              <div className="flex max-w-full items-center justify-center gap-2">
+            <div {...stylex.props(styles.captionBlock, styles.captionPhone)}>
+              <div {...stylex.props(styles.captionRow)}>
                 {caption && (
-                  <div className="line-clamp-2 min-w-0 max-w-full text-sm font-medium leading-snug text-white">
+                  <div {...stylex.props(styles.caption, styles.clamp2)}>
                     {caption}
                   </div>
                 )}
@@ -901,138 +1083,74 @@ export function MediaLightboxGallery({
                 )}
               </div>
               {description && (
-                <div className="line-clamp-2 max-w-full text-sm leading-snug text-white/75">
+                <div {...stylex.props(styles.description, styles.clamp2)}>
                   {description}
                 </div>
               )}
             </div>
           )}
 
-          {many && (
-            <div
-              ref={filmstripRef}
-              className="flex h-12 snap-x snap-mandatory items-center gap-1 overflow-x-auto px-[calc(50%_-_22px)] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-              role="group"
-              aria-label="Media filmstrip"
-            >
-              {items.map((thumb, thumbIndex) => {
-                const active = thumbIndex === index;
-                return (
-                  <button
-                    key={`${thumb.src}-${thumbIndex}`}
-                    type="button"
-                    data-lightbox-thumb={thumbIndex}
-                    className="grid size-11 shrink-0 snap-center place-items-center border-0 bg-transparent p-0"
-                    onClick={() => go(thumbIndex)}
-                    aria-label={`Show ${thumb.kind} ${thumbIndex + 1} of ${items.length}`}
-                    aria-current={active ? "true" : undefined}
-                  >
-                    <span
-                      className={cn(
-                        "block overflow-hidden rounded-sm outline outline-1 outline-offset-1 transition-[width,height,opacity] duration-[var(--dur)] ease-[var(--ease)] motion-reduce:transition-none",
-                        active
-                          ? "h-11 w-11 opacity-100 outline-white/85"
-                          : "h-9 w-7 opacity-60 outline-transparent",
-                      )}
-                    >
-                      {thumb.kind === "video" ? (
-                        <video
-                          src={thumb.src}
-                          muted
-                          playsInline
-                          preload="metadata"
-                          className="size-full object-cover"
-                        />
-                      ) : (
-                        <img
-                          src={thumb.src}
-                          alt=""
-                          loading="lazy"
-                          className="size-full object-cover"
-                        />
-                      )}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          )}
+          {many && filmstrip}
 
-          <div className="grid grid-cols-3 items-center px-5">
-            <div className="justify-self-start">
+          {/* The comment hint floats over this row and replaces it, as the
+              desktop toolbar does, so the row steps out of sight and focus. */}
+          <div
+            {...stylex.props(
+              styles.phoneActions,
+              commentHint && styles.invisible,
+            )}
+          >
+            <div {...stylex.props(styles.startCell)}>
               {nativeShare ? (
-                <button
-                  type="button"
-                  className={phoneAction}
+                <Button
+                  variant="ghost"
+                  icon={<IconShare size={20} />}
                   onClick={saveItem}
                   disabled={saving}
                   aria-label={saving ? "Preparing image" : "Share image"}
-                >
-                  <IconShare size={21} />
-                </button>
+                />
               ) : (
-                <a
-                  href={mediaDownloadHref(item)}
-                  download={
-                    item.src.startsWith("data:") || item.src.startsWith("blob:")
-                      ? suggestedMediaName(item)
-                      : undefined
-                  }
-                  className={phoneAction}
+                <Button
+                  variant="ghost"
+                  icon={<IconDownload size={20} />}
                   aria-label="Download"
-                >
-                  <IconArrowDown size={21} />
-                </a>
+                  render={
+                    <a href={mediaDownloadHref(item)} download={downloadName} />
+                  }
+                />
               )}
             </div>
 
             {commentable && (
-              <button
-                type="button"
-                className={cn(
-                  phoneAction,
-                  "justify-self-center",
-                  commenting && "bg-white/15",
-                )}
+              <Button
+                variant="ghost"
+                xstyle={styles.centerCell}
+                icon={<IconMessage size={20} />}
                 onClick={toggleComment}
                 aria-pressed={commenting}
                 aria-keyshortcuts="C"
                 aria-label={
                   commenting ? "Cancel image comment" : "Comment on image"
                 }
-              >
-                <IconMessage size={21} />
-              </button>
+              />
             )}
 
-            <button
-              type="button"
-              className={cn(phoneAction, "col-start-3 justify-self-end")}
+            <Button
+              variant="ghost"
+              xstyle={styles.endCell}
+              icon={
+                copiedImage ? <IconCheck size={20} /> : <IconCopy size={20} />
+              }
               onClick={copyImage}
               disabled={item.kind === "video"}
-              aria-label={copied ? "Image copied" : "Copy image"}
-            >
-              {copied ? <IconCheck size={21} /> : <IconCopy size={21} />}
-            </button>
+              aria-label={copiedImage ? "Image copied" : "Copy image"}
+            />
           </div>
         </div>
       )}
 
-      {commenting && !selection && (
-        <div className="pointer-events-none absolute inset-x-0 bottom-[calc(16px+env(safe-area-inset-bottom))] z-20 flex justify-center px-4">
-          <div className="pointer-events-auto flex items-center gap-1 rounded-full border border-white/10 bg-black/55 py-1 pl-4 pr-1 shadow-[inset_0_1px_0_rgb(255_255_255/0.08),0_12px_44px_rgb(0_0_0/0.5)] backdrop-blur-2xl backdrop-saturate-150">
-            <span className="text-label font-medium text-white">
-              Drag over the part you mean
-            </span>
-            <button
-              type="button"
-              className="min-h-9 rounded-full px-3 text-label font-medium text-white/70 hover:bg-white/10 hover:text-white phone:min-h-11"
-              onClick={resetComment}
-            >
-              Cancel
-            </button>
-          </div>
-        </div>
+      {isPhone && commentHint && (
+        <div {...stylex.props(styles.phoneHint)}>{commentHint}</div>
       )}
 
       {commentAnchor && (
@@ -1041,7 +1159,12 @@ export function MediaLightboxGallery({
           /* Fixed and placed against the region: the remark and the pixels it
 					   is about read as one thing. Kept to a single row, because on a
 					   phone a taller card would cover the picture it is describing. */
-          className="fixed z-20 flex cursor-text flex-col gap-1 rounded-[22px] bg-black/55 p-1.5 shadow-[inset_0_1px_0_rgb(255_255_255/0.08),0_16px_50px_rgb(0_0_0/0.5)] backdrop-blur-2xl backdrop-saturate-150"
+          {...stylex.props(
+            styles.commentCard,
+            // One frame of measurement before it knows which side of the
+            // region it fits on. Showing it first would place it, then move it.
+            !commentCardSize && styles.invisible,
+          )}
           // It grows out of the corner of the region it belongs to, rather
           // than fading in beside it.
           initial={reduceMotion ? false : { opacity: 0, scale: 0.94 }}
@@ -1053,9 +1176,6 @@ export function MediaLightboxGallery({
             width: commentCardWidth,
             transformOrigin:
               commentAnchor.placement === "above" ? "bottom left" : "top left",
-            // One frame of measurement before it knows which side of the
-            // region it fits on. Showing it first would place it, then move it.
-            visibility: commentCardSize ? undefined : "hidden",
           }}
           onSubmit={(event) => {
             event.preventDefault();
@@ -1074,8 +1194,8 @@ export function MediaLightboxGallery({
             commentInputRef.current?.focus({ preventScroll: true });
           }}
         >
-          <div className="flex items-end gap-1">
-            <textarea
+          <div {...stylex.props(styles.commentRow)}>
+            <Textarea
               ref={commentInputRef}
               value={commentText}
               onChange={(event) => {
@@ -1098,123 +1218,418 @@ export function MediaLightboxGallery({
               }}
               rows={1}
               placeholder="What should change here?"
-              // No surface of its own: the bar behind it is the input.
-              // border-0 explicitly, because this app leaves the browser's
-              // own control styling in place rather than importing a
-              // preflight, and a bare textarea draws a grey 1px frame.
-              // A long remark grows the bar rather than scrolling inside
-              // one line, up to the point where it would start covering
-              // the picture it is about.
-              className="block w-full flex-1 resize-none appearance-none border-0 bg-transparent px-2.5 py-2 text-body leading-snug text-white outline-none [scrollbar-width:none] placeholder:text-white/45 phone:text-input-phone [&::-webkit-scrollbar]:hidden"
+              // No surface of its own: the bar behind it is the input, so
+              // the bare Textarea. A long remark grows the bar rather than
+              // scrolling inside one line, up to the point where it would
+              // start covering the picture it is about. The bar is dark
+              // glass in both themes, so the ink is the scrim's.
+              appearance="bare"
+              xstyle={styles.commentField}
               disabled={sendingComment}
             />
-            <button
-              type="button"
-              className="grid size-9 shrink-0 place-items-center rounded-full border-0 bg-transparent p-0 text-white/60 hover:bg-white/10 hover:text-white phone:size-11"
+            <Button
+              variant="overlay"
+              xstyle={styles.noShrink}
+              icon={<IconX size={20} />}
               onClick={resetComment}
               disabled={sendingComment}
               aria-label="Cancel comment"
-            >
-              <IconX size={16} />
-            </button>
-            <button
+            />
+            <SendButton
               type="submit"
-              // The filled circle a message is sent with, in the app's own
-              // accent rather than a plain white chip.
-              className="grid size-9 shrink-0 place-items-center rounded-full border-0 bg-accent p-0 text-white transition-transform active:scale-[0.96] disabled:bg-white/15 disabled:text-white/40 phone:size-11"
+              touch
               disabled={!commentText.trim() || sendingComment}
               aria-label={sendingComment ? "Sending comment" : "Send comment"}
-            >
-              <IconArrowUp size={17} />
-            </button>
+            />
           </div>
           {commentError && (
-            <div className="px-2.5 pb-1 text-label text-red" role="alert">
+            <div {...stylex.props(styles.commentError)} role="alert">
               {commentError}
             </div>
           )}
         </motion.form>
       )}
 
-      {/* What you are looking at gets its own line directly under the
-			    picture, in plain white. Actions live above with Close, so a
-			    "Before"/"After" label cannot read as another link. */}
       {!isPhone && (
         <div
-          className={cn(
-            "z-10 flex flex-col items-center gap-1.5 px-4 pb-4 pt-4",
-            (commenting ||
-              (!item.walkthroughLabel && !caption && !description && !many)) &&
-              "hidden",
-          )}
+          className={stylex.props(styles.desktopFoot).className}
+          style={{
+            ...sidePadding,
+            // Rests just above the input, or on the window's edge without one.
+            paddingBottom:
+              composerTop !== null
+                ? Math.max(16, viewport.height - composerTop + 16)
+                : 20,
+          }}
           onMouseDown={(e) => {
             if (e.target === e.currentTarget) requestClose();
           }}
         >
-          {(item.walkthroughLabel || caption || description) && (
-            <div className="flex max-w-full flex-col items-center gap-0.5 text-center">
-              <div className="flex max-w-full items-center justify-center gap-2">
-                {caption && (
-                  <div className="min-w-0 max-w-full truncate text-sm font-medium text-white">
-                    {caption}
+          <div {...stylex.props(styles.footColumn)}>
+            {/* Where it came from and what it shows, read straight under
+                the picture, the same block the phone puts there. */}
+            {(item.walkthroughLabel || caption || description) && (
+              <div
+                {...stylex.props(styles.captionBlock, styles.captionDesktop)}
+              >
+                {(caption || item.walkthroughLabel) && (
+                  <div {...stylex.props(styles.captionRow)}>
+                    {caption && (
+                      <div {...stylex.props(styles.caption, styles.truncate)}>
+                        {caption}
+                      </div>
+                    )}
+                    {item.walkthroughLabel && (
+                      <span
+                        className={cn(
+                          WALKTHROUGH_LABEL_CLASS,
+                          WALKTHROUGH_LABEL_TONE[item.walkthroughLabel],
+                        )}
+                      >
+                        {WALKTHROUGH_LABEL_TEXT[item.walkthroughLabel]}
+                      </span>
+                    )}
                   </div>
                 )}
-                {item.walkthroughLabel && (
-                  <span
-                    className={cn(
-                      WALKTHROUGH_LABEL_CLASS,
-                      WALKTHROUGH_LABEL_TONE[item.walkthroughLabel],
-                    )}
-                  >
-                    {WALKTHROUGH_LABEL_TEXT[item.walkthroughLabel]}
-                  </span>
+                {description && (
+                  <p {...stylex.props(styles.description, styles.clamp3)}>
+                    {description}
+                  </p>
                 )}
               </div>
-              {description && (
-                <div className="max-w-[min(720px,90vw)] line-clamp-2 text-sm leading-snug text-white/75">
-                  {description}
-                </div>
-              )}
-            </div>
-          )}
-          <div className="flex items-center gap-1.5">
-            {many && (
-              // Dots provide direct jumps; the counter beside them gives the
-              // exact position without making the reader count circles.
-              <div className="flex items-center">
-                {dotIndexes.map((dot, position) => (
-                  <button
-                    key={`${dot}-${items[dot].src}`}
-                    type="button"
-                    onClick={() => go(dot)}
-                    aria-label={`Show ${dot + 1} of ${items.length}`}
-                    aria-current={dot === index ? "true" : undefined}
-                    className="group shrink-0 cursor-pointer border-0 bg-transparent p-1 leading-none"
-                  >
-                    <span
-                      className={cn(
-                        "block size-1.5 rounded-full transition-[scale,background-color]",
-                        ((position === 0 && dotStart > 0) ||
-                          (position === dotIndexes.length - 1 &&
-                            dotStart + dotIndexes.length < items.length)) &&
-                          "scale-[0.67]",
-                        dot === index
-                          ? "bg-white"
-                          : "bg-white/30 group-hover:bg-white/60",
-                      )}
-                    />
-                  </button>
-                ))}
-              </div>
             )}
-            {many && (
-              <span className="text-meta font-medium tabular-nums text-white/50">
-                {index + 1} of {items.length}
-              </span>
-            )}
+            {/* The rest of the set under that, the way a photo viewer's
+                filmstrip runs along the bottom. Comment mode borrows the
+                row for its one instruction. */}
+            {commentHint ??
+              (many && (
+                <div {...stylex.props(styles.filmstripBox)}>{filmstrip}</div>
+              ))}
           </div>
         </div>
       )}
     </motion.div>
   );
 }
+
+const styles = stylex.create({
+  /** Close, the page arrows and the desktop tools are Button `glass` at
+   *  `size="xl"`: frosted discs. This only lifts them over the stage. */
+  roundButton: {
+    position: "relative",
+    zIndex: layer.sticky,
+    flexShrink: 0,
+  },
+  live: { pointerEvents: "auto" },
+  tools: {
+    pointerEvents: "auto",
+    display: "flex",
+    alignItems: "center",
+    gap: space.s6,
+  },
+  /** The current picture centred in the strip: half the strip less half a
+   *  44px thumbnail either side. */
+  filmstrip: {
+    display: "flex",
+    height: space.s48,
+    width: "100%",
+    scrollSnapType: "x mandatory",
+    alignItems: "center",
+    gap: space.s4,
+    overflowX: "auto",
+    paddingInline: lightbox.filmstripInset,
+    scrollbarWidth: "none",
+    "::-webkit-scrollbar": { display: "none" },
+  },
+  thumbButton: {
+    display: "grid",
+    width: controlHeight.touch,
+    height: controlHeight.touch,
+    cursor: "pointer",
+    scrollSnapAlign: "center",
+    placeItems: "center",
+  },
+  thumb: {
+    display: "block",
+    overflow: "hidden",
+    borderRadius: radius.sm,
+    ["cornerShape"]: corner.squircle,
+    outlineStyle: "solid",
+    outlineWidth: stroke.hairline,
+    outlineOffset: stroke.hairline,
+    transitionProperty: {
+      default: "width, height, opacity",
+      [media.reducedMotion]: "none",
+    },
+    transitionTimingFunction: motionTokens.ease,
+    transitionDuration: motionTokens.standard,
+  },
+  thumbActive: {
+    height: controlHeight.touch,
+    width: controlHeight.touch,
+    opacity: 1,
+    outlineColor: tint.fg85,
+  },
+  thumbIdle: {
+    height: controlHeight.lg,
+    width: geometry.popupRow,
+    opacity: {
+      default: opacity.glyphMuted,
+      ":hover": { default: null, [media.hover]: opacity.secondary },
+    },
+    outlineColor: color.transparent,
+  },
+  thumbMedia: { width: "100%", height: "100%", objectFit: "cover" },
+  hintPill: {
+    pointerEvents: "auto",
+    gap: space.s4,
+    paddingRight: space.s4,
+  },
+  layer: { zIndex: layer.lightbox },
+  /** The viewer frosts the page behind it in the page's own colour. Thin
+   *  enough that the session still shows through, so the picture reads as
+   *  lifted off the chat rather than opened on a blank page. */
+  scrim: {
+    pointerEvents: "none",
+    position: "absolute",
+    inset: 0,
+    backgroundColor: tint.page55,
+    WebkitBackdropFilter: lightbox.scrimBlur,
+    backdropFilter: lightbox.scrimBlur,
+  },
+  position: {
+    pointerEvents: "none",
+    position: "absolute",
+    top: lightbox.barTop,
+    left: "50%",
+    zIndex: layer.sticky,
+    display: "flex",
+    height: controlHeight.xl,
+    translate: "-50% 0",
+    alignItems: "center",
+    fontSize: text.meta,
+    fontWeight: weight.medium,
+    color: color.dim,
+    fontVariantNumeric: "tabular-nums",
+  },
+  bar: {
+    pointerEvents: "none",
+    position: "absolute",
+    top: lightbox.barTop,
+    right: lightbox.barRight,
+    // Beside the window controls the bar starts past them.
+    left: {
+      default: lightbox.edgeLeft,
+      ":is(html.wco *)": platform.lightboxBarLeft,
+    },
+    zIndex: layer.sticky,
+    display: "grid",
+    gridTemplateColumns: "minmax(0, 1fr) auto minmax(0, 1fr)",
+    alignItems: "center",
+    gap: space.s12,
+  },
+  chromeFade: {
+    transitionProperty: {
+      default: "opacity, transform, translate",
+      [media.reducedMotion]: "none",
+    },
+    transitionTimingFunction: motionTokens.ease,
+    transitionDuration: motionTokens.standard,
+  },
+  barHidden: { translate: lightbox.barHide, opacity: 0 },
+  barEnd: {
+    display: "flex",
+    minWidth: 0,
+    alignItems: "center",
+    justifySelf: "end",
+    gap: space.s6,
+  },
+  /** Positioned, so the stage paints above the absolute scrim. */
+  stage: {
+    position: "relative",
+    display: "flex",
+    minHeight: 0,
+    flex: 1,
+    alignItems: "center",
+    justifyContent: "center",
+    gap: space.s12,
+    paddingTop: lightbox.stageTop,
+    paddingBottom: space.s12,
+  },
+  stagePhone: { gap: 0, paddingInline: 0 },
+  arrowRoom: {
+    width: controlHeight.xl,
+    height: controlHeight.xl,
+    flexShrink: 0,
+  },
+  media: {
+    display: "flex",
+    minHeight: 0,
+    minWidth: 0,
+    flex: 1,
+    alignSelf: "stretch",
+  },
+  videoStage: {
+    // The player's width reads the stage's height (StageVideo).
+    containerType: "size",
+    display: "flex",
+    minHeight: 0,
+    minWidth: 0,
+    flex: 1,
+    alignItems: "center",
+    justifyContent: "center",
+    alignSelf: "stretch",
+  },
+  arrow: {
+    position: "absolute",
+    top: "50%",
+    zIndex: layer.sticky,
+    translate: "0 -50%",
+  },
+  arrowPrev: { left: lightbox.edgeLeft },
+  arrowNext: { right: lightbox.edgeRight },
+  phoneBottom: {
+    position: "absolute",
+    insetInline: 0,
+    bottom: 0,
+    zIndex: layer.sticky,
+    display: "flex",
+    flexDirection: "column",
+    gap: space.s12,
+    backgroundImage: lightbox.phoneFoot,
+    paddingInline: 0,
+    paddingTop: space.s32,
+    paddingBottom: lightbox.phoneFootBottom,
+  },
+  phoneBottomHidden: {
+    pointerEvents: "none",
+    translate: lightbox.footHide,
+    opacity: 0,
+  },
+  captionBlock: {
+    display: "flex",
+    maxWidth: "100%",
+    flexDirection: "column",
+    alignItems: "center",
+    gap: space.s2,
+    textAlign: "center",
+  },
+  captionPhone: { paddingInline: space.s24 },
+  captionDesktop: { paddingInline: space.s16 },
+  captionRow: {
+    display: "flex",
+    maxWidth: "100%",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: space.s8,
+  },
+  caption: {
+    maxWidth: "100%",
+    minWidth: 0,
+    fontSize: text.label,
+    lineHeight: leading.snug,
+    fontWeight: weight.medium,
+    color: color.fg,
+  },
+  description: {
+    margin: 0,
+    maxWidth: "100%",
+    fontSize: text.label,
+    lineHeight: leading.snug,
+    color: color.dim,
+  },
+  clamp2: {
+    overflow: "hidden",
+    display: "-webkit-box",
+    WebkitBoxOrient: "vertical",
+    WebkitLineClamp: 2,
+  },
+  clamp3: {
+    overflow: "hidden",
+    display: "-webkit-box",
+    WebkitBoxOrient: "vertical",
+    WebkitLineClamp: 3,
+  },
+  truncate: {
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+  },
+  phoneActions: {
+    display: "grid",
+    gridTemplateColumns: "repeat(3, minmax(0, 1fr))",
+    alignItems: "center",
+    paddingInline: space.s20,
+  },
+  invisible: { visibility: "hidden" },
+  startCell: { justifySelf: "start" },
+  centerCell: { justifySelf: "center" },
+  endCell: { gridColumn: "3", justifySelf: "end" },
+  phoneHint: {
+    pointerEvents: "none",
+    position: "absolute",
+    insetInline: 0,
+    bottom: lightbox.hintBottom,
+    zIndex: layer.float,
+    display: "flex",
+    justifyContent: "center",
+    paddingInline: space.s16,
+  },
+  commentCard: {
+    position: "fixed",
+    zIndex: layer.float,
+    display: "flex",
+    cursor: "text",
+    flexDirection: "column",
+    gap: space.s4,
+    borderRadius: radius.popup,
+    ["cornerShape"]: corner.squircle,
+    backgroundColor: tint.black55,
+    padding: space.s6,
+    boxShadow: shadow.lg,
+    WebkitBackdropFilter: lightbox.commentBlur,
+    backdropFilter: lightbox.commentBlur,
+  },
+  commentRow: { display: "flex", alignItems: "flex-end", gap: space.s4 },
+  /** The bar is dark glass in both themes, so the ink is the scrim's. */
+  commentField: {
+    flex: 1,
+    paddingInline: space.s10,
+    paddingBlock: space.s8,
+    lineHeight: leading.snug,
+    color: { default: color.onScrim, "::placeholder": tint.white45 },
+    scrollbarWidth: "none",
+    "::-webkit-scrollbar": { display: "none" },
+  },
+  noShrink: { flexShrink: 0 },
+  commentError: {
+    paddingInline: space.s10,
+    paddingBottom: space.s4,
+    fontSize: text.label,
+    color: color.red,
+  },
+  desktopFoot: {
+    zIndex: layer.sticky,
+    display: "flex",
+    flexShrink: 0,
+    flexDirection: "column",
+    alignItems: "center",
+    gap: space.s8,
+  },
+  footColumn: {
+    display: "flex",
+    width: "100%",
+    maxWidth: geometry.dialog2xl,
+    minWidth: 0,
+    flexDirection: "column",
+    alignItems: "center",
+    gap: space.s12,
+  },
+  filmstripBox: { width: lightbox.filmstripWidth },
+});
+
+const ROUND_BUTTON = stylex.props(styles.roundButton).className;
+const ROUND_BUTTON_LIVE = stylex.props(
+  styles.roundButton,
+  styles.live,
+).className;

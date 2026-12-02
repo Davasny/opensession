@@ -97,7 +97,7 @@ describe("grouped tool run row", () => {
     ];
     const html = render(items, new Map());
 
-    expect(html).toContain("2 step");
+    expect(html).toContain("Ran 1 command, edited 1 file");
     expect(html).toContain("Bash · Edit");
     expect(html).toContain("+2");
     expect(html).toContain("-1");
@@ -112,7 +112,7 @@ describe("grouped tool run row", () => {
     const html = render(items, new Map());
 
     expect(html.match(/data-tool-run="true"/g)).toHaveLength(1);
-    expect(html).toContain("3 steps");
+    expect(html).toContain("Read 1 file, ran 1 search, ran 1 command");
     expect(html).toContain("Read · Find · Bash");
     expect(html).not.toContain("**/*website*.ts");
   });
@@ -126,7 +126,7 @@ describe("grouped tool run row", () => {
     const html = render(items, new Map());
 
     expect(html.match(/data-tool-run="true"/g)).toHaveLength(1);
-    expect(html).toContain("3 steps");
+    expect(html).toContain("Ran 3 searches");
   });
 
   test("keeps skills and checklist updates inside routine steps", () => {
@@ -146,7 +146,9 @@ describe("grouped tool run row", () => {
     const html = render(items, new Map());
 
     expect(html.match(/data-tool-run="true"/g)).toHaveLength(1);
-    expect(html).toContain("6 steps");
+    expect(html).toContain(
+      "Read 1 file, loaded 1 skill, updated the plan, ran 1 command",
+    );
     expect(html).toContain(
       "Read · Skill · TaskCreate · TaskUpdate · TodoWrite · Bash",
     );
@@ -166,7 +168,7 @@ describe("grouped tool run row", () => {
     const html = render(items, toolResults);
 
     expect(html.match(/data-tool-run="true"/g)).toHaveLength(1);
-    expect(html).toContain("3 steps");
+    expect(html).toContain("Read 1 file, called 1 tool, ran 1 command");
     expect(html).toContain("Read · ListAgents · Bash");
   });
 
@@ -184,7 +186,7 @@ describe("grouped tool run row", () => {
     const html = render(items, new Map());
 
     expect(html).toContain('data-tool-run="true"');
-    expect(html).toContain("2 steps");
+    expect(html).toContain("Called 2 tools");
     expect(html).toContain("opensession-sessions_send_to_session ×2");
   });
 
@@ -220,7 +222,6 @@ describe("grouped tool run row", () => {
     // Repeating a failure count on the folded row made routine failures feel
     // like a turn-level alert.
     expect(html).not.toContain("failed");
-    expect(html).not.toContain("text-red/80");
   });
 
   test("keeps an individual failed step neutral", () => {
@@ -237,14 +238,11 @@ describe("grouped tool run row", () => {
     );
 
     expect(html).toContain(">Error<");
-    expect(html).toContain("data-[open]:animate-[collapsible-open_");
-    expect(html).toContain("h-auto");
+    // The animated collapsible panel, not a bare one that would snap.
+    expect(html).toContain("collapsible__collapsible.panel");
     // The expanded detail names the failure. A trailing × looked like a close
     // button and repeated the same state on the summary row.
     expect(html).not.toContain('d="M17.25 6.75L6.75 17.25"');
-    expect(html).not.toContain("text-red/70");
-    expect(html).not.toContain("text-red/80");
-    expect(html).not.toContain("border-red/25");
   });
 
   test("picks up media a result carries for an unchanged run", () => {
@@ -261,7 +259,26 @@ describe("grouped tool run row", () => {
       ],
     ]);
 
-    expect(render(items, withImage)).toContain("1 image");
+    // The picture itself, as a thumbnail under the folded run's row.
+    const html = render(items, withImage);
+    expect(html).toContain("data-run-images");
+    expect(html).toContain('src="/media?path=/tmp/a.png"');
+  });
+
+  test("shows a run's pictures once each, however often they were taken", () => {
+    const items = [
+      toolUse("shot-a", "Bash", { command: "capture" }),
+      toolUse("shot-b", "Bash", { command: "capture" }),
+    ];
+    const shot = "/media?path=/tmp/same.png";
+    const html = render(
+      items,
+      new Map([
+        ["use-shot-a", result("shot-a", { images: [shot] })],
+        ["use-shot-b", result("shot-b", { images: [shot] })],
+      ]),
+    );
+    expect(html.split(`src="${shot}"`).length - 1).toBe(1);
   });
 
   test("re-derives when an earlier call is replaced but the last one stands", () => {
@@ -298,9 +315,22 @@ describe("grouped tool run row", () => {
     ];
     const results = new Map([["use-wait-a", result("wait-a")]]);
 
-    expect(render(items, results, true)).toContain("cargo test --release");
-    expect(render(items, results, true)).not.toContain("git status");
-    expect(render(items, results, false)).not.toContain("cargo test");
+    // In words: the folded row never dumps the tool name and its command.
+    expect(render(items, results, true)).toContain("Running a command");
+    expect(render(items, results, true)).not.toContain("cargo test");
+    expect(render(items, results, false)).not.toContain("Running a command");
+  });
+
+  test("folds a lone routine call into a sentence", () => {
+    const items = [toolUse("lone", "Bash", { command: "sed -i s/a/b/ x.res" })];
+    const results = new Map([["use-lone", result("lone")]]);
+    const settled = render(items, results, false);
+    expect(settled).toContain('data-tool-run="true"');
+    expect(settled).toContain("Ran 1 command");
+    expect(settled).toContain("Show 1 grouped step:");
+    expect(settled).not.toContain("sed -i");
+    // Running, the sentence and the spinner say it all.
+    expect(render(items, new Map(), true)).not.toContain("Running a command");
   });
 
   test("renders identically for identical inputs", () => {
@@ -370,5 +400,167 @@ describe("suggested task", () => {
     } finally {
       localStorage.getItem = getItem;
     }
+  });
+});
+
+describe("open work fold", () => {
+  test("leaves counts to the grouped row instead of repeating them above it", async () => {
+    const { TurnBlock } = await import("./TurnBlock");
+    const items: TranscriptEntry[] = [
+      {
+        id: "say",
+        type: "assistant",
+        content: "Checking the build.",
+        timestamp: "2026-08-17T09:00:00.000Z",
+      },
+      toolUse("a", "Bash", { command: "ls" }),
+      toolUse("b", "Bash", { command: "pwd" }),
+    ];
+    const getItem = localStorage.getItem;
+    localStorage.getItem = (key: string) =>
+      key === "opensession-turn-activity" ? "open" : null;
+    try {
+      const html = renderToStaticMarkup(
+        React.createElement(TurnBlock, {
+          items,
+          toolResults: new Map(),
+          live: false,
+        }),
+      );
+      expect(html).toContain('aria-expanded="true"');
+      expect(html).toContain("Ran 2 commands");
+      expect(html).not.toContain("ran 2 commands");
+    } finally {
+      localStorage.getItem = getItem;
+    }
+  });
+});
+
+describe("live shimmer", () => {
+  const shimmers = (html: string) =>
+    html.match(/data-text-shimmer=""/g)?.length ?? 0;
+
+  test("shimmers only the newest running call", () => {
+    const items = [
+      toolUse("par-a", "Bash", { command: "sleep 1" }),
+      toolUse("par-b", "Bash", { command: "sleep 2" }),
+    ];
+    const html = renderToStaticMarkup(
+      React.createElement(ToolSection, {
+        items,
+        toolResults: new Map(),
+        live: true,
+        expandAll: true,
+      }),
+    );
+    expect(shimmers(html)).toBe(1);
+  });
+
+  test("stops on a running call once a later thought is live", async () => {
+    const { TurnBlock } = await import("./TurnBlock");
+    const items: TranscriptEntry[] = [
+      {
+        id: "say",
+        type: "assistant",
+        content: "Rerunning the checks.",
+        timestamp: "2026-08-17T09:00:00.000Z",
+      },
+      toolUse("a", "Bash", { command: "bun run check" }),
+      toolUse("b", "Bash", { command: "bun test" }),
+      {
+        id: "think",
+        type: "assistant",
+        content: "**Comparing the timeouts**",
+        isReasoning: true,
+        timestamp: "2026-08-17T09:00:02.000Z",
+      },
+    ];
+    const getItem = localStorage.getItem;
+    localStorage.getItem = (key: string) =>
+      key === "opensession-turn-activity" ? "open" : null;
+    try {
+      const html = renderToStaticMarkup(
+        React.createElement(TurnBlock, {
+          items,
+          toolResults: new Map([["use-a", result("a")]]),
+          live: true,
+        }),
+      );
+      expect(shimmers(html)).toBe(1);
+      // The run still says what it is waiting on.
+      expect(html).toContain("Running a command");
+      expect(html).toMatch(/data-text-shimmer=""[^]*Thinking/);
+    } finally {
+      localStorage.getItem = getItem;
+    }
+  });
+});
+
+describe("open work fold hairline", () => {
+  async function markup(last: boolean) {
+    const { TurnBlock } = await import("./TurnBlock");
+    const getItem = localStorage.getItem;
+    localStorage.getItem = (key: string) =>
+      key === "opensession-turn-activity" ? "open" : null;
+    try {
+      return renderToStaticMarkup(
+        React.createElement(TurnBlock, {
+          items: [toolUse("a", "Bash", { command: "ls" })],
+          toolResults: new Map(),
+          live: false,
+          last,
+        }),
+      );
+    } finally {
+      localStorage.getItem = getItem;
+    }
+  }
+
+  test("divides the work from what follows it", async () => {
+    const html = await markup(false);
+    expect(html).toContain('aria-expanded="true"');
+    expect(html).toContain("TurnBlock__styles.foldDivided");
+  });
+
+  test("drops the line when nothing follows the work", async () => {
+    const html = await markup(true);
+    expect(html).toContain('aria-expanded="true"');
+    expect(html).not.toContain("TurnBlock__styles.foldDivided");
+  });
+});
+
+describe("TurnBlock featured media", () => {
+  test("keeps screenshots marked in narration visible when the turn folds", async () => {
+    const { TurnBlock } = await import("./TurnBlock");
+    const shot = "/media?path=%2Ftmp%2Fafter.png";
+    const incidental = "/media?path=%2Ftmp%2Fmentioned.png";
+    const items: TranscriptEntry[] = [
+      toolUse("narr-a", "Bash", { command: "ls" }),
+      {
+        id: "narr-msg",
+        type: "assistant",
+        content: `Here are the screenshots.\n\n![](${shot})`,
+        timestamp: "2026-08-17T09:00:02.000Z",
+        images: [shot, incidental],
+        featuredMedia: [shot],
+      },
+      toolUse("narr-b", "Bash", { command: "ls" }),
+    ];
+    const html = renderToStaticMarkup(
+      React.createElement(TurnBlock, {
+        items,
+        toolResults: new Map([
+          ["use-narr-a", result("narr-a")],
+          ["use-narr-b", result("narr-b")],
+        ]),
+        live: false,
+      }),
+    );
+    const strip = html.slice(html.lastIndexOf("data-featured-media"));
+
+    expect(html).toContain('aria-expanded="false"');
+    expect(strip).toContain(shot);
+    // Only what the marker named: a path that merely turned up stays folded.
+    expect(strip).not.toContain(incidental);
   });
 });

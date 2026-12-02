@@ -1,3 +1,6 @@
+import { popup } from "../../ui/popup-styles";
+import { sx } from "../../ui/sx";
+import * as stylex from "@stylexjs/stylex";
 import {
   forwardRef,
   useEffect,
@@ -6,24 +9,21 @@ import {
   type ComponentPropsWithoutRef,
   type Dispatch,
   type ReactNode,
-  type RefObject,
   type SetStateAction,
 } from "react";
 import { motion } from "motion/react";
-import {
-  composerMenuAnchorLeft,
-  composerMenuIcon,
-  composerMenuItem,
-  composerMenuPopup,
-  composerMenuWidth,
-} from "../../lib/composer-classes";
+import { composer } from "../../ui/composer-styles";
 import { noAutofill } from "../../lib/composer-autofill";
-import { cn } from "../../ui/cn";
+import { media, space } from "../../ui/tokens.stylex";
+import { Textarea } from "../../ui/input";
 import { Button } from "../../ui/button";
-import { MenuShortcut } from "../../ui/menu";
+import { MenuShortcut, MenuLabel } from "../../ui/menu";
+import { ConfirmDialog } from "../../ui/confirm";
 import { Modal } from "../../ui/modal";
 import { composerMorph } from "../../ui/motion";
 import { Tooltip } from "../../ui/tooltip";
+import { ComposerPressButton } from "../../ui/composer-press-button";
+import { PaletteIconButton } from "../../ui/palette-icon-button";
 import {
   IconAtSign,
   IconChecklist,
@@ -35,49 +35,30 @@ import {
 
 export type ComposerMenu = null | "add" | "goal";
 
-type ComposerPressButtonProps = ComponentPropsWithoutRef<"button"> & {
-  onPress: () => void;
-};
-
-export const ComposerPressButton = forwardRef<
-  HTMLButtonElement,
-  ComposerPressButtonProps
->(function ComposerPressButton(
-  { onPress, onTouchEnd, onClick, ...props },
-  ref,
-) {
-  const touchFiredAt = useRef(0);
-  return (
-    <button
-      {...props}
-      ref={ref}
-      onTouchEnd={(event) => {
-        // A rendered Base UI trigger must receive the release to cancel its
-        // long-press timer. Otherwise even a quick tap opens the menu later.
-        onTouchEnd?.(event);
-        const cancelled = event.defaultPrevented;
-        event.preventDefault();
-        touchFiredAt.current = Date.now();
-        // Holding for the menu must not also send the draft on release.
-        if (
-          cancelled ||
-          props.disabled ||
-          event.currentTarget.hasAttribute("data-popup-open")
-        ) {
-          return;
-        }
-        onPress();
-      }}
-      onClick={(event) => {
-        onClick?.(event);
-        if (event.defaultPrevented || Date.now() - touchFiredAt.current < 700) {
-          return;
-        }
-        onPress();
-      }}
-    />
-  );
+const styles = stylex.create({
+  /** Pushes the goal dialog's Save to the right edge. */
+  footerSpacer: { flex: "1 1 0%" },
+  /** `composer-pop-wrap` stays as a hook: the outside-click handler below
+   *  dismisses the menu for any mousedown that isn't inside one. */
+  addWrap: {
+    position: "relative",
+    display: "inline-flex",
+    flexShrink: 0,
+    // The "+" leads the toolbar, the model pill right after it; in the
+    // resting phone pill it opens the row.
+    order: { default: null, [media.phone]: -2 },
+  },
+  addWrapMinimized: { order: 1 },
+  /** The "+" glyph on a phone: 20px in the resting pill, where every circle
+   *  is smaller; expanded it keeps its 22px. */
+  glyphPhoneSm: {
+    width: { default: null, [media.phone]: space.s20 },
+    height: { default: null, [media.phone]: space.s20 },
+  },
 });
+
+/** Re-exported from ui/: the composer's surfaces import it from here. */
+export { ComposerPressButton };
 
 /** Set / update / clear the session goal — a centered dialog on the shared
  *  Modal primitive (Base UI, squircle shell, focus-trapped, exit-animated). */
@@ -110,12 +91,12 @@ export function GoalModal({
           description="Pinned to the session. It rides along with every prompt you send."
         />
 
-        <textarea
+        <Textarea
+          size="lg"
           ref={inputRef}
           aria-label="Goal"
-          className="min-h-[120px] w-full resize-y rounded-lg border border-line-strong bg-surface px-4 py-3.5 text-body leading-relaxed text-fg outline-none"
           value={text}
-          rows={3}
+          rows={5}
           {...noAutofill}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => {
@@ -134,10 +115,9 @@ export function GoalModal({
               Clear goal
             </Button>
           )}
-          <div className="flex-1" />
+          <div {...stylex.props(styles.footerSpacer)} />
           <Button
             variant="primary"
-            className="px-5"
             onClick={() => onSubmit(text.trim() || null)}
             disabled={text.trim() === initial.trim()}
           >
@@ -153,7 +133,8 @@ interface ComposerAddMenuProps {
   menu: ComposerMenu;
   setMenu: Dispatch<SetStateAction<ComposerMenu>>;
   minimized: boolean;
-  addButtonClass: string;
+  /** Placement for the "+" (a PaletteIconButton). */
+  addButtonClass?: string;
   disabled?: boolean;
   canAttach: boolean;
   canAttachFiles: boolean;
@@ -174,10 +155,8 @@ interface ComposerAddMenuProps {
   }) => ReactNode;
   outgoingText: string;
   isSendDisabled: boolean;
-  fileInputRef: RefObject<HTMLInputElement | null>;
   onAttachFiles: () => void;
   onMentionFile: () => void;
-  onAddFiles: (picked: FileList) => Promise<void>;
   onScheduled: () => void;
 }
 
@@ -202,10 +181,8 @@ export function ComposerAddMenu({
   sendMenu,
   outgoingText,
   isSendDisabled,
-  fileInputRef,
   onAttachFiles,
   onMentionFile,
-  onAddFiles,
   onScheduled,
 }: ComposerAddMenuProps) {
   return (
@@ -213,18 +190,18 @@ export function ComposerAddMenu({
       layout="position"
       transition={composerMorph}
       layoutDependency={minimized}
-      // `composer-pop-wrap` stays as a hook: the outside-click handler
-      // above dismisses the menu for any mousedown that isn't inside one.
-      className={cn(
-        "composer-pop-wrap relative inline-flex shrink-0",
-        // Phones pull the model pill to the front of the toolbar, so the
-        // "+" has to lead it; in the resting pill it opens the row.
-        minimized ? "order-1" : "phone:order-[-2]",
-      )}
+      className={`composer-pop-wrap ${
+        stylex.props(styles.addWrap, minimized && styles.addWrapMinimized)
+          .className ?? ""
+      }`}
     >
       <Tooltip label="Attach files and session options">
-        <ComposerPressButton
-          type="button"
+        <PaletteIconButton
+          render={
+            <ComposerPressButton
+              onPress={() => setMenu(menu === "add" ? null : "add")}
+            />
+          }
           // The "+" is a 40px target around a 22px glyph, so aligning
           // its BOX with the composer's padding parks the visible ink
           // 10px further in than the text above it. Pull the button (not
@@ -232,34 +209,41 @@ export function ComposerAddMenu({
           // sits about where the send circle does. The resting pill
           // insets everything by 4px already, so it stays put there.
           className={addButtonClass}
-          onPress={() => setMenu(menu === "add" ? null : "add")}
           disabled={disabled}
           aria-label="Attach files and session options"
           aria-expanded={menu === "add"}
         >
-          <IconPlus size={22} />
-        </ComposerPressButton>
+          <IconPlus
+            size={22}
+            className={
+              minimized
+                ? stylex.props(styles.glyphPhoneSm).className
+                : undefined
+            }
+          />
+        </PaletteIconButton>
       </Tooltip>
       {menu === "add" && (
         <div
-          className={cn(
-            composerMenuPopup,
-            composerMenuWidth,
-            composerMenuAnchorLeft,
+          {...stylex.props(
+            popup.surface,
+            popup.scroll,
+            composer.menu,
+            composer.menuLeft,
           )}
         >
           {canAttach && (
             <ComposerPressButton
               type="button"
-              className={composerMenuItem}
+              {...stylex.props(popup.item, popup.plainItem)}
               onPress={onAttachFiles}
             >
-              <span className={composerMenuIcon}>
-                <IconPaperclip size={22} />
+              <span {...stylex.props(popup.itemGlyph)}>
+                <IconPaperclip size={20} />
               </span>
-              <span className="grow whitespace-nowrap">
+              <MenuLabel>
                 {canAttachFiles ? "Attach files" : "Attach an image"}
-              </span>
+              </MenuLabel>
               {!isPhone && attachChord && (
                 <MenuShortcut>{attachChord}</MenuShortcut>
               )}
@@ -268,13 +252,13 @@ export function ComposerAddMenu({
           {canAttach && mentionEnabled && (
             <ComposerPressButton
               type="button"
-              className={composerMenuItem}
+              {...stylex.props(popup.item, popup.plainItem)}
               onPress={onMentionFile}
             >
-              <span className={composerMenuIcon}>
-                <IconAtSign size={22} />
+              <span {...stylex.props(popup.itemGlyph)}>
+                <IconAtSign size={20} />
               </span>
-              <span className="grow whitespace-nowrap">Reference a file</span>
+              <MenuLabel>Reference a file</MenuLabel>
               {/* Not a chord: typing @ in the field opens the same
                   picker, which is the faster way once you know it.
                   Hidden on phones, where there are no keys to press —
@@ -285,24 +269,22 @@ export function ComposerAddMenu({
           {onSetGoal && (
             <ComposerPressButton
               type="button"
-              className={composerMenuItem}
+              {...stylex.props(popup.item, popup.plainItem)}
               // Opens the goal editor: `menu` is single-valued, so this
               // closes the add menu and opens the modal in one step.
               onPress={() => setMenu("goal")}
               title={goal ? `Goal: ${goal}` : undefined}
             >
-              <span className={composerMenuIcon}>
-                <IconCrosshair size={22} />
+              <span {...stylex.props(popup.itemGlyph)}>
+                <IconCrosshair size={20} />
               </span>
-              <span className="grow whitespace-nowrap">
-                {goal ? "Edit goal" : "Set a goal"}
-              </span>
+              <MenuLabel>{goal ? "Edit goal" : "Set a goal"}</MenuLabel>
             </ComposerPressButton>
           )}
           {onNoteModeChange && (
             <ComposerPressButton
               type="button"
-              className={composerMenuItem}
+              {...stylex.props(popup.item, popup.plainItem)}
               onPress={() => {
                 setMenu(null);
                 onNoteModeChange(!noteMode);
@@ -311,18 +293,18 @@ export function ComposerAddMenu({
                 noteMode ? "Prompt the agent again" : "Only your team sees it"
               }
             >
-              <span className={composerMenuIcon}>
-                <IconNote size={22} />
+              <span {...stylex.props(popup.itemGlyph)}>
+                <IconNote size={20} />
               </span>
-              <span className="grow whitespace-nowrap">
+              <MenuLabel>
                 {noteMode ? "Back to prompting" : "Write a team note"}
-              </span>
+              </MenuLabel>
             </ComposerPressButton>
           )}
           {onPstackModeChange && (
             <ComposerPressButton
               type="button"
-              className={composerMenuItem}
+              {...stylex.props(popup.item, popup.plainItem)}
               onPress={() => {
                 setMenu(null);
                 onPstackModeChange(!pstackMode);
@@ -334,12 +316,12 @@ export function ComposerAddMenu({
                   : "Load the pstack playbooks and skills for every turn"
               }
             >
-              <span className={composerMenuIcon}>
-                <IconChecklist size={22} />
+              <span {...stylex.props(popup.itemGlyph)}>
+                <IconChecklist size={20} />
               </span>
-              <span className="grow whitespace-nowrap">
+              <MenuLabel>
                 {pstackMode ? "Turn off pstack mode" : "Turn on pstack mode"}
-              </span>
+              </MenuLabel>
             </ComposerPressButton>
           )}
           {menuExtra?.({ close: () => setMenu(null) })}
@@ -364,24 +346,6 @@ export function ComposerAddMenu({
           }}
         />
       )}
-      <input
-        ref={fileInputRef}
-        type="file"
-        {...(canAttachFiles
-          ? {}
-          : {
-              accept: noteMode
-                ? "image/png,image/jpeg,image/gif,image/webp"
-                : "image/*",
-            })}
-        multiple
-        hidden
-        onChange={(event) => {
-          if (event.target.files?.length) void onAddFiles(event.target.files);
-          // Reset so picking the same file again still fires onChange.
-          event.target.value = "";
-        }}
-      />
     </motion.div>
   );
 }
@@ -399,29 +363,17 @@ export function StopConfirmModal({
   onOpenChange: (open: boolean) => void;
   onConfirm: () => void;
 }) {
-  const stopRef = useRef<HTMLButtonElement>(null);
   return (
-    <Modal.Root open={open} onOpenChange={onOpenChange}>
-      <Modal.Content
-        initialFocus={stopRef}
-        widthClassName="max-w-[32rem]"
-        className="gap-5 p-7 phone:w-[calc(100vw-1.5rem)] phone:p-6"
-      >
-        <div className="flex flex-col">
-          <Modal.Title className="m-0 text-balance text-section-title font-semibold leading-tight tracking-[-0.01em] text-fg">
-            Stop this response?
-          </Modal.Title>
-          <Modal.Description className="m-0 mt-2 text-pretty text-base font-normal leading-relaxed text-dim">
-            You can ask again or send a follow-up anytime.
-          </Modal.Description>
-        </div>
-        <Modal.Footer className="mt-3 gap-3">
-          <Modal.Close render={<Button size="lg">Keep going</Button>} />
-          <Button ref={stopRef} variant="primary" size="lg" onClick={onConfirm}>
-            Stop
-          </Button>
-        </Modal.Footer>
-      </Modal.Content>
-    </Modal.Root>
+    <ConfirmDialog
+      open={open}
+      onOpenChange={onOpenChange}
+      request={{
+        title: "Stop this response?",
+        description: "You can ask again or send a follow-up anytime.",
+        cancelLabel: "Keep going",
+        confirmLabel: "Stop",
+        onConfirm,
+      }}
+    />
   );
 }

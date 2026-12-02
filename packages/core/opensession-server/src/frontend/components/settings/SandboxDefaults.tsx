@@ -1,9 +1,16 @@
-import { useEffect, useState } from "react";
+import { use, useEffect, useState } from "react";
 import {
+  createSessionApi,
   fetchSandboxStatus,
   saveSandboxDefault,
   type SandboxStatusInfo,
 } from "../../lib/api";
+import { NavigationContext } from "../../hooks/useNavigation";
+import { BASE_PATH } from "../../lib/base";
+import {
+  buildSandboxCachingPrompt,
+  projectSandboxOverrides,
+} from "../../lib/sandbox-setup-prompt";
 import { fetchRepos, type RepoInfo } from "../../lib/api/repos";
 import {
   fetchSandboxLifecycle,
@@ -25,6 +32,18 @@ import {
 import { toast } from "../../ui/toast";
 import { getCurrentUser } from "../UserPicker";
 import { Select, SettingRow } from "./shared";
+import * as stylex from "@stylexjs/stylex";
+import {
+  color,
+  corner,
+  opacity,
+  radius,
+  space,
+  stroke,
+  text,
+  weight,
+} from "../../ui/tokens.stylex";
+import { settingsMedia } from "../../lib/settings.stylex";
 
 type Scope = "workspace" | "personal";
 
@@ -39,9 +58,36 @@ function providerLabel(id: string): string {
   return id;
 }
 
+const DEFAULT_LABEL_KEY = "opensession-sandbox-default-label:";
+
+/** The menu's label the last time the row loaded, or what a new install
+ *  shows: everything on this machine. */
+function readSandboxDefaultLabel(scope: Scope): string {
+  try {
+    const stored = localStorage.getItem(DEFAULT_LABEL_KEY + scope);
+    if (stored) return stored;
+  } catch {
+    // Unreadable storage: fall through to the install default.
+  }
+  return scope === "personal"
+    ? `Organization default · ${providerLabel("none")}`
+    : providerLabel("none");
+}
+
+function rememberSandboxDefaultLabel(scope: Scope, label: string): void {
+  try {
+    if (localStorage.getItem(DEFAULT_LABEL_KEY + scope) !== label)
+      localStorage.setItem(DEFAULT_LABEL_KEY + scope, label);
+  } catch {
+    // Private mode: the next load shows the install default while it loads.
+  }
+}
+
 function SandboxDefaultRow({ scope }: { scope: Scope }) {
   const user = getCurrentUser();
   const [status, setStatus] = useState<SandboxStatusInfo | null>(null);
+  const [repos, setRepos] = useState<RepoInfo[]>([]);
+  const [showOverrides, setShowOverrides] = useState(false);
   const [saving, setSaving] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   useEffect(() => {
@@ -52,17 +98,61 @@ function SandboxDefaultRow({ scope }: { scope: Scope }) {
           errorMessage(error, "Failed to load available sandbox providers"),
         ),
       );
-  }, [user]);
+    if (scope === "workspace") {
+      fetchRepos()
+        .then(setRepos)
+        .catch(() => {});
+    }
+  }, [scope, user]);
 
+  // Remember what the menu says, for the next load's placeholder.
+  useEffect(() => {
+    const defaults = status?.defaults;
+    if (!defaults) return;
+    const workspace = defaults.workspace || "none";
+    const value =
+      scope === "workspace" ? workspace : defaults.personal || "workspace";
+    rememberSandboxDefaultLabel(
+      scope,
+      value === "workspace"
+        ? `Organization default · ${providerLabel(workspace)}`
+        : providerLabel(value),
+    );
+  }, [status, scope]);
+
+  const selectLabel = `${scope === "personal" ? "Personal" : "Workspace"} default environment`;
   if (!status?.defaults) {
+    if (loadError)
+      return (
+        <SettingRow
+          title={scope === "personal" ? "Runs in" : "Default sandbox"}
+          desc={loadError}
+          control={<span {...stylex.props(styles.hint)}>Unavailable</span>}
+        />
+      );
+    // The menu it will be, disabled, showing what it showed last time: a
+    // "Loading…" word in its place was a third of its width, so on a phone
+    // the loaded menu wrapped onto a line of its own and pushed the page
+    // down (see readSandboxDefaultLabel).
+    const pending = readSandboxDefaultLabel(scope);
     return (
       <SettingRow
-        title="Default sandbox"
-        desc={loadError || "Loading available sandbox providers…"}
+        title={scope === "personal" ? "Runs in" : "New sessions run in"}
+        desc={
+          scope === "personal" ? undefined : (
+            <span {...stylex.props(styles.repoText)}>
+              <span>For everyone in the organization.</span>
+            </span>
+          )
+        }
         control={
-          <span className="text-supporting text-faint">
-            {loadError ? "Unavailable" : "Loading…"}
-          </span>
+          <Select
+            label={selectLabel}
+            value="pending"
+            options={[{ value: "pending", label: pending }]}
+            onChange={() => {}}
+            disabled
+          />
         }
       />
     );
@@ -94,7 +184,7 @@ function SandboxDefaultRow({ scope }: { scope: Scope }) {
       ? [
           {
             value: "workspace",
-            label: `Workspace default · ${providerLabel(workspace)}`,
+            label: `Organization default · ${providerLabel(workspace)}`,
           },
         ]
       : []),
@@ -129,18 +219,54 @@ function SandboxDefaultRow({ scope }: { scope: Scope }) {
       });
   }
 
+  const overrides =
+    scope === "workspace"
+      ? projectSandboxOverrides(status.defaults, repos)
+      : [];
+
   return (
     <SettingRow
-      title="New sessions run in"
+      title={scope === "personal" ? "Runs in" : "New sessions run in"}
       desc={
-        scope === "personal"
-          ? "Where your new sessions run. The Sandbox choice in the new session menu overrides this per session."
-          : "Where new sessions run for everyone, and which provider a Sandbox means."
+        scope === "personal" ? undefined : (
+          <span {...stylex.props(styles.repoText)}>
+            <span>For everyone in the organization.</span>
+            {overrides.length > 0 && (
+              <span {...stylex.props(styles.repoTitle)}>
+                <span>
+                  <Button
+                    size="sm"
+                    variant="quiet"
+                    onClick={() => setShowOverrides((open) => !open)}
+                  >
+                    Overridden by {overrides.length}{" "}
+                    {overrides.length === 1 ? "project" : "projects"}
+                  </Button>
+                </span>
+                {showOverrides && (
+                  <span {...stylex.props(styles.chips)}>
+                    {overrides.map((item) => (
+                      <span key={item.repoId} {...stylex.props(styles.chip)}>
+                        <span {...stylex.props(styles.chipLabel)}>
+                          {item.label}
+                        </span>
+                        <span {...stylex.props(styles.chipDot)}>·</span>
+                        <span {...stylex.props(styles.chipValue)}>
+                          {providerLabel(item.provider)}
+                        </span>
+                      </span>
+                    ))}
+                  </span>
+                )}
+              </span>
+            )}
+          </span>
+        )
       }
       control={
-        <div className={saving ? "pointer-events-none opacity-60" : undefined}>
+        <div {...stylex.props(saving ? styles.saving : null)}>
           <Select
-            label={`${scope === "personal" ? "Personal" : "Workspace"} default environment`}
+            label={selectLabel}
             value={value}
             options={options}
             onChange={(next) => void save(next)}
@@ -160,11 +286,14 @@ export function PersonalSandboxDefaultRow() {
  * there, whatever the workspace or a person chose; only the per-session
  * choice in the new session menu beats it.
  */
-function ProjectSandboxDefaults() {
+/** Where each project's sessions and app run, or one project's on its page. */
+export function ProjectSandboxDefaults({ repoId }: { repoId?: string } = {}) {
   const user = getCurrentUser();
+  const navigation = use(NavigationContext);
   const [status, setStatus] = useState<SandboxStatusInfo | null>(null);
   const [repos, setRepos] = useState<RepoInfo[]>([]);
   const [saving, setSaving] = useState<string | null>(null);
+  const [configuringRepo, setConfiguringRepo] = useState<string | null>(null);
   const [lifecycle, setLifecycle] = useState<SandboxLifecycleSettings | null>(
     null,
   );
@@ -211,122 +340,165 @@ function ProjectSandboxDefaults() {
       .finally(() => setSaving(null));
   }
 
+  async function configureWithAgent(repo: RepoInfo) {
+    if (configuringRepo) return;
+    setConfiguringRepo(repo.id);
+    const label = repo.label || repo.id;
+    try {
+      const { id } = await createSessionApi({
+        prompt: buildSandboxCachingPrompt(label),
+        repo: repo.id,
+        mode: "code",
+        user,
+        requestId: crypto.randomUUID(),
+      });
+      if (navigation) {
+        navigation.openSession(id);
+      } else {
+        window.location.assign(
+          `${BASE_PATH}/session/${encodeURIComponent(id)}`,
+        );
+      }
+    } catch (error) {
+      toast(
+        errorMessage(
+          error,
+          "Could not start the Sandbox caching setup session",
+        ),
+        { variant: "error" },
+      );
+      setConfiguringRepo(null);
+    }
+  }
+
   return (
     <>
-      <SettingsGroupLabel>Projects</SettingsGroupLabel>
+      <SettingsGroupLabel>{repoId ? "Sandbox" : "Projects"}</SettingsGroupLabel>
       <SettingCard>
-        {repos.map((repo) => {
-          const value = defaults.repos?.[repo.id] ?? "workspace";
-          // Modal with a GPU is its own choice (`modal:T4`).
-          const unavailable =
-            value !== "workspace" &&
-            value !== "none" &&
-            !providers.includes(splitSandboxChoice(value).provider);
-          const portals = defaults.portals?.[repo.id] ?? "none";
-          const portalsUnavailable =
-            portals !== "none" && !providers.includes(portals);
-          const label = repo.label || repo.id;
-          return (
-            <div key={repo.id}>
-              <SettingRow
-                title={label}
-                desc={
-                  value === "workspace"
-                    ? `Follows the workspace default (${providerLabel(defaults.workspace || "none")}).`
-                    : "Every new session on this project starts here."
-                }
-                control={
-                  <div
-                    className={
-                      saving === `${repo.id}:repo`
-                        ? "pointer-events-none opacity-60"
-                        : undefined
-                    }
-                  >
-                    <Select
-                      label={`${label} default environment`}
-                      value={value}
-                      options={[
-                        { value: "workspace", label: "Workspace default" },
-                        { value: "none", label: "This machine" },
-                        ...(unavailable
-                          ? [
-                              {
-                                value,
-                                label: `${providerLabel(value)} · unavailable`,
-                                disabled: true,
-                              },
-                            ]
-                          : []),
-                        ...sandboxMachineChoices(providers).map((id) => ({
-                          value: id,
-                          label: providerLabel(id),
-                        })),
-                      ]}
-                      onChange={(next) => void save(repo.id, "repo", next)}
-                    />
-                  </div>
-                }
-              />
-              <SettingRow
-                title={`${label} app`}
-                desc={
-                  portals === "none"
-                    ? "Portals start beside the session: on this machine, or in its Sandbox."
-                    : "Sessions on this machine run their Portals in a Sandbox of their own, started with the first Portal and refreshed after every turn."
-                }
-                control={
-                  <div
-                    className={
-                      saving === `${repo.id}:repo-portals`
-                        ? "pointer-events-none opacity-60"
-                        : undefined
-                    }
-                  >
-                    <Select
-                      label={`${label} Portal environment`}
-                      value={portals}
-                      options={[
-                        { value: "none", label: "With the session" },
-                        ...(portalsUnavailable
-                          ? [
-                              {
-                                value: portals,
-                                label: `${providerLabel(portals)} · unavailable`,
-                                disabled: true,
-                              },
-                            ]
-                          : []),
-                        ...providers.map((id) => ({
-                          value: id,
-                          label: providerLabel(id),
-                        })),
-                      ]}
-                      onChange={(next) =>
-                        void save(repo.id, "repo-portals", next)
-                      }
-                    />
-                  </div>
-                }
-              />
-              {lifecycle ? (
+        {repos
+          .filter((repo) => !repoId || repo.id === repoId)
+          .map((repo) => {
+            const value = defaults.repos?.[repo.id] ?? "workspace";
+            // Modal with a GPU is its own choice (`modal:T4`).
+            const unavailable =
+              value !== "workspace" &&
+              value !== "none" &&
+              !providers.includes(splitSandboxChoice(value).provider);
+            const portals = defaults.portals?.[repo.id] ?? "none";
+            const portalsUnavailable =
+              portals !== "none" && !providers.includes(portals);
+            const label = repo.label || repo.id;
+            return (
+              <div key={repo.id}>
                 <SettingRow
-                  title={`${label} setup script`}
+                  title={repoId ? "Sessions run in" : label}
                   desc={
-                    lifecycle.preSetupScripts[repo.id]
-                      ? "Runs before .agents/setup in every new Sandbox. Changing it refreshes the project snapshot."
-                      : "Optional. Set up Sandboxes for this project without committing anything."
+                    value === "workspace"
+                      ? `Follows the organization default (${providerLabel(defaults.workspace || "none")}).`
+                      : "Every new session on this project starts here."
                   }
                   control={
-                    <Button size="sm" onClick={() => setScriptRepo(repo)}>
-                      {lifecycle.preSetupScripts[repo.id] ? "Edit" : "Add"}
-                    </Button>
+                    <div
+                      {...stylex.props(
+                        saving === `${repo.id}:repo` ? styles.saving : null,
+                      )}
+                    >
+                      <Select
+                        label={`${label} default environment`}
+                        value={value}
+                        options={[
+                          { value: "workspace", label: "Organization default" },
+                          { value: "none", label: "This machine" },
+                          ...(unavailable
+                            ? [
+                                {
+                                  value,
+                                  label: `${providerLabel(value)} · unavailable`,
+                                  disabled: true,
+                                },
+                              ]
+                            : []),
+                          ...sandboxMachineChoices(providers).map((id) => ({
+                            value: id,
+                            label: providerLabel(id),
+                          })),
+                        ]}
+                        onChange={(next) => void save(repo.id, "repo", next)}
+                      />
+                    </div>
                   }
                 />
-              ) : null}
-            </div>
-          );
-        })}
+                <SettingRow
+                  title={repoId ? "App runs in" : `${label} app`}
+                  desc={
+                    portals === "none"
+                      ? "Runs beside the session."
+                      : "Runs in its own Sandbox, even for local sessions."
+                  }
+                  control={
+                    <div
+                      {...stylex.props(
+                        saving === `${repo.id}:repo-portals`
+                          ? styles.saving
+                          : null,
+                      )}
+                    >
+                      <Select
+                        label={`${label} Portal environment`}
+                        value={portals}
+                        options={[
+                          { value: "none", label: "With the session" },
+                          ...(portalsUnavailable
+                            ? [
+                                {
+                                  value: portals,
+                                  label: `${providerLabel(portals)} · unavailable`,
+                                  disabled: true,
+                                },
+                              ]
+                            : []),
+                          ...providers.map((id) => ({
+                            value: id,
+                            label: providerLabel(id),
+                          })),
+                        ]}
+                        onChange={(next) =>
+                          void save(repo.id, "repo-portals", next)
+                        }
+                      />
+                    </div>
+                  }
+                />
+                {lifecycle ? (
+                  <SettingRow
+                    title={repoId ? "Setup script" : `${label} setup script`}
+                    desc={
+                      lifecycle.preSetupScripts[repo.id]
+                        ? "Runs before .agents/setup in every new Sandbox. Changing it refreshes the project snapshot."
+                        : "Optional. Set up Sandboxes for this project without committing anything."
+                    }
+                    control={
+                      <div {...stylex.props(styles.actions)}>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          disabled={configuringRepo !== null}
+                          onClick={() => void configureWithAgent(repo)}
+                        >
+                          {configuringRepo === repo.id
+                            ? "Starting…"
+                            : "Configure with agent"}
+                        </Button>
+                        <Button size="sm" onClick={() => setScriptRepo(repo)}>
+                          {lifecycle.preSetupScripts[repo.id] ? "Edit" : "Add"}
+                        </Button>
+                      </div>
+                    }
+                  />
+                ) : null}
+              </div>
+            );
+          })}
       </SettingCard>
       <SandboxScriptDialog
         open={Boolean(scriptRepo)}
@@ -334,7 +506,7 @@ function ProjectSandboxDefaults() {
           if (!open) setScriptRepo(null);
         }}
         title={`${scriptRepo?.label || scriptRepo?.id || ""} setup script`}
-        description="Runs from the checkout right before .agents/setup, once per new Sandbox. Keep secrets in environment settings, not here."
+        description="Runs once per new Sandbox, before .agents/setup. Keep secrets out of it."
         value={
           scriptRepo
             ? (lifecycle?.preSetupScripts[scriptRepo.id] ?? null)
@@ -347,10 +519,7 @@ function ProjectSandboxDefaults() {
         }}
       />
       <SettingsHint>
-        A project set to a Sandbox always starts there, so its app runs in a
-        Sandbox Portal instead of on this server. The per-session choice in the
-        new session menu still wins. A project whose app is set to a Sandbox
-        keeps its sessions on this machine and runs only the app remotely.
+        The choice in the new session menu still wins.
       </SettingsHint>
     </>
   );
@@ -359,17 +528,78 @@ function ProjectSandboxDefaults() {
 export function WorkspaceSandboxDefaults() {
   return (
     <>
-      <SettingsGroupLabel className="mt-0">
+      <SettingsGroupLabel xstyle={styles.firstLabel}>
         Session environment
       </SettingsGroupLabel>
       <SettingCard>
         <SandboxDefaultRow scope="workspace" />
       </SettingCard>
-      <SettingsHint>
-        This machine runs sessions in a worktree on this server. Only tested
-        providers appear here.
-      </SettingsHint>
       <ProjectSandboxDefaults />
     </>
   );
 }
+
+const styles = stylex.create({
+  hint: {
+    // Supporting copy: selectable, as base.css makes .text-supporting.
+    WebkitUserSelect: "text",
+    userSelect: "text",
+    fontSize: text.label,
+    fontWeight: weight.regular,
+    color: color.faint,
+  },
+  repoText: {
+    display: "flex",
+    flexDirection: "column",
+    gap: space.s6,
+  },
+  repoTitle: {
+    display: "flex",
+    flexDirection: "column",
+    gap: space.s4,
+  },
+  chips: {
+    display: "flex",
+    flexWrap: "wrap",
+    gap: space.s6,
+    paddingTop: space.s2,
+  },
+  chip: {
+    display: "inline-flex",
+    alignItems: "center",
+    gap: space.s4,
+    borderRadius: radius.md,
+    borderStyle: "solid",
+    borderWidth: stroke.hairline,
+    borderColor: color.dividerSoft,
+    backgroundColor: color.panelSurface,
+    paddingInline: space.s8,
+    paddingBlock: space.s2,
+    fontSize: text.meta,
+    fontWeight: weight.regular,
+    color: color.fg,
+    ["cornerShape"]: corner.squircle,
+  },
+  chipLabel: {
+    fontWeight: weight.medium,
+  },
+  chipDot: {
+    color: color.faint,
+  },
+  chipValue: {
+    color: color.dim,
+  },
+  saving: {
+    pointerEvents: "none",
+    opacity: opacity.glyphMuted,
+  },
+  actions: {
+    display: "flex",
+    flexWrap: "wrap",
+    alignItems: "center",
+    gap: space.s8,
+  },
+  firstLabel: {
+    marginTop: 0,
+  },
+});

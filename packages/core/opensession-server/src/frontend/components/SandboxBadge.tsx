@@ -1,7 +1,23 @@
+import * as stylex from "@stylexjs/stylex";
+import {
+  color,
+  corner,
+  font,
+  leading,
+  opacity,
+  radius,
+  space,
+  text,
+  weight,
+} from "../ui/tokens.stylex";
+import { runtimePopover } from "../lib/workspace.stylex";
 import React, { use, useCallback, useEffect, useState } from "react";
 import { NavigationContext } from "../hooks/useNavigation";
+import { ListRow } from "../ui/list-row";
 import { Popover } from "../ui/popover";
+import { Button } from "../ui/button";
 import { cn } from "../ui/cn";
+import { Dot, type DotTone } from "../ui/status";
 import {
   fetchSessionSandbox,
   openSandboxDesktop,
@@ -13,6 +29,7 @@ import { errorMessage } from "../lib/error-message";
 import { ApiError } from "../lib/api/request";
 import { sandboxProviderLabel } from "../lib/ready-sandbox-providers";
 import { sandboxSleepSummary, sleepsInLabel } from "../lib/sandbox-sleep";
+import { InlineAlert } from "../ui/state";
 
 type SandboxRef = {
   provider: string;
@@ -28,9 +45,6 @@ type RunnerRef = {
   lifecycle?: "preparing" | "awake" | "offline" | "needs_attention";
   lastLifecycleError?: string;
 };
-
-const actionClass =
-  "flex min-h-10 w-full items-center rounded-md px-2.5 text-left text-xs font-semibold text-dim outline-none transition-[color,background-color,scale] hover:bg-hover hover:text-fg focus-visible:bg-hover focus-visible:text-fg active:scale-[0.96] disabled:pointer-events-none disabled:opacity-45";
 
 /** Live sandbox status + lifecycle controls. The compact trigger remains the
  * old provider badge; opening it resolves provider state without polling every
@@ -77,49 +91,56 @@ export function SandboxBadge({
           : runner.lifecycle === "needs_attention"
             ? "Needs attention"
             : "Preparing";
-    const dot =
+    const dot: DotTone =
       runner.lifecycle === "awake"
-        ? "bg-green"
+        ? "green"
         : runner.lifecycle === "offline" ||
             runner.lifecycle === "needs_attention"
-          ? "bg-faint"
-          : "bg-yellow";
+          ? "faint"
+          : "yellow";
+    // The state dot leads the runner glyph inside the Button's icon slot.
+    const runnerGlyph = (
+      <span {...stylex.props(styles.glyph)}>
+        <Dot tone={dot} />
+        <IconConnections size={20} />
+      </span>
+    );
     return (
       <Popover.Root open={open} onOpenChange={setOpen}>
         <Popover.Trigger
-          className="flex h-8 flex-none items-center gap-1.5 rounded-md border border-line bg-surface px-2 text-meta font-medium text-dim outline-none transition-[color,background-color,border-color,scale] hover:border-line-strong hover:text-fg focus-visible:border-line-strong active:scale-[0.96]"
-          aria-label={`Runner · ${runner.name} · ${label}`}
-        >
-          <span className={cn("size-2 rounded-full", dot)} aria-hidden="true" />
-          <IconConnections size={20} className="text-faint" />
-          <span>{runner.name}</span>
-        </Popover.Trigger>
+          render={
+            <Button
+              variant="default"
+              size="md"
+              iconTone="full"
+              icon={runnerGlyph}
+              aria-label={`Runner · ${runner.name} · ${label}`}
+            >
+              {runner.name}
+            </Button>
+          }
+        />
         <Popover.Popup
           side="bottom"
           align="start"
           initialFocus
-          className="w-[300px] p-2.5"
+          xstyle={[styles.popup]}
         >
-          <div className="px-2 pb-2 pt-1">
-            <div className="flex items-center gap-2 text-xs font-semibold text-fg">
-              <span className={cn("size-2 rounded-full", dot)} />
+          <div {...stylex.props(styles.summary)}>
+            <div {...stylex.props(styles.heading)}>
+              <Dot tone={dot} />
               <span>{label}</span>
-              <span className="ml-auto font-medium text-faint">Runtime</span>
+              <span {...stylex.props(styles.runtime)}>Runtime</span>
             </div>
-            <div className="mt-1 text-meta text-dim">
-              Runner · trusted machine
-            </div>
-            <div
-              className="mt-1 truncate font-mono text-meta text-faint"
-              title={runner.workspacePath}
-            >
+            <div {...stylex.props(styles.detail)}>Runner · trusted machine</div>
+            <div {...stylex.props(styles.path)} title={runner.workspacePath}>
               {runner.workspacePath}
             </div>
           </div>
           {runner.lastLifecycleError ? (
-            <div className="px-2 py-1.5 text-meta font-medium text-red">
+            <InlineAlert appearance="plain" xstyle={styles.alert}>
               {runner.lastLifecycleError}
-            </div>
+            </InlineAlert>
           ) : null}
         </Popover.Popup>
       </Popover.Root>
@@ -147,12 +168,12 @@ export function SandboxBadge({
     waking: "Waking",
     needs_attention: "Needs attention",
   };
-  const dot =
+  const dot: DotTone =
     lifecycle === "awake"
-      ? "bg-green"
+      ? "green"
       : lifecycle === "sleeping" || lifecycle === "waking"
-        ? "bg-yellow"
-        : "bg-faint";
+        ? "yellow"
+        : "faint";
 
   const checkpointAge = (() => {
     const at = status?.checkpoint?.at;
@@ -241,59 +262,66 @@ export function SandboxBadge({
       });
   }
 
+  // The state dot leads the sandbox glyph inside the Button's icon slot.
+  const sandboxGlyph = (
+    <span {...stylex.props(styles.glyph)}>
+      <Dot tone={dot} />
+      <IconBox size={20} />
+    </span>
+  );
   return (
     <Popover.Root open={open} onOpenChange={setOpen}>
       <Popover.Trigger
-        className="flex h-8 flex-none items-center gap-1.5 rounded-md border border-line bg-surface px-2 text-meta font-medium text-dim outline-none transition-[color,background-color,border-color,scale] hover:border-line-strong hover:text-fg focus-visible:border-line-strong active:scale-[0.96]"
-        data-testid="sandbox-badge"
-        aria-label={`${sandboxProviderLabel(sandbox.provider)} Sandbox · ${lifecycleLabel[lifecycle]}`}
-      >
-        <span className={cn("size-2 rounded-full", dot)} aria-hidden="true" />
-        <IconBox size={20} className="text-faint" />
-        <span>{sandboxProviderLabel(sandbox.provider)}</span>
-      </Popover.Trigger>
+        render={
+          <Button
+            variant="default"
+            size="md"
+            iconTone="full"
+            icon={sandboxGlyph}
+            data-testid="sandbox-badge"
+            aria-label={`${sandboxProviderLabel(sandbox.provider)} Sandbox · ${lifecycleLabel[lifecycle]}`}
+          >
+            {sandboxProviderLabel(sandbox.provider)}
+          </Button>
+        }
+      />
       <Popover.Popup
         side="bottom"
         align="start"
         initialFocus
-        className="w-[300px] p-2.5"
+        xstyle={[styles.popup]}
       >
-        <div className="px-2 pb-2 pt-1">
-          <div className="flex items-center gap-2 text-xs font-semibold text-fg">
-            <span className={cn("size-2 rounded-full", dot)} />
+        <div {...stylex.props(styles.summary)}>
+          <div {...stylex.props(styles.heading)}>
+            <Dot tone={dot} />
             <span>{lifecycleLabel[lifecycle]}</span>
-            <span className="ml-auto font-medium text-faint">Runtime</span>
+            <span {...stylex.props(styles.runtime)}>Runtime</span>
           </div>
-          <div className="mt-1 text-meta text-dim">
+          <div {...stylex.props(styles.detail)}>
             {sandboxSleepSummary(sandbox.provider)}
           </div>
           {(lifecycle === "preparing" || lifecycle === "waking") &&
           status?.lifecycleNote ? (
-            <div className="mt-1 text-meta text-faint">
-              {status.lifecycleNote}
-            </div>
+            <div {...stylex.props(styles.note)}>{status.lifecycleNote}</div>
           ) : null}
           {lifecycle === "awake" && sleepsIn ? (
-            <div className="mt-1 text-meta text-faint">{sleepsIn}</div>
+            <div {...stylex.props(styles.note)}>{sleepsIn}</div>
           ) : null}
           {lifecycle === "awake" && status ? (
-            <div className="mt-1 text-meta text-faint">
+            <div {...stylex.props(styles.note)}>
               {status.agentConnected
                 ? "Connected through the Sandbox agent"
                 : `Commands go through the ${sandboxProviderLabel(sandbox.provider)} API`}
             </div>
           ) : null}
           {status?.cwd ? (
-            <div
-              className="mt-1 truncate font-mono text-meta text-faint"
-              title={status.cwd}
-            >
+            <div {...stylex.props(styles.path)} title={status.cwd}>
               {status.cwd}
             </div>
           ) : null}
           {status ? (
             <div
-              className="mt-1 text-meta text-faint"
+              {...stylex.props(styles.note)}
               title={
                 status.checkpoint
                   ? `Checkpoint ${status.checkpoint.commit.slice(0, 12)} on ${status.checkpoint.branch}, saved to origin`
@@ -307,71 +335,161 @@ export function SandboxBadge({
           ) : null}
         </div>
         {lifecycle === "awake" && status?.canDesktop ? (
-          <button
-            className={actionClass}
+          <ListRow
+            align="center"
+            {...stylex.props(styles.action)}
             disabled={Boolean(working)}
             onClick={() => void openDesktop()}
           >
             {working === "desktop" ? "Opening desktop…" : "Open desktop"}
-          </button>
+          </ListRow>
         ) : null}
         {lifecycle === "awake" && status?.canPause ? (
-          <button
-            className={actionClass}
+          <ListRow
+            align="center"
+            {...stylex.props(styles.action)}
             disabled={Boolean(working || status.busy)}
             onClick={() => void act("pause")}
           >
             {working === "pause" ? "Sleeping…" : "Sleep sandbox"}
-          </button>
+          </ListRow>
         ) : null}
         {(lifecycle === "sleeping" || lifecycle === "needs_attention") &&
         status?.canResume ? (
-          <button
-            className={actionClass}
+          <ListRow
+            align="center"
+            {...stylex.props(styles.action)}
             disabled={Boolean(working)}
             onClick={() => void act("resume")}
           >
             {working === "resume" ? "Waking…" : "Wake sandbox"}
-          </button>
+          </ListRow>
         ) : null}
         {lifecycle === "awake" ? (
-          <button
-            className={actionClass}
+          <ListRow
+            align="center"
+            {...stylex.props(styles.action)}
             disabled={Boolean(working || status?.busy)}
             onClick={() => void act("checkpoint")}
           >
             {working === "checkpoint" ? "Saving…" : "Save checkpoint now"}
-          </button>
+          </ListRow>
         ) : null}
         {status?.materialized !== false || state !== "gone" ? (
-          <button
-            className={cn(
-              actionClass,
-              status?.checkpoint ? undefined : "text-red hover:text-red",
+          <ListRow
+            align="center"
+            {...stylex.props(
+              styles.action,
+              !status?.checkpoint && styles.destructive,
             )}
             disabled={Boolean(working || status?.busy)}
             onClick={() => void act("recreate")}
           >
             {working === "recreate" ? "Rebuilding…" : "Rebuild sandbox"}
-          </button>
+          </ListRow>
         ) : null}
         {status?.logs?.setup || status?.logs?.resume ? (
-          <details className="mt-1 rounded-md bg-surface px-2.5 py-2 text-meta text-dim">
-            <summary className="cursor-pointer font-semibold text-fg">
+          <details {...stylex.props(styles.logs)}>
+            <summary {...stylex.props(styles.logsSummary)}>
               Lifecycle logs
             </summary>
-            <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap font-mono text-meta leading-relaxed">
+            <pre {...stylex.props(styles.logsBody)}>
               {status.logs.setup ? `setup\n${status.logs.setup}` : ""}
               {status.logs.resume ? `\nresume\n${status.logs.resume}` : ""}
             </pre>
           </details>
         ) : null}
         {status?.lastLifecycleError || error ? (
-          <div className="px-2 py-1.5 text-meta font-medium text-red">
+          <InlineAlert appearance="plain" xstyle={styles.alert}>
             {status?.lastLifecycleError || error}
-          </div>
+          </InlineAlert>
         ) : null}
       </Popover.Popup>
     </Popover.Root>
   );
 }
+
+const styles = stylex.create({
+  popup: { width: runtimePopover.width, padding: space.s10 },
+  alert: { paddingInline: space.s8, paddingBlock: space.s6 },
+  // The popover's actions are popup rows, so they are ListRows: the label
+  // centred, dimmed while another action runs.
+  action: {
+    fontSize: text.label,
+    pointerEvents: { default: null, ":disabled": "none" },
+    opacity: { default: null, ":disabled": opacity.glyphResting },
+  },
+  destructive: { color: color.red },
+  glyph: {
+    display: "flex",
+    alignItems: "center",
+    gap: space.s6,
+  },
+  summary: {
+    paddingInline: space.s8,
+    paddingTop: space.s4,
+    paddingBottom: space.s8,
+  },
+  heading: {
+    display: "flex",
+    alignItems: "center",
+    gap: space.s8,
+    fontSize: text.label,
+    lineHeight: leading.small,
+    fontWeight: weight.strong,
+    color: color.fg,
+  },
+  runtime: {
+    marginLeft: "auto",
+    fontWeight: weight.medium,
+    color: color.faint,
+  },
+  detail: {
+    marginTop: space.s4,
+    fontSize: text.meta,
+    fontWeight: weight.regular,
+    color: color.dim,
+  },
+  path: {
+    marginTop: space.s4,
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+    fontFamily: font.mono,
+    fontSize: text.meta,
+    fontWeight: weight.regular,
+    color: color.faint,
+  },
+  note: {
+    marginTop: space.s4,
+    fontSize: text.meta,
+    fontWeight: weight.regular,
+    color: color.faint,
+  },
+  logs: {
+    marginTop: space.s4,
+    borderRadius: radius.md,
+    backgroundColor: color.page,
+    paddingInline: space.s10,
+    paddingBlock: space.s8,
+    fontSize: text.meta,
+    fontWeight: weight.regular,
+    color: color.dim,
+    ["cornerShape"]: corner.squircle,
+  },
+  logsSummary: {
+    cursor: "pointer",
+    fontWeight: weight.strong,
+    color: color.fg,
+  },
+  logsBody: {
+    marginTop: space.s8,
+    maxHeight: runtimePopover.logsHeight,
+    overflow: "auto",
+    fontFamily: font.mono,
+    fontSize: text.meta,
+    fontWeight: weight.regular,
+    lineHeight: leading.relaxed,
+    whiteSpace: "pre-wrap",
+  },
+});

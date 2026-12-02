@@ -1,3 +1,13 @@
+import * as stylex from "@stylexjs/stylex";
+import { classString as sx } from "../ui/sx";
+import { appHeaderStyles as h } from "../ui/app-header-styles";
+import { titlePillMarker } from "../ui/markers.stylex";
+import { cn } from "../ui/cn";
+import { color, layer, media, motion } from "../ui/tokens.stylex";
+import { headerScale } from "./shell.stylex";
+
+const phone = <T>(value: T) => ({ default: null, [media.phone]: value });
+
 /**
  * The phone top bar — one iOS-style nav bar, and everything that rides in it.
  *
@@ -11,23 +21,15 @@
  *
  * Two class names survive as bare hooks, carrying no styling of their own:
  *
- * - `app-header-overlay` — the only marker of "the bar is floating over this
- *   route". Two other modules read it from outside this tree:
- *   `lib/app-shell-classes.ts` zeroes `--pane-header-h` with
- *   `.app:not(:has(.app-header-overlay))`, and `lib/session-tab-classes.ts`
- *   offsets the docked tab strip with `.app:has(.app-header-overlay)`. Drop
- *   the name and the transcript's top inset and the tab strip both break, in
- *   opposite directions.
+ * - `app-header-overlay` — the marker of "the bar is floating over this
+ *   route" on the bar itself. The pane reads the same fact off the app root,
+ *   `.app[data-header-overlay]`, which AppMobileHeader sets beside it
+ *   (`lib/app-shell-classes.ts` zeroes `--pane-header-h` without it). Never
+ *   read it with `.app:has(.app-header-overlay)`: a non-subject `:has()`
+ *   restyles the whole page on every DOM change, keystrokes included.
  * - `app-header-actions` — `lib/session-viewer-classes.ts` flattens the
  *   session header into the bar through `[.app-header-actions_&]` when
  *   SessionViewer portals it in here.
- *
- * `header-sessionbar` is kept on the markup too, but only as prose insurance:
- * nothing selects it any more (the `flex-shrink` fixes it used to carry are
- * folded into `ui/status.tsx`'s PulseDot, and its `.repo-tile` rule matched
- * nothing once the tile moved to the pill's leading slot). It can go with the
- * two stale comments that still name it, in `ui/status.tsx` and
- * `components/RepoTile.tsx`.
  *
  * Everything below is `phone:`-scoped wherever the rule it replaces lived in
  * the `max-width: 720px` block, even on elements that only ever render inside
@@ -45,10 +47,6 @@
  * keeps a small gap on a flat-top device while a notched one still gets its
  * full safe-area inset.
  */
-const APP_HEADER_BASE =
-  "hidden h-[var(--header-h)] shrink-0 items-center justify-between bg-sidebar " +
-  "px-4 pt-[env(safe-area-inset-top,0px)] pb-0 " +
-  "phone:flex phone:px-3 phone:pt-[max(env(safe-area-inset-top,0px),8px)]";
 
 /**
  * Pushed pages (a session, a PR…): the band itself goes invisible so its
@@ -59,7 +57,6 @@ const APP_HEADER_BASE =
  * draws a border on this element (no rule in base.css or here targets it), so
  * that declaration only ever moved a computed value; it is not carried over.
  */
-const APP_HEADER_DETAIL = "phone:bg-transparent";
 
 /**
  * Home, Feed, and a session: the bar floats over the content instead of
@@ -83,56 +80,167 @@ const APP_HEADER_DETAIL = "phone:bg-transparent";
  * SessionViewer can still collapse lower chat chrome while reading, but this
  * navigation bar stays pinned so Back and its actions never scroll away.
  */
-const APP_HEADER_OVERLAY =
-  "app-header-overlay " +
-  "phone:fixed phone:inset-x-0 phone:top-0 phone:z-40 phone:bg-transparent " +
-  "phone:pointer-events-none phone:*:pointer-events-auto " +
-  "phone:before:absolute phone:before:inset-x-0 phone:before:top-0 " +
-  "phone:before:bottom-auto phone:before:z-[-1] phone:before:h-[calc(100%+30px)] " +
-  "phone:[.app:has(.session-tabs)_&]:before:h-full " +
-  "phone:before:pointer-events-none phone:before:content-[''] " +
-  // The fade is thinned deliberately. It used to be SOLID `--bg` for its first
-  // half, which is exactly the band the controls sit in, so each control was
-  // backed by an opaque plate of the page colour and had nothing to be
-  // translucent against. Full strength survives only across the status-bar
-  // strip, where the clock has to stay legible; from there down the blur is
-  // what does the work, which is how an iOS scroll edge behaves.
-  "phone:before:[background:linear-gradient(to_bottom,var(--bg)_0%,color-mix(in_srgb,var(--bg)_55%,transparent)_52%,color-mix(in_srgb,var(--bg)_18%,transparent)_78%,transparent_100%)] " +
-  "phone:before:backdrop-blur-[20px] phone:before:backdrop-saturate-[1.4] " +
-  "phone:before:[-webkit-mask-image:linear-gradient(to_bottom,#000_0%,#000_62%,transparent_100%)] " +
-  "phone:before:[mask-image:linear-gradient(to_bottom,#000_0%,#000_62%,transparent_100%)]";
+const styles = stylex.create({
+  overlay: {
+    position: phone("fixed"),
+    insetInline: phone(0),
+    top: phone(0),
+    zIndex: phone(layer.chrome),
+    backgroundColor: phone(color.transparent),
+    pointerEvents: phone("none"),
+    "::before": {
+      content: phone('""'),
+      position: "absolute",
+      insetInline: 0,
+      top: 0,
+      bottom: "auto",
+      zIndex: -1,
+      // With the docked tab strip present, the edge stops at the header so
+      // it cannot wash over the tab labels, which carry their own glass.
+      height: {
+        default: headerScale.scrollEdgeReach,
+        ":is(.app[data-session-tabs] *)": "100%",
+      },
+      pointerEvents: "none",
+      // The fade is thinned deliberately. It used to be SOLID `--bg` for its
+      // first half, which is exactly the band the controls sit in, so each
+      // control was backed by an opaque plate of the page colour and had
+      // nothing to be translucent against. Full strength survives only
+      // across the status-bar strip, where the clock has to stay legible;
+      // from there down the blur does the work, as an iOS scroll edge does.
+      //
+      // The fade is the colour of the page it floats over (`--scroll-edge`),
+      // not always `--bg`: the home list is the sidebar grey, and a white
+      // fade over it read as a lighter band behind the bar.
+      backgroundImage: headerScale.scrollEdgeFade,
+      backdropFilter: headerScale.scrollEdgeBlur,
+      WebkitBackdropFilter: headerScale.scrollEdgeBlur,
+      maskImage: headerScale.scrollEdgeMask,
+      WebkitMaskImage: headerScale.scrollEdgeMask,
+    },
+  },
+  /** The bar's own children take back the taps the floating bar lets through
+   *  to the content between them. */
+  overlayChild: { pointerEvents: phone("auto") },
+  /** The root page is the sidebar list, so its scroll edge is sidebar grey. */
+  overlayRoot: { "--scroll-edge": phone(color.sidebar) },
+  /**
+   * Archived keeps Search at the phone's bottom edge. While that field is
+   * focused, the controls recede and the page rises into their space. Both
+   * directions are transitions so a quick focus change reverses from its
+   * current position instead of restarting. Archived also keeps the shadow
+   * inside the bar: 16px above and below the controls when there is no
+   * status-bar safe area.
+   */
+  archivedSearch: {
+    height: {
+      default: null,
+      [media.phone]: {
+        default: headerScale.archivedHeight,
+        ":is(body.kb-open *)": 0,
+      },
+    },
+    paddingTop: {
+      default: null,
+      [media.phone]: {
+        default: headerScale.archivedPadTop,
+        ":is(body.kb-open *)": 0,
+      },
+    },
+    pointerEvents: {
+      default: null,
+      [media.phone]: { default: null, ":is(body.kb-open *)": "none" },
+    },
+    opacity: {
+      default: null,
+      [media.phone]: { default: null, ":is(body.kb-open *)": 0 },
+    },
+    transform: {
+      default: null,
+      [media.phone]: {
+        default: null,
+        ":is(body.kb-open *)": headerScale.archivedRecede,
+      },
+    },
+    transitionProperty: {
+      default: null,
+      [media.phone]: {
+        default: "height, padding-top, opacity, transform",
+        [media.reducedMotion]: "none",
+      },
+    },
+    transitionDuration: phone(motion.standard),
+    transitionTimingFunction: phone(motion.ease),
+  },
+  leading: { flexShrink: 0 },
+
+  /** A floating control's glyph, sized from the control. */
+  controlGlyph: {
+    width: phone(headerScale.controlGlyph),
+    height: phone(headerScale.controlGlyph),
+    flexShrink: phone(0),
+  },
+  /** Back's chevron, larger, with an optical nudge left. */
+  backGlyph: {
+    width: phone(headerScale.backGlyph),
+    height: phone(headerScale.backGlyph),
+    flexShrink: phone(0),
+    marginLeft: phone(headerScale.backNudge),
+  },
+  /** The agent mark after a session's name. */
+  agentMark: { flexShrink: 0, color: color.faint },
+});
 
 /**
  * The bar's three faces, assembled so that only one of them is ever on the
- * markup. That is not tidiness: `position` is a single Tailwind utility group,
- * so a `phone:relative` and a `phone:fixed` on one element are resolved by the
- * order Tailwind EMITS them (static, fixed, absolute, relative, sticky) rather
- * than the order they were written — `relative` wins, and the floating bar
- * silently drops back into flow. The stylesheet this replaces got the opposite
- * answer for free, by source order. So the in-flow face and the floating face
- * each spell their own position, and the caller picks one.
+ * markup. That is not tidiness: two class strings that each set `position`
+ * on one element are resolved by stylesheet order rather than the order they
+ * were written, so the floating bar could silently drop back into flow. So
+ * the in-flow face and the floating face each spell their own position, and
+ * the caller picks one.
  *
  * `detail`: a pushed page with no chrome band. `floating`: home, Feed, or a
  * session, out of flow over the scrolling content.
  */
-export function appHeader({
-  detail,
-  floating,
-}: {
+type AppHeaderFace = {
   detail: boolean;
   floating: boolean;
-}): string {
+  archivedSearch?: boolean;
+};
+
+/**
+ * The bar's look for its face, as the StyleX TopBar merges after its own in
+ * one call: the detail face's transparent fill and the Archived bar's height
+ * beat the bar's own, and the bar's `display: none` on desktop beats
+ * TopBar's flex.
+ */
+export function appHeaderStyle({
+  detail,
+  floating,
+  archivedSearch = false,
+}: AppHeaderFace) {
   return [
-    APP_HEADER_BASE,
-    floating ? APP_HEADER_OVERLAY : "phone:relative",
-    detail ? APP_HEADER_DETAIL : "",
-  ]
-    .filter(Boolean)
-    .join(" ");
+    h.bar,
+    !floating && h.inFlow,
+    detail && h.detail,
+    floating && styles.overlay,
+    floating && !detail && styles.overlayRoot,
+    archivedSearch && styles.archivedSearch,
+  ];
 }
 
-/** Leading slot: the brand on the root page, the Back bubble on a pushed one. */
-export const APP_HEADER_LEFT = "flex shrink-0 items-center gap-2";
+/** The same as one class string. `app-header-overlay` is the hook for "the
+ *  bar floats over this route" (see the module note). */
+export function appHeader(face: AppHeaderFace): string {
+  return cn(face.floating && "app-header-overlay", sx(appHeaderStyle(face)));
+}
+
+/** One of the bar's own children: the leading slot, the title pill and the
+ *  actions take their taps back from a floating bar. */
+export const APP_HEADER_CHILD = sx(styles.overlayChild);
+export const APP_HEADER_LEADING = sx(styles.leading, styles.overlayChild);
+/** The agent mark after a session's name in the title pill. */
+export const HEADER_TITLE_AGENT = sx(styles.agentMark);
 
 /**
  * What every floating control in this bar is made of: a thinned fill over a
@@ -148,45 +256,45 @@ export const APP_HEADER_LEFT = "flex shrink-0 items-center gap-2";
  * base.css collapses the fill back to an opaque `--bg` where the browser has no
  * backdrop-filter at all, and for reduced transparency.
  */
-export const MOBILE_CONTROL_GLASS_EFFECTS =
-  "phone:[backdrop-filter:var(--mobile-header-control-blur)] " +
-  "phone:[-webkit-backdrop-filter:var(--mobile-header-control-blur)]";
+export const MOBILE_CONTROL_GLASS_EFFECTS = sx(h.glassEffects);
 
-export const MOBILE_CONTROL_GLASS =
-  "phone:bg-[var(--mobile-header-control-surface)] " +
-  MOBILE_CONTROL_GLASS_EFFECTS;
+export const MOBILE_CONTROL_GLASS = sx(h.glassEffects, h.glassFill);
 
 /**
  * One circular mobile top-bar control: Back, More and future page actions all
  * share this material, size, neutral ink and press response. `rounded-full`,
- * not `rounded-[999px]`, keeps the platform's true-circle toolbar shape.
+ * not `rounded-capsule`, keeps the platform's true-circle toolbar shape.
  */
-export const MOBILE_TOP_BAR_CONTROL =
-  "phone:m-0 phone:inline-flex phone:size-11 phone:min-h-11 phone:items-center phone:justify-center " +
-  `phone:rounded-full phone:border phone:border-[color:var(--mobile-header-control-border)] ${MOBILE_CONTROL_GLASS} phone:p-0 ` +
-  "phone:text-fg phone:shadow-[var(--mobile-header-control-shadow)] " +
-  "phone:cursor-pointer phone:touch-manipulation " +
-  "phone:[-webkit-tap-highlight-color:transparent] " +
-  "phone:[transition-property:opacity] phone:duration-[var(--dur)] " +
-  "phone:ease-[var(--ease)] phone:active:scale-100 phone:active:opacity-40 phone:active:duration-0 " +
-  "phone:[&_svg]:size-[26px] phone:[&_svg]:shrink-0";
+export const MOBILE_TOP_BAR_CONTROL = sx(
+  h.control,
+  h.capsule,
+  h.glassEffects,
+  h.glassFill,
+);
+/** The glyph inside one: ui/top-bar hands it to the control's icon, after
+ *  any strip around it has set its own (ui/control-scale `IconStyle`). */
+export const mobileTopBarGlyph = styles.controlGlyph;
 
-/** Back adds only its PWA hook and the chevron's optical left nudge. */
-export const MOBILE_BACK =
-  `pwa-header-back ${MOBILE_TOP_BAR_CONTROL} ` +
-  "phone:[&_svg]:size-[34px] phone:[&_svg]:-ml-px";
+/** Back is the plain control; its chevron (below) takes the size and the
+ *  optical left nudge. */
+export const MOBILE_BACK = MOBILE_TOP_BAR_CONTROL;
+export const MOBILE_BACK_GLYPH = sx(styles.backGlyph);
 
 /**
  * Live connection dot on the organization mark in the sidebar selector. It
  * rides a relative wrapper because the tile itself can clip its image. The
- * colour is set inline from the socket state.
+ * colour is set inline from the socket state. Its ring is transparent: pair
+ * it with APP_LOGO_STATUS_CUTOUT on the mark so the surface behind shows.
  */
-export const APP_LOGO_STATUS =
-  "absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full border-2 border-raised";
+export const APP_LOGO_STATUS = sx(h.logoStatus);
+
+/** The notch in the organization mark that the status dot sits in. */
+export const APP_LOGO_STATUS_CUTOUT = sx(h.logoStatusCutout);
 
 /**
- * The title pill on a pushed page: the repo tile leads, then the name over a
- * model · cost subtitle, in a capsule that matches the Back bubble beside it.
+ * The title pill on a pushed page: the repo tile leads, then the name, in a
+ * capsule that matches the Back bubble beside it. Model and usage stay with
+ * the composer.
  *
  * This replaces two rules — a centred, absolutely-positioned `.app-header-title`
  * and the `.app-header-detail` override that turned it into this pill. The
@@ -195,145 +303,70 @@ export const APP_LOGO_STATUS =
  * folded in here (the flex box and `text-fg`); its `bottom: 0` did not, being
  * inert on a statically-positioned element.
  *
- * `rounded-full` rather than `rounded-[999px]`: the rule set no `corner-shape`,
+ * `rounded-full` rather than `rounded-capsule`: the rule set no `corner-shape`,
  * so this capsule is a round one. Both radii clamp to the same half-height
  * anyway; spelling it `999px` would hand it a squircle it never had.
  */
-export const HEADER_TITLE_PILL =
-  "phone:flex phone:min-h-11 phone:flex-[0_1_auto] phone:min-w-0 phone:items-center " +
-  "phone:justify-start phone:gap-[9px] phone:ml-2 phone:mr-auto " +
-  "phone:py-[5px] phone:pr-4 phone:pl-[11px] " +
-  `phone:rounded-full phone:border phone:border-[color:var(--mobile-header-control-border)] ${MOBILE_CONTROL_GLASS} ` +
-  "phone:shadow-[var(--mobile-header-control-shadow)] phone:text-fg " +
-  "phone:pointer-events-auto";
-
-/** Center a plain page title independently of the leading and trailing controls. */
-export const HEADER_TITLE_PILL_CENTERED =
-  "phone:absolute phone:left-1/2 phone:ml-0 phone:mr-0 phone:[transform:translateX(-50%)]";
+export const HEADER_TITLE_PILL = sx(
+  styles.overlayChild,
+  h.titlePill,
+  h.capsule,
+  h.glassEffects,
+  h.glassFill,
+);
 
 /**
- * Archived keeps Search at the phone's bottom edge. While that field is
- * focused, the controls recede and the page rises into their space. Both
- * directions are transitions so a quick focus change reverses from its current
- * position instead of restarting. Overflow stays visible while resting so the
- * floating controls' shadows can extend below the header box. Archived also
- * keeps the shadow inside the bar: 16px above and below the controls when
- * there is no status-bar safe area.
+ * The title pill with its optional faces, merged in ONE StyleX call: the
+ * centred face's zero margin has to beat the pill's own, and two separate
+ * class strings for the same property would leave that to stylesheet order.
  */
-export const ARCHIVED_SEARCH_HEADER =
-  "phone:h-[calc(max(env(safe-area-inset-top,0px),16px)+60px)]! " +
-  "phone:pt-[max(env(safe-area-inset-top,0px),16px)]! " +
-  "phone:transition-[height,padding-top,opacity,transform] " +
-  "phone:duration-[var(--dur)] phone:ease-[var(--ease)] " +
-  "phone:[body.kb-open_&]:h-0! phone:[body.kb-open_&]:pt-0! " +
-  "phone:[body.kb-open_&]:pointer-events-none phone:[body.kb-open_&]:opacity-0 " +
-  "phone:[body.kb-open_&]:[transform:translateY(-8px)] motion-reduce:transition-none";
-
-/**
- * The pill on a page that names itself, which is every page but a session: it
- * is not there until that name has scrolled up under the bar, and then it is.
- * The iOS large title, on the surface the pattern comes from. `data-shown` is
- * set by hooks/useLargeTitle.ts.
- *
- * The whole lozenge fades, not just the word inside it. This one is a floating
- * pill rather than a band across the top, so an empty one is a blank white
- * capsule sitting in the header with nothing in it, which is worse than the
- * duplicate title it was there to avoid.
- */
-export const HEADER_TITLE_PILL_FADE =
-  "phone:translate-y-1 phone:opacity-0 phone:transition-[opacity,translate] " +
-  "phone:data-[shown]:translate-y-0 phone:data-[shown]:opacity-100";
-
-/**
- * On a session the pill is the tap target for the settings menu, and the name
- * dims on press to say so. The group name is what carries that press down to
- * the name; it is only on the markup when the pill is actually tappable, so
- * the plain title can't dim on a stray press.
- */
-export const HEADER_TITLE_PILL_TAPPABLE =
-  `${HEADER_TITLE_PILL} group/titlepill ` +
-  "phone:cursor-pointer phone:[-webkit-tap-highlight-color:transparent]";
+export function headerTitlePill({
+  tappable,
+  fade,
+  centered,
+}: {
+  tappable: boolean;
+  fade: boolean;
+  centered: boolean;
+}): string {
+  return sx(
+    styles.overlayChild,
+    h.titlePill,
+    h.capsule,
+    h.glassEffects,
+    h.glassFill,
+    tappable && h.titlePillTappable,
+    tappable && titlePillMarker,
+    fade && h.titlePillFade,
+    centered && h.titlePillCentered,
+  );
+}
 
 /**
  * Leading repo tile — a fixed square spanning both text rows. It is filled by
  * SessionViewer's portal, so it hides while empty rather than holding open the
  * pill's 9px gap in front of a name that has no tile yet.
  */
-export const HEADER_TITLE_REPO =
-  "phone:inline-flex phone:flex-none phone:items-center phone:justify-center " +
-  "phone:empty:hidden";
+export const HEADER_TITLE_REPO = sx(h.titleRepo);
 
-/** Name over metadata, stacked to the right of the repo tile. */
-export const HEADER_TITLE_COL =
-  "phone:flex phone:min-w-0 phone:flex-col phone:items-start phone:justify-center " +
-  "phone:gap-px";
+/** The name column, to the right of the repo tile. */
+export const HEADER_TITLE_COL = sx(h.titleColumn);
 
 /**
- * The name's row. The leading is pinned rather than left at `normal` (~1.21):
- * the name and the metadata line below it are a stacked pair, so the space
- * between them should be the 1px column gap plus a known half-leading, not
- * whatever the font's default line box happens to be.
+ * The name's row, ending in the running dot. The leading is pinned rather than
+ * left at `normal` (~1.21) so the pill's height is known, not whatever the
+ * font's default line box happens to be.
  */
-export const HEADER_TITLE_ROW =
-  "phone:flex phone:min-w-0 phone:max-w-full phone:items-center phone:gap-[7px] " +
-  "phone:text-base phone:leading-4 phone:font-semibold";
+export const HEADER_TITLE_ROW = sx(h.titleRow);
 
 /** The name itself, softly faded if clipped and dimming while pressed. */
-export const HEADER_TITLE_TEXT =
-  "phone:flex-1 phone:group-active/titlepill:opacity-60";
+export const HEADER_TITLE_TEXT = sx(h.titleText);
 
 /**
- * The metadata line's slot under the name — filled by SessionViewer's portal.
- * A touch lighter than the name so the subtitle recedes (Slack-header). Pointer
- * events are re-enabled here because the bar turns them off wholesale.
+ * The running dot's slot at the end of the title row, filled by
+ * SessionViewer's portal. Collapses while empty so it adds no gap.
  */
-export const HEADER_TITLE_MODEL =
-  "phone:max-w-full phone:truncate phone:text-meta phone:font-medium " +
-  "phone:leading-[1.1] phone:text-faint phone:pointer-events-auto";
-
-/**
- * The session bar: the line under the title that just *shows* repo · model ·
- * cost. Tapping it (or the name above) opens the settings menu where those are
- * changed. `min-h-4` holds the line at full height whether or not the cost
- * meter has landed yet, so the pill doesn't grow a few px on the first turn.
- *
- * `header-sessionbar` leads the string as a bare hook — see the module note.
- */
-export const HEADER_SESSIONBAR =
-  "header-sessionbar phone:inline-flex phone:min-h-4 phone:min-w-0 " +
-  "phone:max-w-full phone:items-center phone:justify-start phone:gap-1.5 " +
-  "phone:cursor-pointer phone:pointer-events-auto " +
-  "phone:[-webkit-tap-highlight-color:transparent] phone:active:opacity-60";
-
-/**
- * The middot between repo · model · cost. Bigger than the text around it, but
- * its line box is capped at the metadata line's own height: at 20px/1 the dot
- * was the tallest thing on the line and set the row height by itself, opening
- * a gap under the title that nothing visible filled.
- */
-/* The 16px is glyph geometry, not a step of the scale: it sizes the middle dot
-   between two runs of metadata so the dot lands optically centred against
-   11px text. See the scale note in styles/tailwind.css. */
-export const HEADER_SESSIONBAR_SEP =
-  "phone:shrink-0 phone:text-[16px] phone:leading-4 phone:text-dim";
-
-export const HEADER_SESSIONBAR_MODEL =
-  "truncate phone:min-w-0 phone:max-w-[45vw] phone:text-meta " +
-  "phone:font-medium phone:text-dim";
-
-/**
- * The cost meter, restyled for the subtitle line: the model's size and colour,
- * a smaller context ring, and none of the toolbar button's padding. `min-h-0`
- * drops the meter's 32px touch box — as a subtitle it only needs its own line,
- * and the extra height was padding the gap under the title open.
- *
- * The two `[&_…]` reaches are what the ancestor rules did: the cost figure ships
- * `text-fg` for the toolbar, and the ring's `<svg>` carries its own size
- * attributes. The cache rate is dropped through the meter's own
- * `showCacheRate` prop instead of being hidden after the fact.
- */
-export const HEADER_SESSIONBAR_USAGE =
-  "min-h-0 gap-1 p-0 text-meta [&_span]:text-dim [&_svg]:size-2.5";
+export const HEADER_TITLE_STATUS = sx(h.titleStatus);
 
 /**
  * The trailing slot. On the root page it carries Search and the portaled
@@ -342,12 +375,10 @@ export const HEADER_SESSIONBAR_USAGE =
  * `app-header-actions` stays on the markup as a hook — see the module note.
  *
  * The gap belongs to each variant rather than here: the two faces want
- * different spacing, and two `gap-*` utilities on one element are resolved by
- * Tailwind's OUTPUT order rather than the order they are written, so a `gap-0`
- * appended after this string silently loses to a `gap-2.5` inside it.
+ * different spacing, and two class strings setting `gap` on one element are
+ * resolved by stylesheet order rather than the order they are written.
  */
-const HEADER_ACTIONS_BASE =
-  "app-header-actions phone:flex phone:min-w-0 phone:items-center";
+const HEADER_ACTIONS_BASE = "app-header-actions";
 
 /**
  * On the root page the two glyphs in this slot — Filter and Search — are one
@@ -370,10 +401,17 @@ const HEADER_ACTIONS_BASE =
  * header into this slot, which is a row of unrelated controls and keeps the
  * loose spacing.
  */
-export const APP_HEADER_ACTIONS =
-  `${HEADER_ACTIONS_BASE} phone:ml-auto phone:gap-0 phone:overflow-hidden ` +
-  `phone:rounded-full phone:border phone:border-[color:var(--mobile-header-control-border)] ${MOBILE_CONTROL_GLASS} ` +
-  "phone:shadow-[var(--mobile-header-control-shadow)]";
+export const APP_HEADER_ACTIONS = cn(
+  HEADER_ACTIONS_BASE,
+  sx(
+    styles.overlayChild,
+    h.actions,
+    h.actionsGrouped,
+    h.capsule,
+    h.glassEffects,
+    h.glassFill,
+  ),
+);
 
 /**
  * On a pushed page the title pill already carries `mr-auto` to shove this
@@ -381,7 +419,10 @@ export const APP_HEADER_ACTIONS =
  * long title, so the pill butts straight against the actions — a fixed gap, and
  * no shrinking, keeps air between them.
  */
-export const APP_HEADER_ACTIONS_DETAIL = `${HEADER_ACTIONS_BASE} phone:ml-2.5 phone:flex-none phone:gap-2.5`;
+export const APP_HEADER_ACTIONS_DETAIL = cn(
+  HEADER_ACTIONS_BASE,
+  sx(styles.overlayChild, h.actions, h.actionsLoose),
+);
 
 /**
  * A segment of the grouped bar control (see `APP_HEADER_ACTIONS`): 40pt tall
@@ -395,42 +436,30 @@ export const APP_HEADER_ACTIONS_DETAIL = `${HEADER_ACTIONS_BASE} phone:ml-2.5 ph
  * thumb actually meets stays past 44pt across, and the bar reads as chrome
  * rather than as the tallest thing on the screen.
  */
-const MOBILE_BAR_SEGMENT =
-  "phone:relative phone:inline-flex phone:h-10 phone:w-13 phone:shrink-0 " +
-  "phone:items-center phone:justify-center phone:rounded-none " +
-  "phone:border-none phone:bg-transparent phone:p-0 phone:shadow-none " +
-  "phone:cursor-pointer phone:touch-manipulation " +
-  "phone:[-webkit-tap-highlight-color:transparent] " +
-  "phone:active:opacity-35 phone:active:duration-0 " +
-  "phone:[&_svg]:size-[23px] phone:[&_svg]:[stroke-width:2]";
+// The segments' glyphs come from other components (the Inbox bell, the
+// sidebar's filter, portaled in), so their 24px size and bolder stroke are
+// handed to them as `chromeGlyph.capsule` (ui/control-scale `IconStyle`).
 
 /**
  * Search — the trailing half of the pair. No rule divides it from the filter:
  * the two glyphs sit in one undivided capsule, as they do in the native app's
  * grouped toolbar item. The air between them is the separation.
  */
-export const MOBILE_SEARCH_BTN =
-  `${MOBILE_BAR_SEGMENT} phone:text-fg ` +
-  "phone:[transition-property:opacity] phone:duration-[var(--dur)] " +
-  "phone:ease-[var(--ease)]";
+export const MOBILE_SEARCH_BTN = sx(h.segment, h.searchSegment);
 
 /**
  * Filter, portaled out of the sidebar header into the same capsule. `-order-1`
  * seats it to Search's left. Muted until a filter is actually set, then raised
  * to the neutral foreground used by the other bar actions.
  *
- * Two whole strings rather than a shared base plus a colour: two `text-*`
- * utilities on one element are resolved by Tailwind's OUTPUT order, not the
- * order they were written in. Read them through `mobileFilterBtn()`, never
+ * Two whole strings rather than a shared base plus a colour: two class
+ * strings setting `color` on one element are resolved by stylesheet order,
+ * not the order they were written in. Read them through `mobileFilterBtn()`, never
  * build the class name.
  */
-const MOBILE_FILTER_BTN_BASE =
-  `${MOBILE_BAR_SEGMENT} phone:-order-1 ` +
-  "phone:[transition:opacity_var(--dur)_var(--ease),color_var(--dur-micro)_var(--ease)] ";
-
 const MOBILE_FILTER_BTN = {
-  muted: `${MOBILE_FILTER_BTN_BASE} phone:text-dim`,
-  active: `${MOBILE_FILTER_BTN_BASE} phone:text-fg`,
+  muted: sx(h.segment, h.filterSegment),
+  active: sx(h.segment, h.filterSegment, h.filterSegmentActive),
 } as const;
 
 /** Raised to the neutral foreground while the popover is open or filtered. */

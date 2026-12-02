@@ -52,6 +52,12 @@ export interface AdminToolContext extends MemoryContext {
   /** Trusted user — gates automation + MCP management tools. */
   isAdmin: boolean;
   /**
+   * The person behind the turn manages the organization (server/roles.ts).
+   * False on a Member's turn: the organization's MCP connections are an
+   * admin's to change. Absent counts as true.
+   */
+  managesOrganization?: boolean;
+  /**
    * The person who sent this turn, as the run verified it (the signed-in
    * prompter), or undefined for machine turns. The only identity an
    * automation's "Run MCP sign-ins as" can be set to: never a tool argument.
@@ -302,7 +308,7 @@ export function createAdminMcpServer(ctx: AdminToolContext) {
             .string()
             .optional()
             .describe(
-              "Optional model id — a tier ('claude-opus-5', 'gpt-6.1-sol') or an engine-prefixed id ('pi/anthropic/claude-opus-5').",
+              "Optional model id — a tier ('claude-opus-5', 'gpt-6.2-sol') or an engine-prefixed id ('pi/anthropic/claude-opus-5').",
             ),
           accountId: z
             .string()
@@ -454,7 +460,7 @@ export function createAdminMcpServer(ctx: AdminToolContext) {
             .string()
             .optional()
             .describe(
-              "Model id — a tier ('claude-opus-5', 'gpt-6.1-sol') or an engine-prefixed id ('pi/anthropic/claude-opus-5'); '' resets to the default.",
+              "Model id — a tier ('claude-opus-5', 'gpt-6.2-sol') or an engine-prefixed id ('pi/anthropic/claude-opus-5'); '' resets to the default.",
             ),
           fallbackModel: z
             .string()
@@ -732,6 +738,11 @@ export function createAdminMcpServer(ctx: AdminToolContext) {
           );
         },
       ),
+    );
+  }
+
+  if (ctx.isAdmin && ctx.managesOrganization !== false) {
+    tools.push(
       // ---------------------------------------------------------------------
       // MCP connections
       // ---------------------------------------------------------------------

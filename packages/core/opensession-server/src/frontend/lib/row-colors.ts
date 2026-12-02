@@ -11,6 +11,9 @@ import {
   TAB_COLORS,
 } from "./tab-colors";
 
+import * as stylex from "@stylexjs/stylex";
+import { corner, radius, space, tint } from "../ui/tokens.stylex";
+
 export const ROW_COLORS = TAB_COLORS;
 
 function storeKey(rowKey: string): string {
@@ -50,5 +53,17 @@ export function rowTintHex(colorKey: string | null): string | null {
  * it). It sits over the row's own background, so the hover wash and the
  * selection fill still read through it.
  */
-export const ROW_TINT_CLASS =
-  "before:pointer-events-none before:absolute before:inset-0 before:-z-1 before:rounded-row before:bg-[color-mix(in_srgb,var(--row-tint)_13%,transparent)] before:content-['']";
+export const rowTintStyles = stylex.create({
+  tint: {
+    "::before": {
+      content: "''",
+      pointerEvents: "none",
+      position: "absolute",
+      inset: space.s0,
+      zIndex: -1,
+      borderRadius: radius.control,
+      ["cornerShape"]: corner.squircle,
+      backgroundColor: tint.rowTint10,
+    },
+  },
+});

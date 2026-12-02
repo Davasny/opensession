@@ -29,55 +29,73 @@ export const SETTINGS_KEYWORDS = {
     "display name",
     "timezone",
     "my email",
-    "oauth",
-    "sign in",
-    "connect account",
-    "act as me",
-    "personal token",
-    "github account",
-    // The keychain is a section of this page, so its words have to find it
-    // here — nothing else in Settings answers "secrets".
-    "keychain",
+    "download",
+    "mac app",
+    "desktop app",
+    "iphone app",
+    "time zone",
+    "mention",
+    "role",
+    "sign out",
+    "log out",
+  ],
+  keychain: [
     "credentials",
     "secrets",
+    "passwords",
+    "logins",
+    "api keys",
     "grants",
     "access request",
   ],
   preferences: [
-    "theme",
-    "accent",
-    "dark mode",
-    "light mode",
-    "row density",
-    "show in sidebar",
     "default model",
+    "default repository",
     "code workspace",
     "checkout",
     "worktree",
     "output style",
     "concise",
-    "response length",
-    "send messages with",
-    "pending sends",
-    "outbox",
-    "local storage",
+    "send with",
     "enter key",
     "steer",
     "queue",
     "follow-up",
-    "next button",
-    "next chat",
-    "vim mode",
-    "debug",
-    "agentation",
-    "session context",
-    "page feedback",
-    "pin new sessions",
-    "tool calls",
-    "transcript",
-    "desk voice",
+    "suggestions",
+    "quick replies",
+    "predicted reply",
+    "autocomplete",
+    "links",
+    "browser tab",
+    "in-app browser",
+    "previews",
+    "microphone",
+    "dictation",
+    "output device",
     "personal prompt",
     "standing instructions",
+  ],
+  appearance: [
+    "theme",
+    "accent",
+    "dark mode",
+    "light mode",
+    "color-blind",
+    "time format",
+    "24-hour",
+    "12-hour",
+    "clock",
+    "am pm",
+    "new layout",
+    "steps",
+    "thinking",
+    "tool calls",
+    "you should know",
+    "pin",
+    "transcript",
+    "sidebar",
+    "layout",
+    "colors",
   ],
   notifications: [
     "push",
@@ -104,6 +122,10 @@ export const SETTINGS_KEYWORDS = {
     "archive shortcut",
   ],
   general: [
+    "sign in",
+    "login",
+    "authentication",
+    "github",
     "workspace name",
     "instance name",
     "branding",
@@ -115,6 +137,10 @@ export const SETTINGS_KEYWORDS = {
   ],
   setup: ["onboarding", "getting started", "checklist", "first run"],
   repos: [
+    "acceleration",
+    "dependency cache",
+    "faster starts",
+    "warm",
     "repositories",
     "projects",
     "checkout",
@@ -123,17 +149,11 @@ export const SETTINGS_KEYWORDS = {
     "clone",
   ],
   members: ["team", "people", "teammates", "access"],
-  authentication: [
-    "sign in",
-    "login",
-    "github",
-    "oauth",
-    "device flow",
-    "none",
-  ],
   providers: [
-    "models",
+    "providers",
     "default model",
+    "openai key",
+    "voice backend",
     "engine",
     "pi",
     "claude accounts",
@@ -181,8 +201,30 @@ export const SETTINGS_KEYWORDS = {
     "private key",
     "client secret",
   ],
-  connections: ["mcp servers", "tools", "agents", "add mcp server"],
-  memory: ["facts", "remember", "scopes"],
+  connections: ["integrations"],
+  accounts: [
+    "slack",
+    "github account",
+    "oauth",
+    "sign in",
+    "connect account",
+    "reconnect",
+    "act as me",
+    "personal token",
+  ],
+  workspaceConnections: [
+    "mcp servers",
+    "tools",
+    "agents",
+    "add mcp server",
+    "apps",
+    "plain",
+    "linear",
+    "stripe",
+    "webhooks",
+    "feed projects",
+  ],
+  memory: ["memories", "facts", "remember", "scopes"],
   automations: ["scheduled", "cron", "triggers", "watchers", "jobs"],
   goals: ["standing goals", "objectives"],
   security: ["scans", "deepsec", "vulnerabilities", "findings"],
@@ -197,40 +239,47 @@ export const SETTINGS_KEYWORDS = {
     "oidc",
     "workload identity",
   ],
-  storage: ["assets", "s3", "r2", "bucket", "object storage", "cloudflare"],
-  prewarming: [
-    "acceleration",
-    "faster starts",
-    "dependency cache",
-    "preview pool",
-    "warm",
-    "install",
+  storage: [
+    "assets",
+    "s3",
+    "r2",
+    "bucket",
+    "object storage",
+    "cloudflare",
+    "server health",
+    "cpu",
+    "memory",
+    "disk",
   ],
   deploys: ["releases", "restart", "version"],
+  machines: ["compute", "where sessions run", "hosts"],
+  server: ["server", "instance", "admin", "operator"],
   papercuts: ["friction", "annoyances"],
   audit: ["history", "events", "who did what"],
-  downloads: [
-    "download",
-    "mac app",
-    "desktop app",
-    "install",
-    "pwa",
-    "home screen",
-    "dmg",
-  ],
 };
 
 const SETTINGS_KEYWORD_LOOKUP = new Map<string, string[]>(
   Object.entries(SETTINGS_KEYWORDS),
 );
 
-export type SectionLike = { key: string; label: string; group: string };
+export type SectionLike = {
+  key: string;
+  label: string;
+  group?: string;
+  /** The parts shown on this section's page (Keychain on Account): a
+   *  query that finds one finds the page, named under it. */
+  parts?: SectionPart[];
+};
+
+type SectionPart<K extends string = string> = { key: K; label: string };
 
 export type SectionHit<T extends SectionLike> = {
   item: T;
   /** The keyword that matched, when the label itself did not — shown under
    *  the row so a result that looks unrelated explains itself. */
   hint?: string;
+  /** The part of the page the query found, which a click opens. */
+  part?: T["key"];
 };
 
 /**
@@ -247,7 +296,7 @@ export function matchSections<T extends SectionLike>(
   for (const item of items) {
     if (
       item.label.toLowerCase().includes(q) ||
-      item.group.toLowerCase().includes(q)
+      item.group?.toLowerCase().includes(q)
     ) {
       hits.push({ item });
       continue;
@@ -255,7 +304,29 @@ export function matchSections<T extends SectionLike>(
     const hint = SETTINGS_KEYWORD_LOOKUP.get(item.key)?.find((keyword) =>
       keyword.includes(q),
     );
-    if (hint) hits.push({ item, hint });
+    if (hint) {
+      hits.push({ item, hint });
+      continue;
+    }
+    const part = partHit(item.parts ?? [], q);
+    if (part) hits.push({ item, ...part });
   }
   return hits;
+}
+
+/** The part of a page a query names, by its label or one of its keywords
+ *  ("Keychain · api keys"). */
+function partHit<K extends string>(
+  parts: SectionPart<K>[],
+  q: string,
+): { hint: string; part: K } | undefined {
+  for (const part of parts) {
+    if (part.label.toLowerCase().includes(q))
+      return { hint: part.label, part: part.key };
+    const keyword = SETTINGS_KEYWORD_LOOKUP.get(part.key)?.find((entry) =>
+      entry.includes(q),
+    );
+    if (keyword) return { hint: `${part.label} · ${keyword}`, part: part.key };
+  }
+  return undefined;
 }

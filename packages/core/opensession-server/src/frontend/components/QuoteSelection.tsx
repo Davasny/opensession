@@ -8,6 +8,7 @@ import React, {
 } from "react";
 import { createPortal } from "react-dom";
 import { motion } from "motion/react";
+import * as stylex from "@stylexjs/stylex";
 import { newQuote, type Quote } from "../lib/quotes";
 import {
   followSelection,
@@ -17,8 +18,16 @@ import {
   type OfferPlacement,
 } from "../lib/quote-offer";
 import { Button } from "../ui/button";
-import { cn } from "../ui/cn";
+import { useIsPhone } from "../hooks/useIsPhone";
 import { duration, ease } from "../ui/motion";
+import {
+  color,
+  layer,
+  media,
+  radius,
+  shadow,
+  space,
+} from "../ui/tokens.stylex";
 import { matchesShortcut } from "../lib/shortcuts";
 import { IconBrowserTab, IconCursor, IconMessage } from "./icons";
 
@@ -92,6 +101,7 @@ export function QuoteSelection({
   const stagedRef = useRef<Range | null>(null);
   const offerRangeRef = useRef<Range | null>(null);
   const actionsRef = useRef<HTMLDivElement>(null);
+  const isPhone = useIsPhone();
   const [offer, setOffer] = useState<Offer | null>(null);
   const [placement, setPlacement] = useState<OfferPlacement | null>(null);
 
@@ -398,6 +408,9 @@ export function QuoteSelection({
     };
   }, [quote, clear, containerRef, onInputIntent]);
 
+  // Three labelled actions with their glyphs run past a 390px screen, so a
+  // phone keeps the words and drops the glyphs.
+  const glyphs = !isPhone;
   if (!offer) return null;
 
   return createPortal(
@@ -408,13 +421,14 @@ export function QuoteSelection({
       initial={{ opacity: 0, scale: 0.96 }}
       animate={{ opacity: 1, scale: 1 }}
       transition={{ type: "tween", duration: duration.micro, ease }}
-      className="fixed z-1000 inline-flex min-h-8 items-stretch overflow-hidden whitespace-nowrap rounded-[999px] bg-popup text-label font-semibold text-fg [--smooth-ring-color:var(--popup-ring)] smooth-shadow-ring-sm"
+      // One frame before the measurement lands. Hidden rather than
+      // unmounted: the pill has to be in the DOM to be measured.
+      className={
+        stylex.props(styles.pill, !placement && styles.unplaced).className
+      }
       style={{
         left: placement?.left ?? 0,
         top: placement?.top ?? 0,
-        // One frame before the measurement lands. Hidden rather than
-        // unmounted: the pill has to be in the DOM to be measured.
-        visibility: placement ? "visible" : "hidden",
       }}
       // The press must not collapse the selection it is about to attach:
       // the passage stays visibly selected right up to the click.
@@ -424,9 +438,8 @@ export function QuoteSelection({
         <Button
           variant="ghost"
           size="md"
-          icon={<IconCursor size={20} />}
+          icon={glyphs ? <IconCursor size={20} /> : undefined}
           onClick={add}
-          className="rounded-none text-fg hover:text-fg focus-visible:z-[1]"
         >
           Add to chat
         </Button>
@@ -435,12 +448,8 @@ export function QuoteSelection({
         <Button
           variant="ghost"
           size="md"
-          icon={<IconMessage size={20} />}
+          icon={glyphs ? <IconMessage size={20} /> : undefined}
           onClick={comment}
-          className={cn(
-            "rounded-none text-fg hover:text-fg focus-visible:z-[1]",
-            quoting && "border-l-line-strong",
-          )}
         >
           Comment
         </Button>
@@ -449,9 +458,8 @@ export function QuoteSelection({
         <Button
           variant="ghost"
           size="md"
-          icon={<IconBrowserTab size={20} />}
+          icon={glyphs ? <IconBrowserTab size={20} /> : undefined}
           onClick={startNewChat}
-          className="rounded-none border-l-line-strong text-fg hover:text-fg focus-visible:z-[1]"
         >
           Start new chat
         </Button>
@@ -460,3 +468,26 @@ export function QuoteSelection({
     document.body,
   );
 }
+
+const styles = stylex.create({
+  pill: {
+    position: "fixed",
+    zIndex: layer.inlineFloat,
+    display: "inline-flex",
+    alignItems: "center",
+    gap: space.s2,
+    whiteSpace: "nowrap",
+    borderRadius: radius.pill,
+    backgroundColor: color.popup,
+    padding: space.s2,
+    "--smooth-ring-color": color.floatingRing,
+    boxShadow: shadow.ringSm,
+    // Windows High Contrast strips the shadow, the ring with it.
+    outline: { default: null, [media.forcedColors]: shadow.ringForced },
+    outlineOffset: {
+      default: null,
+      [media.forcedColors]: shadow.ringForcedOffset,
+    },
+  },
+  unplaced: { visibility: "hidden" },
+});

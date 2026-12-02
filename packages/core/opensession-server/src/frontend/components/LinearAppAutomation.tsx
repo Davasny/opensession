@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import * as stylex from "@stylexjs/stylex";
 import { fetchModels, type ModelOption } from "../lib/api/automations";
 import { fetchRepos, type RepoInfo } from "../lib/api/repos";
 import { request } from "../lib/api/request";
@@ -9,8 +10,56 @@ import { Textarea } from "../ui/input";
 import { OptionSelect } from "../ui/select";
 import { InlineAlert } from "../ui/state";
 import { Switch } from "../ui/switch";
+import { color, space, text } from "../ui/tokens.stylex";
 import { McpPicker } from "./Automations";
 import { ModelEffortSelect } from "./ModelEffortSelect";
+
+const styles = stylex.create({
+  form: {
+    display: "flex",
+    minWidth: 0,
+    flexDirection: "column",
+    gap: space.s16,
+  },
+  fields: {
+    margin: space.s0,
+    display: "flex",
+    minWidth: 0,
+    flexDirection: "column",
+    gap: space.s16,
+    borderStyle: "none",
+    padding: space.s0,
+  },
+  toggle: {
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: space.s12,
+    fontSize: text.label,
+    color: color.fg,
+  },
+  label: {
+    display: "flex",
+    minWidth: 0,
+    flexDirection: "column",
+    gap: space.s6,
+    fontSize: text.label,
+    color: color.fg,
+  },
+  hint: { fontSize: text.label, color: color.dim },
+  description: {
+    margin: space.s0,
+    fontSize: text.label,
+    color: color.dim,
+  },
+  actions: {
+    display: "flex",
+    flexWrap: "wrap",
+    alignItems: "center",
+    gap: space.s8,
+  },
+  status: { fontSize: text.meta, color: color.faint },
+});
 
 export function LinearAppAutomation({
   app,
@@ -151,7 +200,7 @@ export function LinearAppAutomation({
   }
   return (
     <form
-      className="flex min-w-0 flex-col gap-4"
+      {...stylex.props(styles.form)}
       onSubmit={(event) => {
         event.preventDefault();
         void save();
@@ -163,11 +212,8 @@ export function LinearAppAutomation({
           settings switches it to the selected task mode and instructions.
         </InlineAlert>
       )}
-      <fieldset
-        disabled={saving}
-        className="m-0 flex min-w-0 flex-col gap-4 border-0 p-0"
-      >
-        <div className="flex items-center justify-between gap-3 text-label text-fg">
+      <fieldset disabled={saving} {...stylex.props(styles.fields)}>
+        <div {...stylex.props(styles.toggle)}>
           <span>Enable agent runs</span>
           <Switch
             checked={enabled}
@@ -175,7 +221,7 @@ export function LinearAppAutomation({
             aria-label="Enable agent runs"
           />
         </div>
-        <label className="flex flex-col gap-1.5 text-label text-fg">
+        <label {...stylex.props(styles.label)}>
           Task mode
           <OptionSelect
             label="Task mode"
@@ -189,26 +235,24 @@ export function LinearAppAutomation({
               if (value === "scratch" || value === "ask" || value === "code")
                 setMode(value);
             }}
-            className="phone:min-h-11"
           />
         </label>
         {mode !== "scratch" && (
-          <label className="flex flex-col gap-1.5 text-label text-fg">
+          <label {...stylex.props(styles.label)}>
             Repository
             <OptionSelect
               label="Repository"
               value={repo}
               options={repoOptions}
               onChange={setRepo}
-              className="phone:min-h-11"
             />
-            <span className="text-supporting text-dim">
+            <span {...stylex.props(styles.hint)}>
               Coding and read-only tasks check out this repository.
             </span>
           </label>
         )}
         {mode === "code" ? (
-          <label className="flex flex-col gap-1.5 text-label text-fg">
+          <label {...stylex.props(styles.label)}>
             On assignment
             <OptionSelect
               label="On assignment"
@@ -226,30 +270,28 @@ export function LinearAppAutomation({
                 )
                   setStartMode(value);
               }}
-              className="phone:min-h-11"
             />
-            <span className="text-supporting text-dim">
+            <span {...stylex.props(styles.hint)}>
               Planning posts a plan for review before coding. Implementation
               starts coding and moves the issue to In Progress.
             </span>
           </label>
         ) : (
-          <p className="m-0 text-supporting text-dim">
+          <p {...stylex.props(styles.description)}>
             This agent starts the assigned task as soon as an issue is assigned.
           </p>
         )}
-        <label className="flex flex-col gap-1.5 text-label text-fg">
+        <label {...stylex.props(styles.label)}>
           Instructions
           <Textarea
             rows={8}
             value={prompt}
             onChange={(event) => setPrompt(event.target.value)}
             placeholder="Describe what this agent should do when assigned an issue."
-            className="phone:text-input-phone"
           />
         </label>
-        <div className="flex min-w-0 flex-col gap-1.5">
-          <span className="text-label text-fg">Model</span>
+        <div {...stylex.props(styles.label)}>
+          <span>Model</span>
           <ModelEffortSelect
             selection={{
               models: pickerModels,
@@ -260,7 +302,6 @@ export function LinearAppAutomation({
             appearance={{
               triggerVariant: "field",
               disabled: saving,
-              className: "phone:min-h-11",
               title: "Model and reasoning effort",
             }}
             actions={{
@@ -272,7 +313,7 @@ export function LinearAppAutomation({
               },
             }}
           />
-          <span className="text-supporting text-dim">
+          <span {...stylex.props(styles.hint)}>
             Models are grouped by provider. Effort follows the selected model.
             Default follows the instance model.
           </span>
@@ -295,16 +336,15 @@ export function LinearAppAutomation({
         />
       </fieldset>
       {error && <InlineAlert>{error}</InlineAlert>}
-      <div className="flex flex-wrap items-center gap-2">
+      <div {...stylex.props(styles.actions)}>
         <Button
           type="submit"
           variant="primary"
-          className="phone:min-h-11"
           disabled={saving || (!dirty && app.automation !== null)}
         >
           {saving ? "Saving…" : "Save agent settings"}
         </Button>
-        <span role="status" className="text-meta text-faint">
+        <span role="status" {...stylex.props(styles.status)}>
           {saved
             ? "Saved. Instructions, model, effort, and tools apply to the next turn. Task mode, assignment start, and repository apply to new assignments."
             : "Instructions, model, effort, and tools apply to the next turn. Task mode, assignment start, and repository apply to new assignments. No restart needed."}

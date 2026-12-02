@@ -1,41 +1,39 @@
 import type { RefObject } from "react";
+import { IconStyle, chromeGlyph } from "../ui/control-scale";
+import { useAncestorFlag } from "../hooks/useAncestorFlag";
 import type { useAppRoute } from "../hooks/useAppRoute";
 import type { useAppShell } from "../hooks/useAppShell";
 import type { useWebSocket } from "../hooks/useWebSocket";
 import {
   APP_HEADER_ACTIONS,
   APP_HEADER_ACTIONS_DETAIL,
-  appHeader,
-  ARCHIVED_SEARCH_HEADER,
+  APP_HEADER_LEADING,
+  appHeaderStyle,
+  HEADER_TITLE_AGENT,
   HEADER_TITLE_COL,
-  HEADER_TITLE_MODEL,
-  HEADER_TITLE_PILL,
-  HEADER_TITLE_PILL_CENTERED,
-  HEADER_TITLE_PILL_FADE,
-  HEADER_TITLE_PILL_TAPPABLE,
+  headerTitlePill,
   HEADER_TITLE_REPO,
   HEADER_TITLE_ROW,
+  HEADER_TITLE_STATUS,
   HEADER_TITLE_TEXT,
-  MOBILE_SEARCH_BTN,
-  MOBILE_TOP_BAR_CONTROL,
 } from "../lib/app-header-classes";
 import type { Route } from "../lib/app-route";
 import { sessionWasAgentStarted } from "../lib/sidebar-placement";
 import type { UnifiedSession, Workspace } from "../lib/types";
 import { cn } from "../ui/cn";
 import { OverflowFadeText } from "../ui/overflow-fade-text";
-import { PulseDot } from "../ui/status";
 import {
   TopBar,
   TopBarActions,
   TopBarBack,
   TopBarLeading,
+  TopBarSegment,
 } from "../ui/top-bar";
 import type { CommandMenuHandle } from "./CommandMenuHost";
 import { OrganizationSwitcher } from "./OrganizationSwitcher";
 import { UpdatePill } from "./UpdatePill";
 import { InboxBarButton } from "./notifications/InboxBarButton";
-import { IconCall, IconRobot, IconSearch } from "./icons";
+import { IconRobot, IconSearch } from "./icons";
 
 interface AppMobileHeaderProps {
   route: Route;
@@ -52,19 +50,16 @@ interface AppMobileHeaderProps {
   topbarTitle: string;
   phoneTitleHandedOver: boolean;
   commandMenuRef: RefObject<CommandMenuHandle | null>;
-  /** A Desk voice call is live behind the minimised Desk sheet. Pushed pages
-   * have no Desk FAB, so the top bar carries the reminder and the way back. */
-  deskCallActive: boolean;
-  onOpenDesk: () => void;
+  appHeaderEl: ReturnType<typeof useAppShell>["mobileTopbar"]["appHeaderEl"];
   setAppHeaderEl: ReturnType<
     typeof useAppShell
   >["mobileTopbar"]["setAppHeaderEl"];
   setHeaderRepoEl: ReturnType<
     typeof useAppShell
   >["mobileTopbar"]["setHeaderRepoEl"];
-  setHeaderModelEl: ReturnType<
+  setHeaderStatusEl: ReturnType<
     typeof useAppShell
-  >["mobileTopbar"]["setHeaderModelEl"];
+  >["mobileTopbar"]["setHeaderStatusEl"];
   setHeaderActionsEl: ReturnType<
     typeof useAppShell
   >["mobileTopbar"]["setHeaderActionsEl"];
@@ -84,13 +79,27 @@ export function AppMobileHeader({
   topbarTitle,
   phoneTitleHandedOver,
   commandMenuRef,
-  deskCallActive,
-  onOpenDesk,
+  appHeaderEl,
   setAppHeaderEl,
   setHeaderRepoEl,
-  setHeaderModelEl,
+  setHeaderStatusEl,
   setHeaderActionsEl,
 }: AppMobileHeaderProps) {
+  // Home, Feed, a session and Support: the bar floats over the content.
+  // Support scrolls under the bar like a session does: the queue under its
+  // large title, a ticket under its subject. A workspace link is a session
+  // too: it opens on the workspace's session once the list arrives, so a
+  // docked bar there took 48px only to hand them back, and the whole pane
+  // jumped up under the reader as the splash lifted.
+  const floating =
+    route.view === "prs" ||
+    route.view === "feed" ||
+    route.view === "session" ||
+    (route.view === "workspace" && route.tab !== "review") ||
+    route.view === "plain";
+  // The pane reads "the bar floats over me" off the app root
+  // (`--pane-header-h`, lib/app-shell-classes.ts).
+  useAncestorFlag(appHeaderEl, ".app", "data-header-overlay", floating);
   return (
     <>
       {/* Mobile-only top bar. On the sidebar-root page the organization icon
@@ -102,18 +111,14 @@ export function AppMobileHeader({
         <TopBar
           as="header"
           ref={setAppHeaderEl}
-          className={cn(
-            appHeader({
-              detail: mobileDetail,
-              floating:
-                route.view === "prs" ||
-                route.view === "feed" ||
-                route.view === "session",
-            }),
-            route.view === "archived" && ARCHIVED_SEARCH_HEADER,
-          )}
+          className={floating ? "app-header-overlay" : undefined}
+          xstyle={appHeaderStyle({
+            detail: mobileDetail,
+            floating,
+            archivedSearch: route.view === "archived",
+          })}
         >
-          <TopBarLeading className="shrink-0">
+          <TopBarLeading className={APP_HEADER_LEADING}>
             {mobileDetail ? (
               <TopBarBack
                 floating
@@ -123,7 +128,12 @@ export function AppMobileHeader({
                     ? "Back to the session that started this one"
                     : returnsToSession
                       ? "Back to session"
-                      : "Back to sidebar"
+                      : route.view === "databases" && route.databaseId
+                        ? "Back to Databases"
+                        : route.view === "reports" &&
+                            (route.automationId || route.reportId)
+                          ? "Back to Reports"
+                          : "Back to sidebar"
                 }
               />
             ) : (
@@ -157,11 +167,15 @@ export function AppMobileHeader({
                 route.view === "session" || phoneTitleHandedOver || undefined
               }
               className={cn(
-                route.view === "session" && currentSession
-                  ? `${HEADER_TITLE_PILL_TAPPABLE} session-settings-trigger`
-                  : HEADER_TITLE_PILL,
-                route.view !== "session" && HEADER_TITLE_PILL_FADE,
-                route.view === "archived" && HEADER_TITLE_PILL_CENTERED,
+                headerTitlePill({
+                  tappable: route.view === "session" && !!currentSession,
+                  fade: route.view !== "session",
+                  centered: route.view === "archived",
+                }),
+                // The hook the session settings menu anchors to.
+                route.view === "session" &&
+                  currentSession &&
+                  "session-settings-trigger",
               )}
               {...(route.view === "session" && currentSession
                 ? {
@@ -176,8 +190,9 @@ export function AppMobileHeader({
             >
               {/* Slack-header layout: the repo tile leads the pill (portaled in
 							    by SessionViewer), or the archive mark replaces it for archived
-							    sessions. The name sits over model · cost. The whole pill is one
-							    tap target that opens the session's deeper info page. */}
+							    sessions. Just the name follows: model and usage stay with the
+							    composer. The whole pill is one tap target that opens the
+							    session's deeper info page. */}
               {route.view === "session" && currentSession && (
                 <span className={HEADER_TITLE_REPO} ref={setHeaderRepoEl} />
               )}
@@ -201,20 +216,20 @@ export function AppMobileHeader({
                   </OverflowFadeText>
                   {currentSession && sessionWasAgentStarted(currentSession) && (
                     <IconRobot
-                      size={16}
-                      className="shrink-0 text-faint"
+                      size={20}
+                      className={HEADER_TITLE_AGENT}
                       aria-label="Started by an agent"
                     />
                   )}
+                  {route.view === "session" &&
+                    currentSession && (
+                      // Filled by SessionViewer's portal (the running dot).
+                      <span
+                        className={HEADER_TITLE_STATUS}
+                        ref={setHeaderStatusEl}
+                      />
+                    )}
                 </span>
-                {route.view === "session" &&
-                  currentSession && (
-                    // Filled by SessionViewer's portal (compact model selector).
-                    <span
-                      className={HEADER_TITLE_MODEL}
-                      ref={setHeaderModelEl}
-                    />
-                  )}
               </span>
             </span>
           )}
@@ -227,28 +242,18 @@ export function AppMobileHeader({
             {/* On the root page the actions slot is otherwise empty (session
 						    actions only portal in on pushed pages) — it carries Search,
 						    which lives in the top bar on phones instead of the sidebar.
-						    The Desk rides the bottom-right FAB cluster instead. */}
+						    The grouped capsule sizes its glyphs (the sidebar's filter,
+						    portaled in, takes the same). */}
             {!mobileDetail && (
-              <>
+              <IconStyle value={chromeGlyph.capsule}>
                 <InboxBarButton onOpen={() => navigate({ view: "inbox" })} />
-                <button
-                  className={MOBILE_SEARCH_BTN}
+                <TopBarSegment
                   onClick={() => commandMenuRef.current?.open()}
                   aria-label="Open command menu"
                 >
                   <IconSearch size={22} />
-                </button>
-              </>
-            )}
-            {mobileDetail && deskCallActive && (
-              <button
-                className={cn(MOBILE_TOP_BAR_CONTROL, "relative")}
-                onClick={onOpenDesk}
-                aria-label="Desk call in progress. Open the Desk"
-              >
-                <IconCall size={22} />
-                <PulseDot className="absolute top-1.5 right-1.5 ring-2 ring-[var(--mobile-header-control-surface)]" />
-              </button>
+                </TopBarSegment>
+              </IconStyle>
             )}
           </TopBarActions>
         </TopBar>

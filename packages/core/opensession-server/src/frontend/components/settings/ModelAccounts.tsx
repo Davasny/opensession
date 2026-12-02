@@ -6,9 +6,17 @@ import React, {
   useRef,
   useState,
 } from "react";
+import { useRememberedHeight } from "../../hooks/useRememberedHeight";
 import { usePeople } from "../../lib/people";
-import { providerAccountLabel } from "../../lib/provider-account";
+import {
+  AUTOMATIONS_ACCOUNT_OWNER,
+  accountOwnerDescription,
+  accountOwnerLabel,
+  isAutomationsAccountOwner,
+  providerAccountLabel,
+} from "../../lib/provider-account";
 import { request } from "../../lib/api/request";
+import { useClaudeFederationSetupResource } from "../../hooks/useApiResources";
 import { errorMessage } from "../../lib/error-message";
 import { UserAvatar } from "../UserAvatar";
 import {
@@ -21,9 +29,10 @@ import { Field, Input } from "../../ui/input";
 import { Menu } from "../../ui/menu";
 import { Modal } from "../../ui/modal";
 import { Select } from "../../ui/select";
-import { Segmented, SegmentedOption } from "../../ui/segmented";
 import { Button } from "../../ui/button";
+import { Badge } from "../../ui/badge";
 import { DeviceCode } from "../../ui/device-code";
+import { Dot } from "../../ui/status";
 import { EmptyState, InlineAlert, LoadingState } from "../../ui/state";
 import {
   SettingCard,
@@ -34,40 +43,69 @@ import {
   SettingRowTitle,
   SettingsGroupLabel,
   SettingsHint,
-  rowMenuTriggerClasses,
+  RowMenuButton,
 } from "../../ui/settings";
-import { cn } from "../../ui/cn";
 import { toast } from "../../ui/toast";
 import { BrandMark, IconTile } from "../BrandTile";
 import {
-  IconDotsHorizontal,
+  IconClock,
   IconHistory,
   IconPencil,
   IconPeople,
   IconPlug,
-  IconPlus,
   IconSliders,
   IconTrash,
 } from "../icons";
 import { ClaudeSignInForm } from "./ClaudeSignInForm";
 import { RenameDialog } from "../RenameDialog";
+import { clockOptions } from "../../lib/time";
+import * as stylex from "@stylexjs/stylex";
+import {
+  color,
+  corner,
+  geometry,
+  leading,
+  media,
+  motion,
+  radius,
+  space,
+  text,
+  weight,
+} from "../../ui/tokens.stylex";
+import { settingsMedia, settingsSize } from "../../lib/settings.stylex";
 
 // The Claude and Codex subscription accounts runs draw from, and how full each
-// one is. Rendered by Settings → Providers; the account list and its meters live
+// one is. Rendered by Settings → Models; the account list and its meters live
 // together because the answer to "this one is spent" is an action on the row
 // (hand it an owner, connect its usage, take it out of the pool).
+
+interface ClaudeFederationInfo {
+  organizationId: string;
+  federationRuleId: string;
+  serviceAccountId: string;
+  workspaceId?: string;
+}
+
+function isClaudeApiAccount(account: ClaudeAccountInfo): boolean {
+  return account.authKind === "api-key" || account.authKind === "federation";
+}
 
 interface ClaudeAccountInfo {
   id: string;
   name: string;
   label?: string;
   tokenMasked: string;
-  authKind: "setup-token" | "oauth";
+  /** "api-key" and "federation" bill an Anthropic API organization and serve
+   *  only Mythos; older servers send only the first two. */
+  authKind: "setup-token" | "oauth" | "api-key" | "federation";
+  federation?: ClaudeFederationInfo;
   email?: string;
   plan?: string;
   /** Personal sub of this person; unset = shared pool account. */
   owner?: string;
-  mode: "shared" | "personal";
+  mode: "shared" | "personal" | "automations";
+  /** Benched account-wide or for a model; older servers omit it. */
+  sidelined?: boolean;
   usage: {
     fetchedAt: string;
     fiveHour: UsageWindow | null;
@@ -176,7 +214,8 @@ function abortPendingOAuth(pending: {
   }
 }
 
-/** Choose the shared pool or one person's subscription. */
+/** Choose the shared pool, the Automations group or one person's
+ *  subscription. */
 function OwnerSelect({
   value,
   onChange,
@@ -197,42 +236,68 @@ function OwnerSelect({
 }) {
   // The roster reactively, so the list and the pictures both fill in when
   // GET /api/people lands rather than only on the next render.
-  const roster = usePeople().map((p) => p.name);
+  const people = usePeople();
+  const roster = people.map((p) => p.name);
+  // A personal Claude API account stores its owner's GitHub login: show the
+  // person it names.
+  const lower = value.toLowerCase();
+  const shown =
+    (value && people.find((p) => p.github?.toLowerCase() === lower)?.name) ||
+    value;
   // Keep a non-team owner (e.g. set via the API) selectable.
-  const owners = value && !roster.includes(value) ? [value, ...roster] : roster;
+  const owners =
+    shown && !isAutomationsAccountOwner(shown) && !roster.includes(shown)
+      ? [shown, ...roster]
+      : roster;
   const items = [
     { value: "", label: "Shared pool" },
+    { value: AUTOMATIONS_ACCOUNT_OWNER, label: "Automations" },
     ...owners.map((name) => ({ value: name, label: name })),
   ];
   // The person's own picture, the way every other people picker in the app
-  // draws them. The pool is everyone, so it takes the group glyph.
+  // draws them. The pool is everyone, so it takes the group glyph, and the
+  // Automations group the glyph Automations has everywhere else.
   const ownerIcon = (owner: string) =>
-    owner ? <UserAvatar name={owner} size={16} /> : <IconPeople size={16} />;
+    !owner ? (
+      <IconPeople size={20} />
+    ) : isAutomationsAccountOwner(owner) ? (
+      <IconClock size={20} />
+    ) : (
+      <UserAvatar name={owner} size={16} />
+    );
   return (
     <Select.Root
       items={items}
-      value={value}
+      value={shown}
       disabled={disabled}
       onValueChange={(next) => onChange(String(next))}
     >
-      <Select.Trigger
-        aria-label={label}
-        title={title}
-        icon={ownerIcon(value)}
-        sizeTo={quiet ? undefined : items.map((i) => i.label)}
-        children={
-          quiet ? (
-            <span className="flex h-4 items-center leading-none">
-              {value || "Shared pool"}
-            </span>
-          ) : undefined
-        }
-        className={cn(
-          quiet &&
-            "w-auto border-transparent bg-transparent px-2 text-dim shadow-none transition-colors hover:border-transparent hover:bg-hover enabled:hover:shadow-none focus:border-transparent data-[popup-open]:border-transparent data-[popup-open]:bg-hover phone:min-h-11 [&>svg]:size-4",
-          className,
-        )}
-      />
+      {quiet ? (
+        // Inside a row the owner reads as a ghost Button, not a field.
+        <Select.Trigger
+          aria-label={label}
+          title={title}
+          render={
+            <Button
+              variant="ghost"
+              size="sm"
+              icon={ownerIcon(shown)}
+              iconTone="full"
+              caret
+              className={className}
+            />
+          }
+        >
+          {accountOwnerLabel(shown) ?? "Shared pool"}
+        </Select.Trigger>
+      ) : (
+        <Select.Trigger
+          aria-label={label}
+          title={title}
+          icon={ownerIcon(shown)}
+          sizeTo={items.map((i) => i.label)}
+        />
+      )}
       <Select.Popup align="end">
         {items.map((i) => (
           <Select.Item key={i.value} value={i.value} icon={ownerIcon(i.value)}>
@@ -248,7 +313,7 @@ function OwnerSelect({
  * column of colored tiles beside provider names that are already written out. */
 function AccountProviderMark({ name }: { name: "claude" | "codex" | "xai" }) {
   return (
-    <span className="mt-0.5 flex size-7 shrink-0 items-center justify-center text-faint">
+    <span {...stylex.props(styles.providerMark)}>
       <BrandMark name={name} size={18} />
     </span>
   );
@@ -261,15 +326,15 @@ function AccountProviderMark({ name }: { name: "claude" | "codex" | "xai" }) {
  * to look at. Colour here means "this one is running out" — so the two
  * accounts near a limit are the only things that catch the eye.
  */
-const usageToneClasses = {
-  unknown: "bg-line",
-  high: "bg-red",
-  warn: "bg-yellow",
-  normal: "bg-faint",
-} as const;
+const usageToneStyles = stylex.create({
+  unknown: { backgroundColor: color.line },
+  high: { backgroundColor: color.red },
+  warn: { backgroundColor: color.yellow },
+  normal: { backgroundColor: color.faint },
+});
 
 /** Utilization → tone. Shared so a meter and its neighbours can't drift. */
-function usageTone(pct: number | null): keyof typeof usageToneClasses {
+function usageTone(pct: number | null): keyof typeof usageToneStyles {
   return pct === null
     ? "unknown"
     : pct >= 90
@@ -279,36 +344,30 @@ function usageTone(pct: number | null): keyof typeof usageToneClasses {
         : "normal";
 }
 
-const statusToneClasses = {
-  red: { dot: "bg-red", text: "text-red" },
-  yellow: { dot: "bg-yellow", text: "text-yellow" },
-  muted: {
-    dot: null,
-    text: "rounded-full bg-yellow-soft px-2 py-[2px] text-yellow",
-  },
-} as const;
-
+/** An account's state beside its name: a toned dot and a word, or, for
+ *  the quiet "add credentials" note, a warning Badge. */
 function AccountStatus({
   tone,
   children,
   ...props
 }: React.ComponentPropsWithoutRef<"span"> & {
-  tone: keyof typeof statusToneClasses;
+  tone: "red" | "yellow" | "muted";
 }) {
+  if (tone === "muted")
+    return (
+      <Badge tone="warning" {...props}>
+        {children}
+      </Badge>
+    );
   return (
     <span
-      className={cn(
-        "inline-flex shrink-0 items-center gap-1.5 text-meta font-medium",
-        statusToneClasses[tone].text,
+      {...stylex.props(
+        styles.status,
+        tone === "red" ? styles.statusRed : styles.statusYellow,
       )}
       {...props}
     >
-      {statusToneClasses[tone].dot && (
-        <span
-          aria-hidden
-          className={cn("size-1.5 rounded-full", statusToneClasses[tone].dot)}
-        />
-      )}
+      <Dot tone={tone} size="sm" />
       {children}
     </span>
   );
@@ -335,7 +394,7 @@ function formatReset(resetsAt: string | null): string {
 function absoluteReset(resetsAt: string | null): string | undefined {
   const d = resetsAt ? new Date(resetsAt) : null;
   if (!d || isNaN(d.getTime())) return undefined;
-  return `Resets ${d.toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}`;
+  return `Resets ${d.toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", ...clockOptions() })}`;
 }
 
 /** A provider-formatted amount as dollars when it is a bare number ("37.50"),
@@ -357,11 +416,7 @@ function providerAmount(amount: string): string {
  * at that width.
  */
 function MeterGroup({ children }: { children: React.ReactNode }) {
-  return (
-    <div className="mt-2 grid max-w-[420px] grid-cols-3 gap-3 text-meta phone:grid-cols-1 phone:gap-1.5">
-      {children}
-    </div>
-  );
+  return <div {...stylex.props(styles.usage)}>{children}</div>;
 }
 
 /** One compact limit: label and value, track, then its reset time. */
@@ -382,38 +437,27 @@ function Meter({
   noteTitle?: string;
 }) {
   return (
-    <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 phone:grid-cols-[minmax(0,1fr)_72px_minmax(38px,auto)] phone:gap-x-2 phone:gap-y-0">
+    <div {...stylex.props(styles.meterRow)}>
       {/* `contents` gives the desktop label and reset time separate rows.
 			    On phones they become one cell beside the track and value. */}
-      <span className="min-w-0 phone:overflow-visible phone:whitespace-normal desktop:contents">
-        <span
-          className="overflow-hidden text-ellipsis whitespace-nowrap text-dim desktop:col-start-1 desktop:row-start-1"
-          title={labelTitle}
-        >
+      <span {...stylex.props(styles.meterLabel)}>
+        <span {...stylex.props(styles.meterName)} title={labelTitle}>
           {label}
         </span>
         {note ? (
-          <span
-            className="overflow-hidden text-ellipsis whitespace-nowrap text-faint desktop:col-span-2 desktop:row-start-3"
-            title={noteTitle}
-          >
-            <span className="phone:inline desktop:hidden"> · </span>
+          <span {...stylex.props(styles.meterReset)} title={noteTitle}>
+            <span {...stylex.props(styles.meterDot)}> · </span>
             {note}
           </span>
         ) : null}
       </span>
-      <div className="h-1 overflow-hidden rounded-full bg-active desktop:col-span-2 desktop:row-start-2 phone:col-start-2 phone:row-start-1">
+      <div {...stylex.props(styles.meterTrack)}>
         <div
-          className={cn(
-            "h-full rounded-full transition-[width] duration-300",
-            usageToneClasses[usageTone(pct)],
-          )}
+          {...stylex.props(styles.meterFill, usageToneStyles[usageTone(pct)])}
           style={{ width: `${Math.min(100, Math.max(0, pct ?? 0))}%` }}
         />
       </div>
-      <span className="text-right tabular-nums text-dim desktop:col-start-2 desktop:row-start-1 phone:col-start-3 phone:row-start-1">
-        {value}
-      </span>
+      <span {...stylex.props(styles.meterValue)}>{value}</span>
     </div>
   );
 }
@@ -645,6 +689,19 @@ function useClaudeAccounts() {
     }
   }
 
+  async function returnToPool(account: ClaudeAccountInfo) {
+    try {
+      await request(
+        `/claude-accounts/${encodeURIComponent(account.id)}/return-to-pool`,
+        { method: "POST", label: "Could not return the account to the pool" },
+      );
+      toast(`${providerAccountLabel(account)} is back in rotation`);
+      void load();
+    } catch (cause) {
+      setError(errorMessage(cause, "Could not return the account to the pool"));
+    }
+  }
+
   async function setCredentialsPath(account: ClaudeAccountInfo) {
     const current =
       account.credentialsPath ||
@@ -674,6 +731,7 @@ function useClaudeAccounts() {
     load,
     refreshing,
     remove,
+    returnToPool,
     setCredentialsPath,
     setError,
     rename: useAccountRename("/claude-accounts", "Anthropic", load, setError),
@@ -698,17 +756,17 @@ function ClaudeAccountRows({ state }: { state: ClaudeAccountsState }) {
         )
         .map((account) => (
           <React.Fragment key={account.id}>
-            <SettingRow className="items-start gap-x-3 phone:px-4">
+            <SettingRow xstyle={styles.accountRow}>
               <AccountProviderMark name="claude" />
               <SettingRowText>
-                <div className="flex min-w-0 items-center gap-2">
-                  <SettingRowTitle className="truncate">
+                <div {...stylex.props(styles.accountTitle)}>
+                  <SettingRowTitle xstyle={styles.truncate}>
                     {providerAccountLabel(account)}
                   </SettingRowTitle>
                   <ClaudeAccountStatus a={account} />
                 </div>
                 <SettingRowDescription
-                  className="truncate text-meta"
+                  xstyle={styles.accountMeta}
                   title={[
                     "Anthropic",
                     account.plan?.replace("default_claude_", ""),
@@ -718,13 +776,22 @@ function ClaudeAccountRows({ state }: { state: ClaudeAccountsState }) {
                     .join(" · ")}
                 >
                   Anthropic
+                  {account.authKind === "federation"
+                    ? " · API · workload identity"
+                    : account.authKind === "api-key"
+                      ? " · API key"
+                      : ""}
                   {renamedEmail(account)}
                   {account.plan
                     ? ` · ${account.plan.replace("default_claude_", "")}`
                     : ""}
                 </SettingRowDescription>
-                {account.noUsageScope && !account.usage ? (
-                  <div className="mt-1.5 text-meta leading-relaxed text-faint">
+                {isClaudeApiAccount(account) ? (
+                  <div {...stylex.props(styles.accountNote)}>
+                    Serves Mythos runs, billed to the API organization.
+                  </div>
+                ) : account.noUsageScope && !account.usage ? (
+                  <div {...stylex.props(styles.accountNote)}>
                     Sign in with Claude from the account menu to show usage.
                   </div>
                 ) : (
@@ -734,65 +801,83 @@ function ClaudeAccountRows({ state }: { state: ClaudeAccountsState }) {
                       <ExtraUsageRow extra={account.usage?.extraUsage} />
                     </MeterGroup>
                     {account.usage?.source === "meridian" && (
-                      <div className="mt-1.5 text-meta text-faint">
+                      <div {...stylex.props(styles.accountHint)}>
                         Observed through Meridian from rate-limit events during
                         live runs. The token cannot read the usage endpoint
                         directly.
                       </div>
                     )}
                     {account.usage?.error && (
-                      <div className="mt-1.5 text-meta text-red">
+                      <InlineAlert
+                        appearance="plain"
+                        xstyle={styles.accountError}
+                      >
                         {account.usage.error}
-                      </div>
+                      </InlineAlert>
                     )}
                   </>
                 )}
               </SettingRowText>
-              <SettingRowControl className="flex items-center gap-1.5 phone:mt-1 phone:ml-0 phone:w-full phone:basis-full phone:gap-2.5 phone:pl-10">
-                <span className="hidden shrink-0 text-meta text-faint phone:inline">
-                  Used by
-                </span>
+              <SettingRowControl xstyle={styles.accountControl}>
+                <span {...stylex.props(styles.ownerLabel)}>Used by</span>
                 <OwnerSelect
                   value={account.owner || ""}
                   onChange={(owner) => state.setOwner(account, owner)}
                   label={`Owner of ${providerAccountLabel(account)}`}
                   quiet
-                  className="phone:ml-auto"
-                  title={
-                    account.owner
-                      ? `${account.owner}'s personal subscription. Their runs use it first, everyone else never does.`
-                      : "Shared pool account, used by everyone and by automations."
-                  }
+                  {...stylex.props(styles.ownerSelect)}
+                  title={accountOwnerDescription(account.owner)}
                 />
                 <Menu.Root>
                   <Menu.Trigger
-                    className={rowMenuTriggerClasses}
                     aria-label={`Manage ${providerAccountLabel(account)}`}
-                  >
-                    <IconDotsHorizontal size={18} />
-                  </Menu.Trigger>
+                    render={<RowMenuButton />}
+                  />
                   <Menu.Popup align="end" sideOffset={4}>
-                    <Menu.Item onClick={() => state.setSignIn(account)}>
-                      <IconPlug size={16} className="text-faint" />
-                      Connect usage…
-                    </Menu.Item>
+                    {(account.sidelined || account.exhaustedUntil) && (
+                      <Menu.Item
+                        onClick={() => state.returnToPool(account)}
+                        title="Use this after resetting its limit at Anthropic. A real limit benches it again on the next refused request."
+                      >
+                        <IconHistory
+                          size={20}
+                          {...stylex.props(styles.menuGlyph)}
+                        />
+                        Return to pool
+                      </Menu.Item>
+                    )}
+                    {!isClaudeApiAccount(account) && (
+                      <Menu.Item onClick={() => state.setSignIn(account)}>
+                        <IconPlug
+                          size={20}
+                          {...stylex.props(styles.menuGlyph)}
+                        />
+                        Connect usage…
+                      </Menu.Item>
+                    )}
                     {account.authKind === "setup-token" && (
                       <Menu.Item
                         onClick={() => state.setCredentialsPath(account)}
                       >
-                        <IconSliders size={16} className="text-faint" />
+                        <IconSliders
+                          size={20}
+                          {...stylex.props(styles.menuGlyph)}
+                        />
                         Usage credentials…
                       </Menu.Item>
                     )}
                     <Menu.Item onClick={() => state.rename.start(account)}>
-                      <IconPencil size={16} className="text-faint" />
+                      <IconPencil
+                        size={20}
+                        {...stylex.props(styles.menuGlyph)}
+                      />
                       Rename…
                     </Menu.Item>
                     <Menu.Item
                       onClick={() => state.remove(account)}
-                      className="text-red data-[highlighted]:bg-red-soft"
+                      tone="danger"
                     >
-                      <IconTrash size={16} />
+                      <IconTrash size={20} />
                       Remove account
                     </Menu.Item>
                   </Menu.Popup>
@@ -833,11 +918,7 @@ export function ClaudeAccountsSection({
     <>
       <SettingsGroupLabel
         actions={
-          <Button
-            size="sm"
-            icon={<IconPlus size={16} />}
-            onClick={() => setShowAdd(true)}
-          >
+          <Button size="sm" onClick={() => setShowAdd(true)}>
             Add account
           </Button>
         }
@@ -845,7 +926,7 @@ export function ClaudeAccountsSection({
         Claude
       </SettingsGroupLabel>
       <Modal.Root open={showAdd} onOpenChange={setShowAdd}>
-        <Modal.Content widthClassName="max-w-[32rem]">
+        <Modal.Content width="lg">
           <AddClaudeAccountForm
             onAccountAdded={() => {
               void state.load();
@@ -869,7 +950,7 @@ export function ClaudeAccountsSection({
                   : `${available} available of ${state.accounts.length} connected`}
               </SettingRowDescription>
             </SettingRowText>
-            <span className="shrink-0 text-label text-dim">
+            <span {...stylex.props(styles.detailLabel)}>
               {available > 0
                 ? "Ready"
                 : state.accounts.length > 0
@@ -907,15 +988,17 @@ function CodexAccountStatus({ account }: { account: CodexAccountInfo }) {
 function CodexUsageMeters({ account }: { account: CodexAccountInfo }) {
   if (account.kind === "api_key")
     return (
-      <div className="mt-1.5 text-meta text-faint">
+      <div {...stylex.props(styles.accountHint)}>
         Platform usage is billed at the organization level, not per API key.
       </div>
     );
   if (!account.usage)
-    return <div className="mt-1.5 text-meta text-faint">Checking usage…</div>;
+    return <div {...stylex.props(styles.accountHint)}>Checking usage…</div>;
   if (account.usage.error)
     return (
-      <div className="mt-1.5 text-meta text-red">{account.usage.error}</div>
+      <InlineAlert appearance="plain" xstyle={styles.accountError}>
+        {account.usage.error}
+      </InlineAlert>
     );
 
   const bucketName = (bucket: CodexUsageBucket) =>
@@ -1010,9 +1093,7 @@ function CodexUsageMeters({ account }: { account: CodexAccountInfo }) {
         </MeterGroup>
       )}
       {balances.length > 0 && (
-        <div className="mt-1.5 text-meta text-faint">
-          {balances.join(" · ")}
-        </div>
+        <div {...stylex.props(styles.accountHint)}>{balances.join(" · ")}</div>
       )}
     </>
   );
@@ -1107,20 +1188,17 @@ function CodexAccountRows({ state }: { state: CodexAccountsState }) {
             ) || left.id.localeCompare(right.id),
         )
         .map((account) => (
-          <SettingRow
-            key={account.id}
-            className="items-start gap-x-3 phone:px-4"
-          >
+          <SettingRow key={account.id} xstyle={styles.accountRow}>
             <AccountProviderMark name="codex" />
             <SettingRowText>
-              <div className="flex min-w-0 items-center gap-2">
-                <SettingRowTitle className="truncate">
+              <div {...stylex.props(styles.accountTitle)}>
+                <SettingRowTitle xstyle={styles.truncate}>
                   {providerAccountLabel(account)}
                 </SettingRowTitle>
                 <CodexAccountStatus account={account} />
               </div>
               <SettingRowDescription
-                className="truncate text-meta"
+                xstyle={styles.accountMeta}
                 title={account.valueMasked}
               >
                 OpenAI ·{" "}
@@ -1133,39 +1211,31 @@ function CodexAccountRows({ state }: { state: CodexAccountsState }) {
               </SettingRowDescription>
               <CodexUsageMeters account={account} />
             </SettingRowText>
-            <SettingRowControl className="flex items-center gap-1.5 phone:mt-1 phone:ml-0 phone:w-full phone:basis-full phone:gap-2.5 phone:pl-10">
-              <span className="hidden shrink-0 text-meta text-faint phone:inline">
-                Used by
-              </span>
+            <SettingRowControl xstyle={styles.accountControl}>
+              <span {...stylex.props(styles.ownerLabel)}>Used by</span>
               <OwnerSelect
                 value={account.owner || ""}
                 onChange={(owner) => state.setOwner(account, owner)}
                 label={`Owner of ${providerAccountLabel(account)}`}
                 quiet
-                className="phone:ml-auto"
-                title={
-                  account.owner
-                    ? `${account.owner}'s personal subscription. Their runs use it first, everyone else never does.`
-                    : "Shared pool account, used by everyone and by automations."
-                }
+                {...stylex.props(styles.ownerSelect)}
+                title={accountOwnerDescription(account.owner)}
               />
               <Menu.Root>
                 <Menu.Trigger
-                  className={rowMenuTriggerClasses}
                   aria-label={`Manage ${providerAccountLabel(account)}`}
-                >
-                  <IconDotsHorizontal size={18} />
-                </Menu.Trigger>
+                  render={<RowMenuButton />}
+                />
                 <Menu.Popup align="end" sideOffset={4}>
                   <Menu.Item onClick={() => state.rename.start(account)}>
-                    <IconPencil size={16} className="text-faint" />
+                    <IconPencil size={20} {...stylex.props(styles.menuGlyph)} />
                     Rename…
                   </Menu.Item>
                   <Menu.Item
                     onClick={() => state.remove(account)}
-                    className="text-red data-[highlighted]:bg-red-soft"
+                    tone="danger"
                   >
-                    <IconTrash size={16} />
+                    <IconTrash size={20} />
                     Remove account
                   </Menu.Item>
                 </Menu.Popup>
@@ -1194,11 +1264,7 @@ export function CodexAccountsSection({
     <>
       <SettingsGroupLabel
         actions={
-          <Button
-            size="sm"
-            icon={<IconPlus size={16} />}
-            onClick={() => setShowAdd(true)}
-          >
+          <Button size="sm" onClick={() => setShowAdd(true)}>
             Add account
           </Button>
         }
@@ -1230,7 +1296,7 @@ export function CodexAccountsSection({
                   : `${available} available of ${state.accounts.length} connected`}
               </SettingRowDescription>
             </SettingRowText>
-            <span className="shrink-0 text-label text-dim">
+            <span {...stylex.props(styles.detailLabel)}>
               {available > 0
                 ? "Ready"
                 : state.accounts.length > 0
@@ -1282,9 +1348,13 @@ function formatCents(cents: number): string {
 function XaiUsageMeters({ account }: { account: XaiAccountInfo }) {
   const usage = account.usage;
   if (!usage)
-    return <div className="mt-1.5 text-meta text-faint">Checking usage…</div>;
+    return <div {...stylex.props(styles.accountHint)}>Checking usage…</div>;
   if (usage.error)
-    return <div className="mt-1.5 text-meta text-red">{usage.error}</div>;
+    return (
+      <InlineAlert appearance="plain" xstyle={styles.accountError}>
+        {usage.error}
+      </InlineAlert>
+    );
   const period = usage.periodType
     ? usage.periodType.replace(/^USAGE_PERIOD_TYPE_/, "").toLowerCase()
     : "";
@@ -1422,19 +1492,16 @@ function XaiAccountRows({ state }: { state: XaiAccountsState }) {
             ) || left.id.localeCompare(right.id),
         )
         .map((account) => (
-          <SettingRow
-            key={account.id}
-            className="items-start gap-x-3 phone:px-4"
-          >
+          <SettingRow key={account.id} xstyle={styles.accountRow}>
             <AccountProviderMark name="xai" />
             <SettingRowText>
-              <div className="flex min-w-0 items-center gap-2">
-                <SettingRowTitle className="truncate">
+              <div {...stylex.props(styles.accountTitle)}>
+                <SettingRowTitle xstyle={styles.truncate}>
                   {providerAccountLabel(account)}
                 </SettingRowTitle>
                 <XaiAccountStatus account={account} />
               </div>
-              <SettingRowDescription className="truncate text-meta">
+              <SettingRowDescription xstyle={styles.accountMeta}>
                 xAI · SuperGrok login
                 {renamedEmail(account)}
                 {account.usage?.subscriptionTier
@@ -1443,39 +1510,31 @@ function XaiAccountRows({ state }: { state: XaiAccountsState }) {
               </SettingRowDescription>
               <XaiUsageMeters account={account} />
             </SettingRowText>
-            <SettingRowControl className="flex items-center gap-1.5 phone:mt-1 phone:ml-0 phone:w-full phone:basis-full phone:gap-2.5 phone:pl-10">
-              <span className="hidden shrink-0 text-meta text-faint phone:inline">
-                Used by
-              </span>
+            <SettingRowControl xstyle={styles.accountControl}>
+              <span {...stylex.props(styles.ownerLabel)}>Used by</span>
               <OwnerSelect
                 value={account.owner || ""}
                 onChange={(owner) => state.setOwner(account, owner)}
                 label={`Owner of ${providerAccountLabel(account)}`}
                 quiet
-                className="phone:ml-auto"
-                title={
-                  account.owner
-                    ? `${account.owner}'s personal subscription. Their runs use it first, everyone else never does.`
-                    : "Shared pool account, used by everyone and by automations."
-                }
+                {...stylex.props(styles.ownerSelect)}
+                title={accountOwnerDescription(account.owner)}
               />
               <Menu.Root>
                 <Menu.Trigger
-                  className={rowMenuTriggerClasses}
                   aria-label={`Manage ${providerAccountLabel(account)}`}
-                >
-                  <IconDotsHorizontal size={18} />
-                </Menu.Trigger>
+                  render={<RowMenuButton />}
+                />
                 <Menu.Popup align="end" sideOffset={4}>
                   <Menu.Item onClick={() => state.rename.start(account)}>
-                    <IconPencil size={16} className="text-faint" />
+                    <IconPencil size={20} {...stylex.props(styles.menuGlyph)} />
                     Rename…
                   </Menu.Item>
                   <Menu.Item
                     onClick={() => state.remove(account)}
-                    className="text-red data-[highlighted]:bg-red-soft"
+                    tone="danger"
                   >
-                    <IconTrash size={16} />
+                    <IconTrash size={20} />
                     Remove account
                   </Menu.Item>
                 </Menu.Popup>
@@ -1523,25 +1582,18 @@ function ProviderSummaryRow({
               : `${total} account${total === 1 ? "" : "s"} · ${available} available`}
           </SettingRowDescription>
         </SettingRowText>
-        <SettingRowControl className="flex items-center gap-1.5">
+        <SettingRowControl xstyle={styles.keyControl}>
           {total > 0 && (
             <Button
               size="sm"
               variant="ghost"
-              className="phone:min-h-11"
               aria-expanded={expanded}
               onClick={onToggle}
             >
               {expanded ? "Hide accounts" : "View accounts"}
             </Button>
           )}
-          <Button
-            size="sm"
-            variant="ghost"
-            className="phone:min-h-11"
-            icon={<IconPlus size={16} />}
-            onClick={onAdd}
-          >
+          <Button size="sm" variant="ghost" onClick={onAdd}>
             Add account
           </Button>
         </SettingRowControl>
@@ -1551,14 +1603,8 @@ function ProviderSummaryRow({
   );
 }
 
-/** Every subscription account in one provider-neutral list. Provider marks and
- * metadata preserve where each account comes from without splitting the pool
- * into separate cards.
- *
- * It opens collapsed — one row per provider with its account count — because
- * the full list is a page of usage meters and the question people arrive with
- * is "do we have capacity here". "All accounts" restores the flat list in
- * Settings; onboarding keeps the simpler provider summary. */
+/** Subscription accounts, one row per provider with its account count.
+ * A row opens to its accounts and their usage meters. */
 export function ProviderAccountsSection({
   onboarding = false,
   onChanged,
@@ -1570,7 +1616,6 @@ export function ProviderAccountsSection({
   const codex = useCodexAccounts();
   const xai = useXaiAccounts();
   const [adding, setAdding] = useState<"claude" | "codex" | "xai" | null>(null);
-  const [view, setView] = useState<"providers" | "accounts">("providers");
   const [expanded, setExpanded] = useState<"claude" | "codex" | "xai" | null>(
     null,
   );
@@ -1584,6 +1629,12 @@ export function ProviderAccountsSection({
     codex.accounts?.length === 0 &&
     xai.accounts?.length === 0;
   const refreshing = claude.refreshing || codex.refreshing || xai.refreshing;
+  // The card loads at the height it had last time, so what is under it does
+  // not move when the accounts arrive.
+  const { ref: accountsRef, reserved: accountsReserved } = useRememberedHeight(
+    onboarding ? "settings-accounts-onboarding" : "settings-accounts",
+    !loading,
+  );
 
   function refreshUsage() {
     void Promise.allSettled([
@@ -1596,23 +1647,13 @@ export function ProviderAccountsSection({
   return (
     <>
       <SettingsGroupLabel
-        className={cn(
-          "phone:[&>span]:w-full phone:[&>div]:w-full phone:[&>div]:flex-wrap",
-          onboarding && "px-6",
-        )}
+        xstyle={onboarding && styles.onboardingLabel}
         actions={
           <>
             {!onboarding && (
               <Button
                 size="sm"
                 variant="ghost"
-                className="phone:min-h-11"
-                icon={
-                  <IconHistory
-                    size={16}
-                    className={refreshing ? "animate-spin" : ""}
-                  />
-                }
                 onClick={refreshUsage}
                 disabled={refreshing}
               >
@@ -1622,15 +1663,13 @@ export function ProviderAccountsSection({
             <Menu.Root>
               <Menu.Trigger
                 render={
+                  // Same size and shape as Setup's "Add repository": a setup
+                  // group header action is a text-only sm Button, primary in
+                  // onboarding, with the caret any lone menu trigger carries.
                   <Button
-                    size={onboarding ? "md" : "sm"}
+                    size="sm"
                     variant={onboarding ? "primary" : "default"}
-                    className={cn(
-                      "phone:min-h-11",
-                      onboarding && "bg-fg text-bg hover:bg-fg/85",
-                    )}
-                    icon={<IconPlus size={16} />}
-                    caret={!onboarding}
+                    caret
                   >
                     Add account
                   </Button>
@@ -1654,36 +1693,30 @@ export function ProviderAccountsSection({
           </>
         }
       >
-        <span className="inline-flex flex-wrap items-center gap-x-3 gap-y-1.5">
-          Subscriptions
-          {!onboarding && (
-            <Segmented
-              label="Account view"
-              size="sm"
-              value={view}
-              onValueChange={(next) => {
-                if (next === "providers" || next === "accounts") setView(next);
-              }}
-            >
-              <SegmentedOption value="providers">Providers</SegmentedOption>
-              <SegmentedOption value="accounts">All accounts</SegmentedOption>
-            </Segmented>
-          )}
-        </span>
+        Subscriptions
       </SettingsGroupLabel>
 
       {claude.error && (
-        <InlineAlert className="mb-2" onDismiss={() => claude.setError(null)}>
+        <InlineAlert
+          xstyle={styles.providerError}
+          onDismiss={() => claude.setError(null)}
+        >
           {claude.error}
         </InlineAlert>
       )}
       {codex.error && (
-        <InlineAlert className="mb-2" onDismiss={() => codex.setError(null)}>
+        <InlineAlert
+          xstyle={styles.providerError}
+          onDismiss={() => codex.setError(null)}
+        >
           {codex.error}
         </InlineAlert>
       )}
       {xai.error && (
-        <InlineAlert className="mb-2" onDismiss={() => xai.setError(null)}>
+        <InlineAlert
+          xstyle={styles.providerError}
+          onDismiss={() => xai.setError(null)}
+        >
           {xai.error}
         </InlineAlert>
       )}
@@ -1692,7 +1725,7 @@ export function ProviderAccountsSection({
         open={adding === "claude"}
         onOpenChange={(open) => !open && setAdding(null)}
       >
-        <Modal.Content widthClassName="max-w-[32rem]">
+        <Modal.Content width="lg">
           <AddClaudeAccountForm
             onAccountAdded={() => {
               void claude.load();
@@ -1731,16 +1764,24 @@ export function ProviderAccountsSection({
         </Modal.Content>
       </Modal.Root>
 
-      <SettingCard className={onboarding ? "p-1" : undefined}>
+      <SettingCard
+        ref={accountsRef}
+        xstyle={onboarding ? styles.onboardingCard : null}
+        style={
+          loading && accountsReserved
+            ? { minHeight: accountsReserved }
+            : undefined
+        }
+      >
         {loading ? (
           <LoadingState placement="row">Loading accounts…</LoadingState>
         ) : empty ? (
           <EmptyState placement="row">
             {onboarding
               ? "Connect a Claude, OpenAI or xAI account to use its subscription."
-              : "No accounts yet. Runs use this server's Claude and Codex sign-ins until you add an Anthropic, OpenAI or xAI account."}
+              : "No accounts yet. Runs use this server's own sign-ins."}
           </EmptyState>
-        ) : view === "providers" ? (
+        ) : (
           <>
             <ProviderSummaryRow
               mark="claude"
@@ -1777,17 +1818,11 @@ export function ProviderAccountsSection({
               <XaiAccountRows state={xai} />
             </ProviderSummaryRow>
           </>
-        ) : (
-          <>
-            <ClaudeAccountRows state={claude} />
-            <CodexAccountRows state={codex} />
-            <XaiAccountRows state={xai} />
-          </>
         )}
       </SettingCard>
-      <SettingsHint className={onboarding ? "mt-4 px-6" : undefined}>
-        Runs rotate through shared accounts for the selected model. Personal
-        accounts are used only for their owner's runs.
+      <SettingsHint xstyle={onboarding ? styles.onboardingHint : null}>
+        Runs rotate through shared accounts. Personal accounts serve only their
+        owner.
       </SettingsHint>
     </>
   );
@@ -1795,12 +1830,544 @@ export function ProviderAccountsSection({
 
 // ── Add forms ──────────────────────────────────────────────────────────────
 
-function AddClaudeAccountForm({
+type ClaudeAccountKind = "sign-in" | "setup-token" | "federation" | "api-key";
+
+/** How a Claude account is added: a subscription, by signing in or by pasting
+ *  a setup token made elsewhere, or an Anthropic API organization through
+ *  workload identity or a static API key. */
+const CLAUDE_KIND_ITEMS: { value: ClaudeAccountKind; label: string }[] = [
+  { value: "sign-in", label: "Claude subscription · sign in" },
+  { value: "setup-token", label: "Claude subscription · setup token" },
+  { value: "federation", label: "Claude API · workload identity" },
+  { value: "api-key", label: "Claude API · API key" },
+];
+
+function ClaudeKindField({
+  value,
+  onChange,
+  disabled,
+}: {
+  value: ClaudeAccountKind;
+  onChange: (kind: ClaudeAccountKind) => void;
+  disabled?: boolean;
+}) {
+  return (
+    <Field label="Kind">
+      <Select.Root
+        items={CLAUDE_KIND_ITEMS}
+        value={value}
+        disabled={disabled}
+        onValueChange={(next) => {
+          const kind = CLAUDE_KIND_ITEMS.find((k) => k.value === next);
+          if (kind) onChange(kind.value);
+        }}
+      >
+        <Select.Trigger aria-label="Kind" />
+        <Select.Popup>
+          {CLAUDE_KIND_ITEMS.map((k) => (
+            <Select.Item key={k.value} value={k.value}>
+              {k.label}
+            </Select.Item>
+          ))}
+        </Select.Popup>
+      </Select.Root>
+    </Field>
+  );
+}
+
+function AddClaudeAccountForm(props: {
+  onAccountAdded: () => void;
+  onDone: () => void;
+}) {
+  const [kind, setKind] = useState<ClaudeAccountKind>("sign-in");
+  return kind === "sign-in" ? (
+    <AddClaudeSignInForm {...props} onKindChange={setKind} />
+  ) : kind === "setup-token" ? (
+    <AddClaudeSubscriptionForm {...props} onKindChange={setKind} />
+  ) : (
+    <AddClaudeApiAccountForm {...props} kind={kind} onKindChange={setKind} />
+  );
+}
+
+/** POST /claude-accounts/api: an API key or federation settings. */
+interface ClaudeApiAccountRequest {
+  name: string;
+  owner?: string;
+  apiKey?: string;
+  federation?: ClaudeFederationInfo;
+}
+
+function ReadonlyValue({ label, value }: { label: string; value: string }) {
+  return (
+    <Field label={label}>
+      <Input
+        readOnly
+        value={value}
+        onFocus={(event) => event.currentTarget.select()}
+        spellCheck={false}
+      />
+    </Field>
+  );
+}
+
+function AddClaudeApiAccountForm({
+  kind,
+  onKindChange,
   onAccountAdded,
   onDone,
 }: {
+  kind: "federation" | "api-key";
+  onKindChange: (kind: ClaudeAccountKind) => void;
   onAccountAdded: () => void;
   onDone: () => void;
+}) {
+  const [name, setName] = useState("");
+  const [owner, setOwner] = useState("");
+  const [apiKey, setApiKey] = useState("");
+  const [federation, setFederation] = useState<ClaudeFederationInfo>({
+    organizationId: "",
+    federationRuleId: "",
+    serviceAccountId: "",
+    workspaceId: "",
+  });
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const { data: setup, error: setupError } = useClaudeFederationSetupResource(
+    kind === "federation",
+  );
+
+  const field = (key: keyof ClaudeFederationInfo) => ({
+    value: federation[key] ?? "",
+    onChange: (event: React.ChangeEvent<HTMLInputElement>) =>
+      setFederation((prev) => ({ ...prev, [key]: event.target.value })),
+    autoCapitalize: "none" as const,
+    autoComplete: "off",
+    spellCheck: false,
+  });
+
+  const enrollBlocked = kind === "federation" && setup?.canEnroll === false;
+  const ready = Boolean(
+    name.trim() &&
+    (kind === "api-key"
+      ? apiKey.trim()
+      : !enrollBlocked &&
+        federation.organizationId.trim() &&
+        federation.federationRuleId.trim() &&
+        federation.serviceAccountId.trim()),
+  );
+
+  async function handleAdd() {
+    setSaving(true);
+    setError(null);
+    try {
+      const body: ClaudeApiAccountRequest = { name: name.trim() };
+      if (owner.trim()) body.owner = owner.trim();
+      if (kind === "api-key") body.apiKey = apiKey.replace(/\s+/g, "");
+      else body.federation = federation;
+      const added = await request<ClaudeAccountInfo & { warning?: string }>(
+        "/claude-accounts/api",
+        {
+          method: "POST",
+          body,
+          label: "Could not add Claude API account",
+        },
+      );
+      toast(
+        added.warning
+          ? `Added ${providerAccountLabel(added)}. ${added.warning}`
+          : `Added ${providerAccountLabel(added)}`,
+      );
+      onAccountAdded();
+      onDone();
+    } catch (cause) {
+      setError(errorMessage(cause, "Could not add Claude API account"));
+      setSaving(false);
+    }
+  }
+
+  return (
+    <>
+      <Modal.Header
+        title="Add Claude account"
+        description="A Claude API account serves Mythos, which Anthropic offers to verified API organizations. Its runs are billed to that organization."
+      />
+      <form
+        {...stylex.props(styles.form)}
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (ready && !saving) void handleAdd();
+        }}
+      >
+        <div {...stylex.props(styles.fields)}>
+          <ClaudeKindField value={kind} onChange={onKindChange} />
+          <Field label="Name">
+            <Input
+              required
+              value={name}
+              onChange={(event) => setName(event.target.value)}
+              placeholder="Acme API"
+              autoComplete="off"
+            />
+          </Field>
+          {kind === "api-key" ? (
+            <>
+              <Field label="API key">
+                <Input
+                  required
+                  type="password"
+                  autoComplete="off"
+                  value={apiKey}
+                  onChange={(event) => setApiKey(event.target.value)}
+                  placeholder="sk-ant-api03-…"
+                />
+              </Field>
+              <p {...stylex.props(styles.formHint)}>
+                Create a key in the Claude Console. Workload identity avoids
+                storing a long-lived key and is required by some programs.
+              </p>
+            </>
+          ) : (
+            <>
+              <div {...stylex.props(styles.well)}>
+                <SettingRowDescription>
+                  In the Claude Console, add an identity issuer and a federation
+                  rule bound to a service account with these values. No secret
+                  is stored here.
+                </SettingRowDescription>
+                {enrollBlocked ? (
+                  <InlineAlert>
+                    Only the host operator can add a workload identity account.
+                    Add a Claude API key instead.
+                  </InlineAlert>
+                ) : setup ? (
+                  <>
+                    <ReadonlyValue label="Issuer URL" value={setup.issuer} />
+                    {setup.publicIssuer ? (
+                      <ReadonlyValue label="JWKS URL" value={setup.jwksUrl} />
+                    ) : (
+                      <>
+                        <ReadonlyValue label="Inline JWKS" value={setup.jwks} />
+                        <p {...stylex.props(styles.formHint)}>
+                          Anthropic can't reach this server's address, so paste
+                          the key set instead of a JWKS URL.
+                        </p>
+                      </>
+                    )}
+                    <ReadonlyValue label="Subject" value={setup.subject} />
+                    <ReadonlyValue label="Audience" value={setup.audience} />
+                  </>
+                ) : setupError ? (
+                  <InlineAlert>
+                    {errorMessage(
+                      setupError,
+                      "Could not load workload identity settings",
+                    )}
+                  </InlineAlert>
+                ) : (
+                  <LoadingState placement="row">Loading…</LoadingState>
+                )}
+              </div>
+              <Field label="Organization ID">
+                <Input
+                  required
+                  placeholder="00000000-0000-0000-0000-000000000000"
+                  {...field("organizationId")}
+                />
+              </Field>
+              <Field label="Federation rule ID">
+                <Input
+                  required
+                  placeholder="fdrl_…"
+                  {...field("federationRuleId")}
+                />
+              </Field>
+              <Field label="Service account ID">
+                <Input
+                  required
+                  placeholder="svac_…"
+                  {...field("serviceAccountId")}
+                />
+              </Field>
+              <Field label="Workspace ID (optional)">
+                <Input
+                  placeholder="wrkspc_… or default"
+                  {...field("workspaceId")}
+                />
+              </Field>
+            </>
+          )}
+          <Field
+            label="Owner"
+            title="Personal: this person's Mythos runs use the account first. Automations: only automation runs use it. Shared pool: used by everyone and by automations."
+          >
+            <OwnerSelect value={owner} onChange={setOwner} label="Owner" />
+          </Field>
+        </div>
+
+        {error && <InlineAlert>{error}</InlineAlert>}
+
+        <Modal.Footer>
+          <Modal.Close
+            render={
+              <Button variant="ghost" disabled={saving}>
+                Cancel
+              </Button>
+            }
+          />
+          <Button variant="primary" type="submit" disabled={saving || !ready}>
+            {saving
+              ? kind === "federation"
+                ? "Testing exchange…"
+                : "Validating…"
+              : "Add account"}
+          </Button>
+        </Modal.Footer>
+      </form>
+    </>
+  );
+}
+
+/** GET/POST /claude-accounts/token-login: the server running
+ *  `claude setup-token` for a new subscription account. */
+interface ClaudeTokenLogin {
+  id: string;
+  name: string;
+  state: "starting" | "awaiting_sign_in" | "done" | "error" | "cancelled";
+  url?: string;
+  error?: string;
+  account?: ClaudeAccountInfo;
+}
+
+function AddClaudeSignInForm({
+  onAccountAdded,
+  onDone,
+  onKindChange,
+}: {
+  onAccountAdded: () => void;
+  onDone: () => void;
+  onKindChange: (kind: ClaudeAccountKind) => void;
+}) {
+  const [name, setName] = useState("");
+  const [owner, setOwner] = useState("");
+  const [login, setLogin] = useState<ClaudeTokenLogin | null>(null);
+  const [code, setCode] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const pending =
+    !!login &&
+    (login.state === "starting" || login.state === "awaiting_sign_in");
+  const loginPath = login
+    ? `/claude-accounts/token-login/${encodeURIComponent(login.id)}`
+    : null;
+
+  const cancelPending = useEffectEvent(() => {
+    if (!pending || !loginPath) return;
+    void request(loginPath, {
+      method: "DELETE",
+      label: "Could not cancel Claude sign-in",
+    }).catch(() => undefined);
+  });
+  useEffect(() => () => cancelPending(), []);
+
+  function settle(next: ClaudeTokenLogin) {
+    setLogin(next);
+    if (next.state !== "done") return;
+    toast(
+      `Claude account ${next.account ? providerAccountLabel(next.account) : next.name} connected`,
+    );
+    onAccountAdded();
+    onDone();
+  }
+  const poll = useEffectEvent(async () => {
+    if (!loginPath) return;
+    try {
+      settle(
+        await request<ClaudeTokenLogin>(loginPath, {
+          label: "Could not refresh Claude sign-in",
+        }),
+      );
+    } catch {
+      // Keep polling. One failed refresh does not end the sign-in.
+    }
+  });
+  useEffect(() => {
+    if (!pending) return;
+    const timer = setInterval(() => void poll(), 2000);
+    return () => clearInterval(timer);
+  }, [pending]);
+
+  async function handleStart() {
+    setBusy(true);
+    setError(null);
+    setCode("");
+    try {
+      const trimmedOwner = owner.trim();
+      const account = { name: name.trim() };
+      settle(
+        await request<ClaudeTokenLogin>("/claude-accounts/token-login", {
+          method: "POST",
+          body: trimmedOwner ? { ...account, owner: trimmedOwner } : account,
+          label: "Could not start Claude sign-in",
+        }),
+      );
+    } catch (cause) {
+      setError(errorMessage(cause, "Could not start Claude sign-in"));
+    }
+    setBusy(false);
+  }
+
+  async function handleSubmitCode() {
+    if (!loginPath) return;
+    setBusy(true);
+    setError(null);
+    try {
+      settle(
+        await request<ClaudeTokenLogin>(loginPath, {
+          method: "POST",
+          body: { code },
+          label: "Could not send the code",
+        }),
+      );
+    } catch (cause) {
+      setError(errorMessage(cause, "Could not send the code"));
+    }
+    setBusy(false);
+  }
+
+  return (
+    <>
+      <Modal.Header
+        title="Add Claude account"
+        description="Sign in with a Claude subscription. The sign-in lasts about one year."
+      />
+      <form
+        {...stylex.props(styles.form)}
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (busy) return;
+          if (pending) {
+            if (code.trim()) void handleSubmitCode();
+          } else if (name.trim()) void handleStart();
+        }}
+      >
+        <div {...stylex.props(styles.fields)}>
+          <ClaudeKindField
+            value="sign-in"
+            onChange={onKindChange}
+            disabled={pending}
+          />
+          <Field label="Email">
+            <Input
+              required
+              type="email"
+              autoComplete="email"
+              value={name}
+              disabled={pending}
+              onChange={(event) => setName(event.target.value)}
+              placeholder="person@example.com"
+              autoCapitalize="none"
+              spellCheck={false}
+            />
+          </Field>
+          <Field
+            label="Owner"
+            title="Personal sub: this person's runs use the account first, with the shared pool as backup. Automations: only automation runs use it, before the shared pool. Shared pool: used by everyone and by automations."
+          >
+            <OwnerSelect
+              value={owner}
+              onChange={setOwner}
+              label="Owner"
+              disabled={pending}
+            />
+          </Field>
+        </div>
+
+        {pending && (
+          <div role="status" aria-live="polite" {...stylex.props(styles.well)}>
+            {login?.url ? (
+              <>
+                <SettingRowDescription>
+                  Approve the sign-in in your browser. If no browser opened, or
+                  it is on another device, open the link and paste the code
+                  Claude shows.
+                </SettingRowDescription>
+                <Button
+                  render={
+                    <a
+                      {...stylex.props(styles.wellLink)}
+                      href={login.url}
+                      target="_blank"
+                      rel="noreferrer"
+                    />
+                  }
+                  icon={<IconPlug size={20} />}
+                >
+                  Open Claude sign-in
+                </Button>
+                <Field label="Code">
+                  <Input
+                    value={code}
+                    onChange={(event) => setCode(event.target.value)}
+                    placeholder="Paste the code from Claude (…#…)"
+                    autoCapitalize="none"
+                    spellCheck={false}
+                  />
+                </Field>
+              </>
+            ) : (
+              <LoadingState placement="row">Starting sign-in…</LoadingState>
+            )}
+          </div>
+        )}
+
+        {(error || login?.state === "error") && (
+          <InlineAlert>{error || login?.error || "Sign-in failed"}</InlineAlert>
+        )}
+
+        <Modal.Footer>
+          <Modal.Close
+            render={
+              <Button variant="ghost" disabled={busy}>
+                Cancel
+              </Button>
+            }
+          />
+          {pending ? (
+            <Button
+              variant="primary"
+              type="submit"
+              disabled={busy || !code.trim()}
+            >
+              {busy ? "Sending…" : "Use code"}
+            </Button>
+          ) : (
+            <Button
+              variant="primary"
+              type="submit"
+              disabled={busy || !name.trim()}
+            >
+              {busy
+                ? "Starting…"
+                : login?.state === "error"
+                  ? "Try again"
+                  : "Sign in with Claude"}
+            </Button>
+          )}
+        </Modal.Footer>
+      </form>
+    </>
+  );
+}
+
+function AddClaudeSubscriptionForm({
+  onAccountAdded,
+  onDone,
+  onKindChange,
+}: {
+  onAccountAdded: () => void;
+  onDone: () => void;
+  onKindChange: (kind: ClaudeAccountKind) => void;
 }) {
   const [account, setAccount] = useState<ClaudeAccountInfo | null>(null);
   const [name, setName] = useState("");
@@ -1900,24 +2467,24 @@ function AddClaudeAccountForm({
           description="The setup token is connected for model runs."
         />
         <form
-          className="flex flex-col gap-5"
+          {...stylex.props(styles.form)}
           onSubmit={(event) => {
             event.preventDefault();
             if (login && code.trim() && !saving) void handleConnectUsage();
           }}
         >
-          <div className="flex flex-col gap-3 rounded-md bg-surface px-4 py-3">
+          <div {...stylex.props(styles.well)}>
             {login ? (
               <Button
                 render={
                   <a
-                    className="self-start"
+                    {...stylex.props(styles.wellLink)}
                     href={login.url}
                     target="_blank"
                     rel="noreferrer"
                   />
                 }
-                icon={<IconPlug size={16} />}
+                icon={<IconPlug size={20} />}
               >
                 Open Claude sign-in
               </Button>
@@ -1937,7 +2504,7 @@ function AddClaudeAccountForm({
                 spellCheck={false}
               />
             </Field>
-            <p className="m-0 text-meta leading-relaxed text-faint">
+            <p {...stylex.props(styles.formHint)}>
               You can finish later. Runs can use this account without usage
               tracking.
             </p>
@@ -1975,13 +2542,14 @@ function AddClaudeAccountForm({
         description="Claude uses a setup token for model runs and a separate sign-in for usage tracking."
       />
       <form
-        className="flex flex-col gap-5"
+        {...stylex.props(styles.form)}
         onSubmit={(event) => {
           event.preventDefault();
           if (ready && !saving) void handleAddToken();
         }}
       >
-        <div className="flex flex-col gap-3">
+        <div {...stylex.props(styles.fields)}>
+          <ClaudeKindField value="setup-token" onChange={onKindChange} />
           <Field label="Email">
             <Input
               required
@@ -2004,13 +2572,13 @@ function AddClaudeAccountForm({
               placeholder="sk-ant-oat01-…"
             />
           </Field>
-          <p className="m-0 text-meta leading-relaxed text-faint">
-            Run <code>claude setup-token</code> while signed into this Claude
-            account. The token powers model runs for about one year.
+          <p {...stylex.props(styles.formHint)}>
+            Run <code>claude setup-token</code> on any computer signed into this
+            Claude account. The token powers model runs for about one year.
           </p>
           <Field
             label="Owner"
-            title="Personal sub: this person's runs use the account first, with the shared pool as backup. Shared pool: used by everyone and by automations."
+            title="Personal sub: this person's runs use the account first, with the shared pool as backup. Automations: only automation runs use it, before the shared pool. Shared pool: used by everyone and by automations."
           >
             <OwnerSelect value={owner} onChange={setOwner} label="Owner" />
           </Field>
@@ -2207,10 +2775,8 @@ function AddCodexAccountForm({ onAdded }: { onAdded: () => void }) {
         description={
           kind === "device" ? (
             <>
-              Sign in with ChatGPT from here, with no VPS access needed. You'll
-              get a link and a one-time code to enter on any device.
-              (Device-code login must be enabled in the ChatGPT workspace's
-              security settings.)
+              You'll get a link and a code to enter on any device. Device-code
+              login must be on in the ChatGPT workspace's security settings.
             </>
           ) : kind === "oauth" ? (
             <>
@@ -2235,7 +2801,7 @@ function AddCodexAccountForm({ onAdded }: { onAdded: () => void }) {
       />
 
       <form
-        className="flex flex-col gap-5"
+        {...stylex.props(styles.form)}
         onSubmit={(event) => {
           event.preventDefault();
           if (saving) return;
@@ -2250,7 +2816,7 @@ function AddCodexAccountForm({ onAdded }: { onAdded: () => void }) {
             void handleAdd();
         }}
       >
-        <div className="flex flex-col gap-3">
+        <div {...stylex.props(styles.fields)}>
           {kind === "api_key" && (
             <Field label="Name">
               <Input
@@ -2306,7 +2872,7 @@ function AddCodexAccountForm({ onAdded }: { onAdded: () => void }) {
           )}
           <Field
             label="Owner"
-            title="Personal sub: this person's runs use the account first, with the shared pool as backup. Shared pool: used by everyone and by automations."
+            title="Personal sub: this person's runs use the account first, with the shared pool as backup. Automations: only automation runs use it, before the shared pool. Shared pool: used by everyone and by automations."
           >
             <OwnerSelect
               value={owner}
@@ -2320,13 +2886,9 @@ function AddCodexAccountForm({ onAdded }: { onAdded: () => void }) {
         {login && (
           // A well inside the dialog, so the live sign-in stands apart
           // from the fields without another border.
-          <div
-            role="status"
-            aria-live="polite"
-            className="rounded-md bg-surface px-4 py-3 text-supporting"
-          >
+          <div role="status" aria-live="polite" {...stylex.props(styles.login)}>
             {login.state === "starting" && (
-              <div className="text-dim">Starting sign-in…</div>
+              <div {...stylex.props(styles.loginStatus)}>Starting sign-in…</div>
             )}
             {login.state === "awaiting_code" && (
               <>
@@ -2336,24 +2898,24 @@ function AddCodexAccountForm({ onAdded }: { onAdded: () => void }) {
                     href={login.url}
                     target="_blank"
                     rel="noreferrer"
-                    className="text-link underline"
+                    {...stylex.props(styles.loginLink)}
                   >
                     {login.url}
                   </a>{" "}
                   and sign in to the ChatGPT account.
                 </div>
-                <div className="mt-1.5">
+                <div {...stylex.props(styles.accountError)}>
                   2. Enter this one-time code (expires in 15 min):
                 </div>
                 {login.code && (
-                  <div className="my-2">
+                  <div {...stylex.props(styles.deviceCodeBox)}>
                     <DeviceCode
                       code={login.code}
-                      className="text-section-title"
+                      {...stylex.props(styles.deviceCode)}
                     />
                   </div>
                 )}
-                <div className="text-dim">
+                <div {...stylex.props(styles.loginStatus)}>
                   Waiting for the sign-in to complete… this panel updates by
                   itself.
                 </div>
@@ -2370,7 +2932,7 @@ function AddCodexAccountForm({ onAdded }: { onAdded: () => void }) {
             )}
             {login.state === "error" && (
               <InlineAlert
-                className="whitespace-pre-wrap"
+                xstyle={styles.loginError}
                 onRetry={() => setLogin(null)}
                 retryLabel="Try again"
               >
@@ -2381,26 +2943,26 @@ function AddCodexAccountForm({ onAdded }: { onAdded: () => void }) {
         )}
 
         {oauth && (
-          <div className="rounded-md bg-surface px-4 py-3 text-supporting">
+          <div {...stylex.props(styles.login)}>
             <div>
               1. Open{" "}
               <a
                 href={oauth.url}
                 target="_blank"
                 rel="noreferrer"
-                className="text-link underline"
+                {...stylex.props(styles.loginLink)}
               >
                 the ChatGPT sign-in
               </a>{" "}
               and sign in to the account.
             </div>
-            <div className="mt-1.5">
+            <div {...stylex.props(styles.accountError)}>
               2. The browser lands on a <code>localhost</code> page that can't
               load. Copy its full address (starts with{" "}
               <code>http://localhost:1455/…</code>) and paste it:
             </div>
             <Input
-              className="mt-2"
+              {...stylex.props(styles.codeInput)}
               value={oauthCode}
               onChange={(e) => setOauthCode(e.target.value)}
               placeholder="http://localhost:1455/auth/callback?code=…"
@@ -2548,7 +3110,7 @@ function AddXaiAccountForm({ onAdded }: { onAdded: () => void }) {
       />
 
       <form
-        className="flex flex-col gap-5"
+        {...stylex.props(styles.form)}
         onSubmit={(event) => {
           event.preventDefault();
           if (saving) return;
@@ -2558,7 +3120,7 @@ function AddXaiAccountForm({ onAdded }: { onAdded: () => void }) {
       >
         <Field
           label="Owner"
-          title="Personal sub: this person's runs use the account first, with the shared pool as backup. Shared pool: used by everyone and by automations."
+          title="Personal sub: this person's runs use the account first, with the shared pool as backup. Automations: only automation runs use it, before the shared pool. Shared pool: used by everyone and by automations."
         >
           <OwnerSelect
             value={owner}
@@ -2569,13 +3131,9 @@ function AddXaiAccountForm({ onAdded }: { onAdded: () => void }) {
         </Field>
 
         {login && (
-          <div
-            role="status"
-            aria-live="polite"
-            className="rounded-md bg-surface px-4 py-3 text-supporting"
-          >
+          <div role="status" aria-live="polite" {...stylex.props(styles.login)}>
             {login.state === "starting" && (
-              <div className="text-dim">Starting sign-in…</div>
+              <div {...stylex.props(styles.loginStatus)}>Starting sign-in…</div>
             )}
             {login.state === "awaiting_code" && (
               <>
@@ -2585,24 +3143,24 @@ function AddXaiAccountForm({ onAdded }: { onAdded: () => void }) {
                     href={login.url}
                     target="_blank"
                     rel="noreferrer"
-                    className="text-link underline"
+                    {...stylex.props(styles.loginLink)}
                   >
                     {login.url}
                   </a>{" "}
                   and sign in to the xAI account.
                 </div>
-                <div className="mt-1.5">
+                <div {...stylex.props(styles.accountError)}>
                   2. Confirm this one-time code if the page asks for it:
                 </div>
                 {login.code && (
-                  <div className="my-2">
+                  <div {...stylex.props(styles.deviceCodeBox)}>
                     <DeviceCode
                       code={login.code}
-                      className="text-section-title"
+                      {...stylex.props(styles.deviceCode)}
                     />
                   </div>
                 )}
-                <div className="text-dim">
+                <div {...stylex.props(styles.loginStatus)}>
                   Waiting for the sign-in to complete… this panel updates by
                   itself.
                 </div>
@@ -2619,7 +3177,7 @@ function AddXaiAccountForm({ onAdded }: { onAdded: () => void }) {
             )}
             {login.state === "error" && (
               <InlineAlert
-                className="whitespace-pre-wrap"
+                xstyle={styles.loginError}
                 onRetry={() => setLogin(null)}
                 retryLabel="Try again"
               >
@@ -2655,3 +3213,330 @@ function AddXaiAccountForm({ onAdded }: { onAdded: () => void }) {
     </>
   );
 }
+
+const styles = stylex.create({
+  providerMark: {
+    marginTop: space.s2,
+    display: "flex",
+    width: settingsSize.providerMark,
+    height: settingsSize.providerMark,
+    flexShrink: 0,
+    alignItems: "center",
+    justifyContent: "center",
+    color: color.faint,
+  },
+  status: {
+    display: "inline-flex",
+    flexShrink: 0,
+    alignItems: "center",
+    gap: space.s6,
+    fontSize: text.meta,
+    fontWeight: weight.medium,
+  },
+  statusRed: {
+    color: color.red,
+  },
+  statusYellow: {
+    color: color.yellow,
+  },
+  usage: {
+    marginTop: space.s8,
+    display: "grid",
+    maxWidth: geometry.gridCellMax,
+    gridTemplateColumns: {
+      default: "repeat(3, minmax(0, 1fr))",
+      [media.phone]: "repeat(1, minmax(0, 1fr))",
+    },
+    gap: {
+      default: space.s12,
+      [media.phone]: space.s6,
+    },
+    fontSize: text.meta,
+    fontWeight: weight.regular,
+  },
+  meterRow: {
+    display: "grid",
+    minWidth: 0,
+    gridTemplateColumns: {
+      default: "minmax(0,1fr) auto",
+      [media.phone]: `minmax(0, 1fr) ${settingsSize.usageMeter} minmax(${settingsSize.usageValue}, auto)`,
+    },
+    alignItems: "center",
+    columnGap: {
+      default: space.s8,
+      [media.phone]: space.s8,
+    },
+    rowGap: {
+      default: space.s4,
+      [media.phone]: 0,
+    },
+  },
+  meterLabel: {
+    minWidth: 0,
+    overflow: {
+      default: null,
+      [media.phone]: "visible",
+    },
+    whiteSpace: {
+      default: null,
+      [media.phone]: "normal",
+    },
+    display: {
+      default: null,
+      [media.desktop]: "contents",
+    },
+  },
+  meterName: {
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+    color: color.dim,
+    gridColumnStart: {
+      default: null,
+      [media.desktop]: 1,
+    },
+    gridRowStart: {
+      default: null,
+      [media.desktop]: 1,
+    },
+  },
+  meterReset: {
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+    color: color.faint,
+    gridColumn: {
+      default: null,
+      [media.desktop]: "span 2 / span 2",
+    },
+    gridRowStart: {
+      default: null,
+      [media.desktop]: 3,
+    },
+  },
+  meterDot: {
+    display: {
+      default: null,
+      [media.phone]: "inline",
+      [media.desktop]: "none",
+    },
+  },
+  meterTrack: {
+    height: space.s4,
+    overflow: "hidden",
+    borderRadius: radius.pill,
+    ["cornerShape"]: "round",
+    backgroundColor: color.active,
+    gridColumnStart: {
+      default: null,
+      [media.phone]: 2,
+    },
+    gridRowStart: {
+      default: null,
+      [media.phone]: 1,
+      [media.desktop]: 2,
+    },
+    gridColumn: {
+      default: null,
+      [media.desktop]: "span 2 / span 2",
+    },
+  },
+  meterFill: {
+    height: "100%",
+    borderRadius: radius.pill,
+    ["cornerShape"]: "round",
+    transitionProperty: "width",
+    transitionTimingFunction: motion.ease,
+    transitionDuration: motion.long,
+  },
+  meterValue: {
+    textAlign: "right",
+    color: color.dim,
+    fontVariantNumeric: "tabular-nums",
+    gridColumnStart: {
+      default: null,
+      [media.phone]: 3,
+      [media.desktop]: 2,
+    },
+    gridRowStart: {
+      default: null,
+      [media.phone]: 1,
+      [media.desktop]: 1,
+    },
+  },
+  accountRow: {
+    // Restated, not null: in xstyle a null unsets SettingRow's own padding.
+    paddingInline: {
+      default: space.s20,
+      [media.phone]: space.s16,
+    },
+    alignItems: "flex-start",
+    columnGap: space.s12,
+  },
+  accountTitle: {
+    display: "flex",
+    minWidth: 0,
+    alignItems: "center",
+    gap: space.s8,
+  },
+  truncate: {
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+  },
+  accountMeta: {
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+    fontSize: text.meta,
+  },
+  accountNote: {
+    marginTop: space.s6,
+    fontSize: text.meta,
+    fontWeight: weight.regular,
+    lineHeight: leading.relaxed,
+    color: color.faint,
+  },
+  accountHint: {
+    marginTop: space.s6,
+    fontSize: text.meta,
+    fontWeight: weight.regular,
+    color: color.faint,
+  },
+  accountError: {
+    marginTop: space.s6,
+  },
+  accountControl: {
+    display: "flex",
+    alignItems: "center",
+    gap: {
+      default: space.s6,
+      [media.phone]: space.s10,
+    },
+    marginTop: {
+      default: null,
+      [media.phone]: space.s4,
+    },
+    marginLeft: {
+      default: null,
+      [media.phone]: 0,
+    },
+    width: {
+      default: null,
+      [media.phone]: "100%",
+    },
+    flexBasis: {
+      default: null,
+      [media.phone]: "100%",
+    },
+    paddingLeft: {
+      default: null,
+      [media.phone]: space.s40,
+    },
+  },
+  ownerLabel: {
+    display: {
+      default: "none",
+      [media.phone]: "inline",
+    },
+    flexShrink: 0,
+    fontSize: text.meta,
+    fontWeight: weight.regular,
+    color: color.faint,
+  },
+  ownerSelect: {
+    marginLeft: {
+      default: null,
+      [media.phone]: "auto",
+    },
+  },
+  menuGlyph: {
+    color: color.faint,
+  },
+  detailLabel: {
+    flexShrink: 0,
+    fontSize: text.label,
+    color: color.dim,
+  },
+  keyControl: {
+    display: "flex",
+    alignItems: "center",
+    gap: space.s6,
+  },
+  onboardingLabel: {
+    paddingInline: space.s24,
+  },
+  providerError: {
+    marginBottom: space.s8,
+  },
+  onboardingCard: {
+    padding: space.s4,
+  },
+  onboardingHint: {
+    marginTop: space.s16,
+    paddingInline: space.s24,
+  },
+  form: {
+    display: "flex",
+    flexDirection: "column",
+    gap: space.s20,
+  },
+  fields: {
+    display: "flex",
+    flexDirection: "column",
+    gap: space.s12,
+  },
+  formHint: {
+    margin: 0,
+    fontSize: text.meta,
+    fontWeight: weight.regular,
+    lineHeight: leading.relaxed,
+    color: color.faint,
+  },
+  well: {
+    display: "flex",
+    flexDirection: "column",
+    gap: space.s12,
+    borderRadius: radius.md,
+    backgroundColor: color.page,
+    paddingInline: space.s16,
+    paddingBlock: space.s12,
+    ["cornerShape"]: corner.squircle,
+  },
+  wellLink: {
+    alignSelf: "flex-start",
+  },
+  login: {
+    // Supporting copy: selectable, as base.css makes .text-supporting.
+    WebkitUserSelect: "text",
+    userSelect: "text",
+    borderRadius: radius.md,
+    backgroundColor: color.page,
+    paddingInline: space.s16,
+    paddingBlock: space.s12,
+    fontSize: text.label,
+    fontWeight: weight.regular,
+    ["cornerShape"]: corner.squircle,
+  },
+  loginStatus: {
+    color: color.dim,
+  },
+  loginLink: {
+    color: color.link,
+    textDecorationLine: "underline",
+  },
+  deviceCodeBox: {
+    marginBlock: space.s8,
+  },
+  deviceCode: {
+    lineHeight: leading.title,
+    // Over DeviceCode's own value (settingsMedia.over).
+    fontSize: { default: null, [settingsMedia.over]: text.sectionTitle },
+  },
+  loginError: {
+    whiteSpace: "pre-wrap",
+  },
+  codeInput: {
+    marginTop: space.s8,
+  },
+});

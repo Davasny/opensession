@@ -1,10 +1,11 @@
-import { useEffect, useState } from "react";
+import { useContext, useEffect, useState } from "react";
 import { useSetupStatus } from "../../hooks/useSetupStatus";
 import { errorMessage } from "../../lib/error-message";
 import {
   SettingCard,
   SettingCardSkeleton,
   SettingsGroupLabel,
+  SettingsAsPage,
   SettingsHeader,
   SettingsHint,
   SettingsPanel,
@@ -13,6 +14,7 @@ import { Select, SettingRow } from "./shared";
 import { InlineAlert } from "../../ui/state";
 import { ReposSection } from "../SetupRepos";
 import {
+  cachedRepos,
   configuredNewSessionRepo,
   fetchRepos,
   fetchWorktreeSettings,
@@ -24,8 +26,20 @@ import {
 } from "../../lib/api";
 import { RepoTile } from "../RepoTile";
 import { Radio, RadioGroup } from "../../ui/radio";
+import * as stylex from "@stylexjs/stylex";
+import {
+  color,
+  controlHeight,
+  geometry,
+  media,
+  motion,
+  space,
+  text,
+  weight,
+  leading,
+} from "../../ui/tokens.stylex";
 
-function SharedCheckoutSetting() {
+export function SharedCheckoutSetting() {
   const [settings, setSettings] = useState<WorktreeSettings | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -46,19 +60,19 @@ function SharedCheckoutSetting() {
 
   if (!settings) {
     return error ? (
-      <InlineAlert className="mt-9">{error}</InlineAlert>
+      <InlineAlert xstyle={styles.notice}>{error}</InlineAlert>
     ) : (
       <SettingCardSkeleton
         rows={1}
         label="Loading worktree settings"
-        className="mt-9"
+        {...stylex.props(styles.notice)}
       />
     );
   }
   if (!settings.repos.length) return null;
 
   const repoNames = settings.repos.map((repo) => `"${repo.label}"`).join(", ");
-  const groupLabel = "How sessions make changes to shared checkouts";
+  const groupLabel = "Where sessions make changes";
   async function setMode(mode: SharedCheckoutMode) {
     const previous = settings;
     if (!previous || mode === previous.mode) return;
@@ -94,29 +108,24 @@ function SharedCheckoutSetting() {
             if (mode !== "shared" && mode !== "worktree") return;
             void setMode(mode);
           }}
-          className="[&>*+*]:relative [&>*+*]:before:pointer-events-none [&>*+*]:before:absolute [&>*+*]:before:inset-x-5 [&>*+*]:before:top-0 [&>*+*]:before:h-px [&>*+*]:before:bg-line [&>*+*]:before:content-['']"
         >
-          <label className="flex min-h-11 cursor-pointer items-start gap-3 px-5 py-4 transition-[background-color] hover:bg-hover">
-            <Radio value="shared" className="mt-0.5" />
-            <span className="min-w-0">
-              <span className="block text-item-title font-medium text-fg">
-                Local checkout
-              </span>
-              <span className="mt-1 block text-supporting text-dim">
-                Edit shared checkouts directly. Changes appear there right away,
-                and sessions share the same files.
+          <label {...stylex.props(styles.choice)}>
+            <Radio value="shared" {...stylex.props(styles.radio)} />
+            <span {...stylex.props(styles.choiceText)}>
+              <span {...stylex.props(styles.choiceTitle)}>Local checkout</span>
+              <span {...stylex.props(styles.choiceDescription)}>
+                Sessions share one checkout and edit it directly.
               </span>
             </span>
           </label>
-          <label className="flex min-h-11 cursor-pointer items-start gap-3 px-5 py-4 transition-[background-color] hover:bg-hover">
-            <Radio value="worktree" className="mt-0.5" />
-            <span className="min-w-0">
-              <span className="block text-item-title font-medium text-fg">
+          <label {...stylex.props(styles.choice, styles.choiceAfterFirst)}>
+            <Radio value="worktree" {...stylex.props(styles.radio)} />
+            <span {...stylex.props(styles.choiceText)}>
+              <span {...stylex.props(styles.choiceTitle)}>
                 Separate pull request branch
               </span>
-              <span className="mt-1 block text-supporting text-dim">
-                Give each session an isolated Git worktree and branch. Changes
-                stay separate from the local checkout, ready for a pull request.
+              <span {...stylex.props(styles.choiceDescription)}>
+                Each session gets its own worktree and branch.
               </span>
             </span>
           </label>
@@ -131,9 +140,13 @@ function SharedCheckoutSetting() {
  * Where a new session starts for everyone who hasn't set their own preference
  * (Settings → Preferences overrides this).
  */
-function DefaultRepoRow() {
-  const [repos, setRepos] = useState<RepoInfo[]>([]);
-  const [value, setValue] = useState("");
+export function DefaultRepoRow() {
+  // Start from the list and choice this browser saw last, so the menu shows
+  // its repository at its width from the first paint. An empty menu here
+  // widened when the list arrived, which on a phone moved it onto a line of
+  // its own under the row's words.
+  const [repos, setRepos] = useState<RepoInfo[]>(cachedRepos);
+  const [value, setValue] = useState(configuredNewSessionRepo);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     // fetchRepos carries the setting alongside the list, so one load fills
@@ -189,14 +202,21 @@ function DefaultRepoRow() {
 // added here and a repo added there are the same act. No restart banner:
 // registering a repo takes effect immediately.
 
-export function ReposPanel() {
+/** Every registered repository, each opening its own page. The settings
+ *  every repository shares (the default, how sessions check them out) are on
+ *  General. */
+export function ReposPanel({
+  onOpenRepo,
+}: {
+  onOpenRepo?: (id: string) => void;
+}) {
   const { status, failed, refetch, applyRepo } = useSetupStatus();
+  const asPage = useContext(SettingsAsPage);
   return (
     <SettingsPanel>
-      <SettingsHeader
-        title="Repositories"
-        description="Register repositories and choose where their sessions work."
-      />
+      {/* As a Library page the list heads itself, with the count and Add
+          repository in the header row. */}
+      {!(asPage && status) && <SettingsHeader title="Repositories" />}
       {!status ? (
         // A failure is an alert, not a quiet label under a spinner: it used
         // to render in the loading register, so the sentence saying the
@@ -206,23 +226,99 @@ export function ReposPanel() {
         ) : (
           <>
             <SettingCardSkeleton rows={1} label="Loading repositories" />
-            {/* mt-9 stands in for the group label above the list, which
+            {/* The group gap stands in for the group label above the list, which
 						    counts the repos and so cannot be drawn before they
 						    arrive. */}
-            <SettingCardSkeleton rows={3} icon={28} className="mt-9" />
+            <SettingCardSkeleton
+              rows={3}
+              icon={28}
+              {...stylex.props(styles.notice)}
+            />
           </>
         )
       ) : (
         <>
-          <DefaultRepoRow />
-          <SharedCheckoutSetting />
           <ReposSection
             repos={status.repos}
             onChanged={refetch}
             onRepoUpdated={applyRepo}
+            onOpenRepo={onOpenRepo}
+            head={
+              asPage
+                ? (count, add) => (
+                    <SettingsHeader
+                      title="Repositories"
+                      count={count}
+                      actions={add}
+                    />
+                  )
+                : undefined
+            }
           />
         </>
       )}
     </SettingsPanel>
   );
 }
+
+const styles = stylex.create({
+  notice: {
+    marginTop: geometry.settingsGroupGap,
+  },
+  // The rule between the two choices, inset to the text like a list's.
+  choiceAfterFirst: {
+    position: "relative",
+    "::before": {
+      content: "''",
+      pointerEvents: "none",
+      position: "absolute",
+      left: space.s20,
+      right: space.s20,
+      top: 0,
+      height: geometry.hairline,
+      backgroundColor: color.line,
+    },
+  },
+  choice: {
+    display: "flex",
+    minHeight: controlHeight.touch,
+    cursor: "pointer",
+    alignItems: "flex-start",
+    gap: space.s12,
+    paddingInline: space.s20,
+    paddingBlock: space.s16,
+    transitionProperty: "background-color",
+    transitionTimingFunction: motion.ease,
+    transitionDuration: motion.micro,
+    backgroundColor: {
+      default: null,
+      ":hover": {
+        default: null,
+        [media.hover]: color.rowHover,
+      },
+    },
+  },
+  radio: {
+    marginTop: space.s2,
+  },
+  choiceText: {
+    minWidth: 0,
+  },
+  choiceTitle: {
+    lineHeight: leading.title,
+    display: "block",
+    fontSize: text.itemTitle,
+    fontWeight: weight.medium,
+    color: color.fg,
+  },
+  choiceDescription: {
+    // Supporting copy: selectable, as base.css makes .text-supporting.
+    WebkitUserSelect: "text",
+    userSelect: "text",
+    marginTop: space.s4,
+    display: "block",
+    fontSize: text.label,
+    fontWeight: weight.regular,
+    color: color.dim,
+  },
+});

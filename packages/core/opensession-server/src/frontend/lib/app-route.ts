@@ -1,6 +1,16 @@
 import { BASE_PATH, stripBasePath } from "./base";
-import type { SettingsSectionKey } from "./settings-sections";
+import {
+  LIBRARY_PAGE_SECTIONS,
+  type SettingsSectionKey,
+} from "./settings-sections";
 import { assetSuffix, splitSessionRef, subagentSuffix } from "./share-link";
+
+/** Search's tabs past Messages, kept in the path. */
+export type SearchTab = "files" | "channels" | "people";
+
+export function isSearchTab(value: string): value is SearchTab {
+  return value === "files" || value === "channels" || value === "people";
+}
 
 export type Route =
   | { view: "prs" }
@@ -20,59 +30,123 @@ export type Route =
   | { view: "reports"; automationId?: string; reportId?: string }
   | { view: "databases"; databaseId?: string; table?: string }
   | { view: "analytics" }
+  | { view: "chartmogul" }
+  /** Library's home: a dashboard of what is in it, and the way to all of it. */
+  | { view: "library" }
+  | { view: "mcpanalytics" }
+  | { view: "meetings"; id?: string }
+  /** The company roadmap: the plan, or the ideas behind it, with one
+   *  initiative or idea open beside the list. */
+  | { view: "roadmap"; tab?: "ideas"; id?: string }
   | { view: "tasks" }
   | { view: "reviews"; id?: string }
   | { view: "supporttinder" }
   | { view: "automations"; id?: string }
   | { view: "security" }
   | { view: "goals"; id?: string }
-  | { view: "settings"; section?: SettingsSectionKey }
+  | {
+      view: "settings";
+      section?: SettingsSectionKey;
+      /** On the repos section, the repository whose page is open. */
+      repo?: string;
+    }
   | { view: "archived" }
   | { view: "inbox" }
-  | { view: "catchup" };
+  | { view: "catchup" }
+  | { view: "needsyou" }
+  | { view: "board" }
+  | {
+      view: "channels";
+      id?: string;
+      thread?: string;
+      /** Activity, Threads, Drafts & sent or Search, instead of a
+       *  conversation. */
+      page?: ChannelsPageName;
+      /** What Search looks for. */
+      query?: string;
+      /** Search's tab, when not Messages. */
+      searchTab?: SearchTab;
+      /** The conversation's Meetings tab instead of its messages. */
+      meetings?: boolean;
+      /** On the Meetings tab, the note that is open. */
+      note?: string;
+    };
+
+/** The Channels place's own pages, which sit above its conversations. */
+export type ChannelsPageName =
+  | "threads"
+  | "drafts"
+  | "search"
+  | "activity"
+  | "unreads"
+  | "browse";
+
+export function isChannelsPage(value: string): value is ChannelsPageName {
+  return (
+    value === "threads" ||
+    value === "drafts" ||
+    value === "search" ||
+    value === "activity" ||
+    value === "unreads" ||
+    value === "browse"
+  );
+}
 
 const TOOL_VIEWS = new Set(["automations", "security", "goals"]);
 const SETTINGS_SECTIONS: ReadonlySet<string> = new Set<SettingsSectionKey>([
   "myAccounts",
+  "accounts",
+  "keychain",
+  "workspaceConnections",
   "preferences",
+  "appearance",
   "notifications",
   "shortcuts",
   "general",
-  "setup",
   "repos",
   "members",
-  "authentication",
   "providers",
   "sandboxes",
   "runners",
   "library",
-  "integrations",
   "connections",
   "memory",
+  "machines",
+  "server",
   "ingress",
   "storage",
-  "prewarming",
   "deploys",
   "papercuts",
   "audit",
-  "downloads",
 ]);
 const LEGACY_SETTINGS_SECTIONS = new Map<string, SettingsSectionKey>([
-  ["appearance", "preferences"],
   ["model", "providers"],
   ["models", "providers"],
   ["modelProviders", "providers"],
   ["usage", "providers"],
-  ["warmPreviews", "prewarming"],
-  ["previewPool", "prewarming"],
-  ["workspace", "setup"],
+  ["warmPreviews", "repos"],
+  ["previewPool", "repos"],
+  ["prewarming", "repos"],
+  ["workspace", "general"],
+  ["setup", "general"],
+  ["integrations", "connections"],
   ["personalPrompt", "preferences"],
   ["deskVoice", "preferences"],
   ["composer", "preferences"],
-  ["keychain", "myAccounts"],
   ["profile", "myAccounts"],
   ["identity", "general"],
+  ["authentication", "general"],
+  ["downloads", "myAccounts"],
 ]);
+
+/** The route that shows a Settings section. The tools that live in Settings
+ *  (Automations, Goals, Security) are routes of their own, and a link to one
+ *  as a plain section would open Settings with nothing in it. */
+export function settingsRoute(section?: SettingsSectionKey): Route {
+  return section && isToolView(section)
+    ? { view: section }
+    : { view: "settings", section };
+}
 
 export function isToolView(
   view: string,
@@ -155,7 +229,62 @@ export function parseRoute(pathname: string): Route {
     return route;
   }
 
+  const meetings = path.match(/^\/channels\/([^/]+)\/meetings(?:\/([^/]+))?$/);
+  if (meetings) {
+    const route: Extract<Route, { view: "channels" }> = {
+      view: "channels",
+      id: decodeURIComponent(meetings[1]!),
+      meetings: true,
+    };
+    if (meetings[2]) route.note = decodeURIComponent(meetings[2]);
+    return route;
+  }
+  const search = path.match(
+    /^\/channels\/search(?:\/([^/]+)(?:\/(files|channels|people))?)?$/,
+  );
+  if (search) {
+    const route: Extract<Route, { view: "channels" }> = {
+      view: "channels",
+      page: "search",
+    };
+    if (search[1]) route.query = decodeURIComponent(search[1]);
+    if (search[1] && search[2] && isSearchTab(search[2]))
+      route.searchTab = search[2];
+    return route;
+  }
+  const channels = path.match(/^\/channels(?:\/([^/]+)(?:\/([^/]+))?)?$/);
+  if (channels) {
+    const route: Extract<Route, { view: "channels" }> = { view: "channels" };
+    const first = channels[1] ? decodeURIComponent(channels[1]) : undefined;
+    if (first === "search") {
+      route.page = "search";
+      if (channels[2]) route.query = decodeURIComponent(channels[2]);
+      return route;
+    }
+    if (first && isChannelsPage(first) && !channels[2]) route.page = first;
+    else if (first) route.id = first;
+    if (first && channels[2]) route.thread = decodeURIComponent(channels[2]);
+    return route;
+  }
+
   if (path === "/analytics") return { view: "analytics" };
+  if (path === "/chartmogul") return { view: "chartmogul" };
+  if (path === "/library") return { view: "library" };
+  // /mcp-analytics was the page's first name; old links still land.
+  if (path === "/posthog" || path === "/mcp-analytics")
+    return { view: "mcpanalytics" };
+  const meetingsPage = path.match(/^\/meetings(?:\/([^/]+))?$/);
+  if (meetingsPage)
+    return meetingsPage[1]
+      ? { view: "meetings", id: decodeURIComponent(meetingsPage[1]) }
+      : { view: "meetings" };
+  const roadmap = path.match(/^\/roadmap(\/ideas)?(?:\/([^/]+))?$/);
+  if (roadmap) {
+    const route: Extract<Route, { view: "roadmap" }> = { view: "roadmap" };
+    if (roadmap[1]) route.tab = "ideas";
+    if (roadmap[2]) route.id = decodeURIComponent(roadmap[2]);
+    return route;
+  }
   if (path === "/feed" || path === "/people") return { view: "feed" };
   if (path === "/tasks") return { view: "tasks" };
   if (path === "/issues") return { view: "issues" };
@@ -183,6 +312,13 @@ export function parseRoute(pathname: string): Route {
   const settings = path.match(/^\/settings(?:\/(.+))?$/);
   if (settings) {
     const key = settings[1];
+    const repoPage = key?.match(/^repos\/(.+)$/);
+    if (repoPage)
+      return {
+        view: "settings",
+        section: "repos",
+        repo: decodeURIComponent(repoPage[1]!),
+      };
     if (key && isToolView(key)) return { view: key };
     if (key && isSettingsSection(key)) {
       return { view: "settings", section: key };
@@ -196,6 +332,8 @@ export function parseRoute(pathname: string): Route {
   if (path === "/archived") return { view: "archived" };
   if (path === "/inbox") return { view: "inbox" };
   if (path === "/catchup") return { view: "catchup" };
+  if (path === "/needs-you") return { view: "needsyou" };
+  if (path === "/board") return { view: "board" };
   if (path === "/support-tinder") return { view: "supporttinder" };
   const reviews = path.match(/^\/reviews(?:\/(.+))?$/);
   if (reviews) {
@@ -234,6 +372,18 @@ export function routePath(route: Route): string {
         : `${BASE_PATH}/databases`;
     case "analytics":
       return `${BASE_PATH}/analytics`;
+    case "chartmogul":
+      return `${BASE_PATH}/chartmogul`;
+    case "library":
+      return `${BASE_PATH}/library`;
+    case "mcpanalytics":
+      return `${BASE_PATH}/posthog`;
+    case "meetings":
+      return route.id
+        ? `${BASE_PATH}/meetings/${encodeURIComponent(route.id)}`
+        : `${BASE_PATH}/meetings`;
+    case "roadmap":
+      return `${BASE_PATH}/roadmap${route.tab === "ideas" ? "/ideas" : ""}${route.id ? `/${encodeURIComponent(route.id)}` : ""}`;
     case "feed":
       return `${BASE_PATH}/feed`;
     case "tasks":
@@ -256,7 +406,11 @@ export function routePath(route: Route): string {
         : `${BASE_PATH}/goals`;
     case "settings":
       return route.section
-        ? `${BASE_PATH}/settings/${route.section}`
+        ? `${BASE_PATH}/settings/${route.section}${
+            route.section === "repos" && route.repo
+              ? `/${encodeURIComponent(route.repo)}`
+              : ""
+          }`
         : `${BASE_PATH}/settings`;
     case "archived":
       return `${BASE_PATH}/archived`;
@@ -264,6 +418,19 @@ export function routePath(route: Route): string {
       return `${BASE_PATH}/inbox`;
     case "catchup":
       return `${BASE_PATH}/catchup`;
+    case "needsyou":
+      return `${BASE_PATH}/needs-you`;
+    case "board":
+      return `${BASE_PATH}/board`;
+    case "channels":
+      if (route.page === "search" && route.query)
+        return `${BASE_PATH}/channels/search/${encodeURIComponent(route.query)}${route.searchTab ? `/${route.searchTab}` : ""}`;
+      if (route.page) return `${BASE_PATH}/channels/${route.page}`;
+      if (route.id && route.meetings)
+        return `${BASE_PATH}/channels/${encodeURIComponent(route.id)}/meetings${route.note ? `/${encodeURIComponent(route.note)}` : ""}`;
+      return route.id
+        ? `${BASE_PATH}/channels/${encodeURIComponent(route.id)}${route.thread ? `/${encodeURIComponent(route.thread)}` : ""}`
+        : `${BASE_PATH}/channels`;
     case "supporttinder":
       return `${BASE_PATH}/support-tinder`;
     case "reviews":
@@ -273,6 +440,35 @@ export function routePath(route: Route): string {
     default:
       return `${BASE_PATH}/`;
   }
+}
+
+/** The Settings section a route shows, tools included. */
+export function settingsSectionOf(
+  route: Route,
+): SettingsSectionKey | undefined {
+  if (route.view === "settings") return route.section;
+  return isToolView(route.view) ? route.view : undefined;
+}
+
+/**
+ * Whether desktop shows this route as a page of the app (Library lists it)
+ * rather than in the Settings window: the tool views, and the Settings
+ * sections in `LIBRARY_PAGE_SECTIONS`. Phones keep all of them in the sheet.
+ */
+/** A session or a workspace's conversation always draws a tab strip on
+ *  desktop, from its first tab. While the session list that names the tabs
+ *  loads, the window row keeps the strip's room (PaneTopRow `stripPending`).
+ *  A review may have no tab (a PR review's own workspace), so it does not. */
+export function routeDrawsTabStrip(route: Route): boolean {
+  return (
+    route.view === "session" ||
+    (route.view === "workspace" && route.tab !== "review")
+  );
+}
+
+export function isLibraryPageRoute(route: Route): boolean {
+  const section = settingsSectionOf(route);
+  return !!section && LIBRARY_PAGE_SECTIONS.has(section);
 }
 
 export function isSettingsRoute(route: Route): boolean {

@@ -39,6 +39,27 @@ import {
   sessionHasOwner,
   sessionOwners,
 } from "../lib/session-owner";
+import { ListRow } from "../ui/list-row";
+import { Dot, type DotTone } from "../ui/status";
+import { Input } from "../ui/input";
+import { Spinner } from "../ui/spinner";
+import * as stylex from "@stylexjs/stylex";
+import {
+  search as searchGeometry,
+  searchRowMarker,
+} from "../lib/composer.stylex";
+import {
+  color,
+  corner,
+  geometry,
+  leading,
+  media,
+  radius,
+  space,
+  text,
+  tint,
+  weight,
+} from "../ui/tokens.stylex";
 
 export interface CommandPaletteAction {
   id: string;
@@ -82,33 +103,249 @@ type Status =
   | "merged"
   | "pending";
 
-/** A keycap. Hidden below 720px, where the palette is driven by touch and the
- *  keyboard hints are noise. Filled with the translucent `--hover` ink rather
- *  than the `--bg-raised` surface: the palette shell is glass, and an absolute
- *  surface reads as an opaque chip cut out of it (and in dark it sat *below*
- *  the popup fill, so a "keycap" rendered sunken). */
-const KBD =
-  "mx-px inline-flex min-w-4 items-center justify-center rounded-md bg-hover px-1.5 py-px font-sans text-meta text-dim phone:hidden";
+const styles = stylex.create({
+  /** Keycap hints. Desktop-only: on phone there's no physical keyboard, so
+   *  keyboard hints are noise. Filled with the translucent `--hover` ink
+   *  rather than the `--bg-raised` surface: the palette shell is glass, and
+   *  an absolute surface reads as an opaque chip cut out of it (and in dark
+   *  it sat *below* the popup fill, so a "keycap" rendered sunken). */
+  kbd: {
+    marginInline: geometry.hairline,
+    display: { default: "inline-flex", [media.phone]: "none" },
+    minWidth: space.s16,
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: radius.md,
+    ["cornerShape"]: corner.squircle,
+    backgroundColor: color.hover,
+    paddingInline: space.s6,
+    paddingBlock: geometry.hairline,
+    fontFamily: searchGeometry.fontSans,
+    fontSize: text.meta,
+    fontWeight: weight.regular,
+    color: color.dim,
+  },
+  /** A result row. The selected wash rides on `aria-selected`, which the
+   *  button already carries for the listbox, and the icon tones read it
+   *  through `searchRowMarker`. `pressed` rather than the `--bg-active`
+   *  surface: the palette shell is glass, and an absolute surface would land
+   *  on it as an opaque patch. */
+  item: {
+    display: "flex",
+    width: "100%",
+    cursor: "pointer",
+    alignItems: "center",
+    gap: space.s12,
+    borderRadius: radius.lg,
+    ["cornerShape"]: corner.squircle,
+    borderStyle: "none",
+    backgroundColor: {
+      default: color.transparent,
+      ':is([aria-selected="true"])': color.pressed,
+    },
+    paddingInline: space.s12,
+    paddingBlock: space.s10,
+    textAlign: "left",
+    color: color.fg,
+  },
+  glyph: {
+    display: "inline-flex",
+    width: space.s20,
+    height: space.s20,
+    flexShrink: 0,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  /** Brightens while the row it sits in is the lit one. */
+  glyphTone: {
+    color: {
+      default: color.dim,
+      [stylex.when.ancestor(':is([aria-selected="true"])', searchRowMarker)]:
+        color.fg,
+    },
+  },
+  lines: {
+    display: "flex",
+    minWidth: 0,
+    flex: "1 1 0%",
+    flexDirection: "column",
+    gap: space.s2,
+  },
+  truncate: {
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+  },
+  title: { fontSize: text.label, fontWeight: weight.medium },
+  detail: {
+    maxWidth: "100%",
+    fontSize: text.label,
+    fontWeight: weight.regular,
+    lineHeight: leading.snug,
+    color: color.dim,
+  },
+  meta: {
+    display: "flex",
+    alignItems: "center",
+    gap: space.s8,
+    overflow: "hidden",
+    whiteSpace: "nowrap",
+    fontSize: text.meta,
+    fontWeight: weight.regular,
+    color: color.faint,
+  },
+  dim: { color: color.dim },
+  /** Room for a branch or a workspace beside the repo, not the whole row. */
+  capped: { maxWidth: searchGeometry.metaMax },
+  wideOnly: { display: { default: null, [media.narrow]: "none" } },
+  end: { marginInlineStart: "auto", flexShrink: 0 },
+  side: {
+    flexShrink: 0,
+    fontSize: text.meta,
+    fontWeight: weight.regular,
+    color: color.faint,
+    display: { default: null, [media.narrow]: "none" },
+  },
+  keys: {
+    display: { default: "inline-flex", [media.narrow]: "none" },
+    flexShrink: 0,
+    alignItems: "center",
+    gap: space.s2,
+  },
+  automation: {
+    borderRadius: radius.sm,
+    ["cornerShape"]: corner.squircle,
+    backgroundColor: tint.yellow16,
+    paddingInline: space.s6,
+    paddingBlock: geometry.hairline,
+    fontSize: text.meta,
+    color: color.yellow,
+  },
+  group: {
+    paddingInline: space.s12,
+    paddingBottom: space.s6,
+    paddingTop: space.s10,
+    fontSize: text.meta,
+    fontWeight: weight.strong,
+    color: color.faint,
+  },
+  note: {
+    paddingInline: space.s12,
+    paddingBottom: space.s6,
+    paddingTop: space.s10,
+    fontSize: text.meta,
+    fontWeight: weight.regular,
+    color: color.faint,
+  },
+  empty: {
+    paddingInline: space.s16,
+    paddingBlock: space.s32,
+    textAlign: "center",
+    fontSize: text.label,
+    color: color.faint,
+  },
+  shell: {
+    height: {
+      default: searchGeometry.height,
+      [media.narrow]: searchGeometry.heightNarrow,
+    },
+  },
+  head: {
+    display: "flex",
+    alignItems: "center",
+    gap: space.s12,
+    borderBottomStyle: "solid",
+    borderBottomWidth: geometry.hairline,
+    borderBottomColor: color.divider,
+    paddingInline: space.s20,
+    paddingBlock: space.s16,
+  },
+  searchGlyph: { flexShrink: 0, color: color.faint },
+  /** 16px at every width on purpose: anything smaller makes iOS zoom the
+   *  page when the palette's field takes focus. */
+  field: {
+    flex: "1 1 0%",
+    fontSize: text.inputPhone,
+    lineHeight: leading.snug,
+  },
+  spinner: { color: color.accentInk },
+  filters: {
+    display: "flex",
+    flexWrap: "wrap",
+    alignItems: "center",
+    gap: space.s8,
+    borderBottomStyle: "solid",
+    borderBottomWidth: geometry.hairline,
+    borderBottomColor: color.divider,
+    paddingInline: space.s16,
+    paddingBlock: space.s8,
+  },
+  clear: { marginInlineStart: "auto" },
+  results: {
+    minHeight: 0,
+    flex: "1 1 0%",
+    overflowY: "auto",
+    padding: space.s8,
+  },
+  foot: {
+    display: "flex",
+    alignItems: "center",
+    gap: space.s16,
+    borderTopStyle: "solid",
+    borderTopWidth: geometry.hairline,
+    borderTopColor: color.line,
+    paddingInline: space.s16,
+    paddingBlock: space.s10,
+    fontSize: text.meta,
+    fontWeight: weight.regular,
+    color: color.faint,
+  },
+  desktopOnly: { display: { default: null, [media.phone]: "none" } },
+  push: { marginInlineStart: "auto" },
+  filterPopup: { maxWidth: searchGeometry.filterMax },
+  between: { justifyContent: "space-between" },
+  filterLead: {
+    display: "flex",
+    minWidth: 0,
+    flex: "1 1 0%",
+    alignItems: "center",
+    gap: space.s10,
+    marginInlineEnd: space.s4,
+  },
+  filterGlyph: {
+    display: "flex",
+    width: searchGeometry.filterGlyph,
+    height: searchGeometry.filterGlyph,
+    flexShrink: 0,
+    alignItems: "center",
+    justifyContent: "center",
+    color: color.dim,
+  },
+  label: {
+    minWidth: 0,
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+  },
+});
 
-/** A result row. The selected wash rides on `aria-selected`, which the button
- *  already carries for the listbox — so the icon and keycap tones that used to
- *  need `.ss-item-active` descendant rules are `group-aria-selected:` here.
- *  `bg-pressed` rather than the `--bg-active` surface: the palette shell is
- *  glass, and an absolute surface would land on it as an opaque patch. */
-const ITEM =
-  "group flex w-full cursor-pointer items-center gap-3 rounded-lg border-none bg-transparent px-3 py-2.5 text-left text-fg aria-selected:bg-pressed";
+/** One StyleX class string, for a primitive that takes `className`. */
+const cx = (...s: stylex.StyleXStyles[]) => stylex.props(...s).className;
 
-const STATUS_META: Record<Status, { label: string; dotClass: string }> = {
-  paused: { label: "Paused for safety", dotClass: "bg-yellow" },
-  needsinput: { label: "Needs input", dotClass: "bg-accent" },
-  failed: { label: "Run failed", dotClass: "bg-red" },
-  running: { label: "Running", dotClass: "bg-yellow" },
-  review: { label: "In review", dotClass: "bg-yellow" },
-  merged: { label: "Merged", dotClass: "bg-purple" },
-  pending: { label: "Pending", dotClass: "bg-faint" },
+const STATUS_META: Record<Status, { label: string; tone: DotTone }> = {
+  paused: { label: "Paused for safety", tone: "yellow" },
+  needsinput: { label: "Needs input", tone: "accent" },
+  failed: { label: "Run failed", tone: "red" },
+  running: { label: "Running", tone: "yellow" },
+  review: { label: "In review", tone: "yellow" },
+  merged: { label: "Merged", tone: "purple" },
+  pending: { label: "Pending", tone: "faint" },
 };
 
-const ARCHIVED_META = { label: "Archived", dotClass: "bg-faint" };
+const ARCHIVED_META = {
+  label: "Archived",
+  tone: "faint",
+} satisfies { label: string; tone: DotTone };
 
 const STATUS_ORDER: Status[] = [
   "paused",
@@ -539,8 +776,6 @@ function FilterMenu<Value extends string>({
           <Button
             type="button"
             variant="ghost"
-            size="sm"
-            className="phone:min-h-11"
             icon={icon}
             caret
             data-session-filter
@@ -550,11 +785,7 @@ function FilterMenu<Value extends string>({
           </Button>
         }
       />
-      <Menu.Popup
-        align="start"
-        sideOffset={6}
-        className="max-w-[min(320px,calc(100vw-1rem))]"
-      >
+      <Menu.Popup align="start" sideOffset={6} xstyle={[styles.filterPopup]}>
         <Menu.RadioGroup
           value={value}
           onValueChange={(next) => {
@@ -569,15 +800,15 @@ function FilterMenu<Value extends string>({
               key={option.value}
               value={option.value}
               closeOnClick
-              className="justify-between gap-3"
+              xstyle={[styles.between]}
             >
-              <span className="flex min-w-0 flex-1 items-center gap-2.5">
+              <span {...stylex.props(styles.filterLead)}>
                 {hasIcons && (
-                  <span className="flex size-[18px] shrink-0 items-center justify-center text-dim">
+                  <span {...stylex.props(styles.filterGlyph)}>
                     {option.icon}
                   </span>
                 )}
-                <span className="min-w-0 truncate">{option.label}</span>
+                <span {...stylex.props(styles.label)}>{option.label}</span>
               </span>
               <Menu.Check on={option.value === value} />
             </Menu.RadioItem>
@@ -679,7 +910,7 @@ export function SessionSearch({
   const roster = usePeople();
   const canonical = canonicalNames(roster);
   const personOptions = [
-    { value: "all", label: "Anyone", icon: <IconPeople size={18} /> },
+    { value: "all", label: "Anyone", icon: <IconPeople size={20} /> },
     ...sessionOwners(pool, canonical).map(({ key, label }) => ({
       value: key,
       label,
@@ -694,7 +925,7 @@ export function SessionSearch({
       counts.set(project, (counts.get(project) || 0) + 1);
     }
     return [
-      { value: "all", label: "Any repo", icon: <IconRepo size={18} /> },
+      { value: "all", label: "Any repo", icon: <IconRepo size={20} /> },
       ...Array.from(counts.entries())
         .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
         .map(([value]) => ({
@@ -706,15 +937,11 @@ export function SessionSearch({
   })();
 
   const statusOptions = [
-    { value: "all", label: "Any status", icon: <IconStatusRing size={18} /> },
+    { value: "all", label: "Any status", icon: <IconStatusRing size={20} /> },
     ...STATUS_ORDER.map((value) => ({
       value,
       label: STATUS_META[value].label,
-      icon: (
-        <span
-          className={`size-2 rounded-full ${STATUS_META[value].dotClass}`}
-        />
-      ),
+      icon: <Dot tone={STATUS_META[value].tone} />,
     })),
   ] satisfies ReadonlyArray<FilterOption<Status | "all">>;
   const hasSessionFilter =
@@ -959,19 +1186,18 @@ export function SessionSearch({
     >
       <Modal.Content
         variant="palette"
-        widthClassName="w-[min(640px,100%)]"
-        className="h-[min(500px,76vh)] max-[560px]:h-[min(560px,82vh)]"
+        width="2xl"
+        xstyle={styles.shell}
         aria-label="Command menu"
         initialFocus={inputRef}
         onKeyDown={onKeyDown}
       >
-        <div className="flex items-center gap-3 border-b border-divider px-5 py-4">
-          <IconSearch className="shrink-0 text-faint" size={22} />
-          <input
+        <div {...stylex.props(styles.head)}>
+          <IconSearch className={cx(styles.searchGlyph)} size={22} />
+          <Input
+            appearance="bare"
             ref={inputRef}
-            // 16px at every width on purpose: anything smaller makes iOS zoom
-            // the page when the palette's field takes focus.
-            className="flex-1 border-none bg-transparent font-sans text-input-phone leading-[1.4] text-fg outline-none placeholder:text-faint"
+            xstyle={styles.field}
             value={query}
             onChange={(e) => {
               setQuery(e.target.value);
@@ -991,50 +1217,46 @@ export function SessionSearch({
           {(searching ||
             loadingPrs ||
             (archivedStatus === "loading" && query.trim() !== "")) && (
-            <span
-              className={
-                "size-[13px] shrink-0 animate-[spin_0.7s_linear_infinite] rounded-full border-2 border-line-strong border-t-accent " +
-                // Keeps turning under reduced motion — it is the only "still
-                // searching" signal, and the blanket rule would freeze it.
-                "motion-reduce:[animation-duration:0.7s]! motion-reduce:[animation-iteration-count:infinite]!"
-              }
+            // Keeps turning under reduced motion (Spinner's data-progress): it
+            // is the only "still searching" signal.
+            <Spinner
+              xstyle={styles.spinner}
+              size="md"
+              aria-hidden={false}
+              role="status"
               aria-label="Searching"
             />
           )}
-          <kbd className={KBD}>esc</kbd>
+          <kbd {...stylex.props(styles.kbd)}>esc</kbd>
         </div>
 
-        <div
-          className="flex flex-wrap items-center gap-2 border-b border-divider px-4 py-2.5"
-          aria-label="Session filters"
-        >
+        <div {...stylex.props(styles.filters)} aria-label="Session filters">
           <FilterMenu
             label="Person"
             value={person}
             options={personOptions}
             onChange={setPerson}
-            icon={<IconPeople size={18} />}
+            icon={<IconPeople size={20} />}
           />
           <FilterMenu
             label="Repo"
             value={repo}
             options={repoOptions}
             onChange={setRepo}
-            icon={<IconRepo size={18} />}
+            icon={<IconRepo size={20} />}
           />
           <FilterMenu
             label="Status"
             value={status}
             options={statusOptions}
             onChange={setStatus}
-            icon={<IconStatusRing size={18} />}
+            icon={<IconStatusRing size={20} />}
           />
           {hasSessionFilter && (
             <Button
               type="button"
-              variant="ghost"
-              size="sm"
-              className="ml-auto text-faint"
+              variant="quiet"
+              xstyle={styles.clear}
               data-session-filter-clear
               onClick={() => {
                 setPerson("all");
@@ -1049,12 +1271,12 @@ export function SessionSearch({
 
         <div
           id="command-palette-results"
-          className="min-h-0 flex-1 overflow-y-auto p-2"
+          {...stylex.props(styles.results)}
           ref={listRef}
           role="listbox"
         >
           {results.length === 0 && (
-            <div className="px-4 py-7 text-center text-label text-faint">
+            <div {...stylex.props(styles.empty)}>
               {searching ? "Searching conversations…" : "Nothing found"}
             </div>
           )}
@@ -1065,46 +1287,45 @@ export function SessionSearch({
               return (
                 <React.Fragment key={`action:${result.action.id}`}>
                   {startsGroup && (
-                    <div className="px-3 pb-1.5 pt-2.5 text-meta font-semibold text-faint">
-                      {result.category}
-                    </div>
+                    <div {...stylex.props(styles.group)}>{result.category}</div>
                   )}
-                  <button
+                  <ListRow
+                    variant="bare"
                     id={`command-result-${i}`}
                     data-idx={i}
                     type="button"
                     role="option"
                     aria-selected={i === active}
                     tabIndex={-1}
-                    className={ITEM}
+                    xstyle={[styles.item, searchRowMarker]}
                     onMouseMove={() => setActiveKey(resultKey(result))}
                     onClick={() => selectResult(result)}
                   >
                     {result.action.icon && (
-                      <span className="inline-flex size-5 shrink-0 items-center justify-center text-dim group-aria-selected:text-fg">
+                      <span {...stylex.props(styles.glyph, styles.glyphTone)}>
                         {result.action.icon}
                       </span>
                     )}
-                    <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                      <span className="truncate text-label font-medium">
+                    <span {...stylex.props(styles.lines)}>
+                      <span {...stylex.props(styles.truncate, styles.title)}>
                         {result.action.label}
                       </span>
                       {result.action.description && (
-                        <span className="max-w-full truncate text-supporting leading-[1.35] text-dim">
+                        <span {...stylex.props(styles.truncate, styles.detail)}>
                           {result.action.description}
                         </span>
                       )}
                     </span>
                     {result.action.shortcut && (
-                      <span className="inline-flex shrink-0 items-center gap-[3px] max-[560px]:hidden">
+                      <span {...stylex.props(styles.keys)}>
                         {result.action.shortcut.map((key) => (
-                          <kbd key={key} className={KBD}>
+                          <kbd key={key} {...stylex.props(styles.kbd)}>
                             {key}
                           </kbd>
                         ))}
                       </span>
                     )}
-                  </button>
+                  </ListRow>
                 </React.Fragment>
               );
             }
@@ -1115,46 +1336,45 @@ export function SessionSearch({
               return (
                 <React.Fragment key={`workspace:${ws.id}`}>
                   {startsGroup && (
-                    <div className="px-3 pb-1.5 pt-2.5 text-meta font-semibold text-faint">
-                      {result.category}
-                    </div>
+                    <div {...stylex.props(styles.group)}>{result.category}</div>
                   )}
-                  <button
+                  <ListRow
+                    variant="bare"
                     id={`command-result-${i}`}
                     data-idx={i}
                     type="button"
                     role="option"
                     aria-selected={i === active}
                     tabIndex={-1}
-                    className={ITEM}
+                    xstyle={[styles.item, searchRowMarker]}
                     onMouseMove={() => setActiveKey(resultKey(result))}
                     onClick={() => selectResult(result)}
                   >
-                    <span className="inline-flex size-5 shrink-0 items-center justify-center">
+                    <span {...stylex.props(styles.glyph)}>
                       <RepoTile name={sessionRepo(latest)} size={18} />
                     </span>
-                    <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                      <span className="truncate text-label font-medium">
+                    <span {...stylex.props(styles.lines)}>
+                      <span {...stylex.props(styles.truncate, styles.title)}>
                         {ws.name}
                       </span>
-                      <span className="flex items-center gap-2 overflow-hidden whitespace-nowrap text-meta text-faint">
-                        <span className="text-dim">
+                      <span {...stylex.props(styles.meta)}>
+                        <span {...stylex.props(styles.dim)}>
                           {repoLabel(sessionRepo(latest))}
                         </span>
                         <span>
                           {count} session{count === 1 ? "" : "s"}
                         </span>
-                        <span className="ml-auto shrink-0">
+                        <span {...stylex.props(styles.end)}>
                           {relativeTime(latest.lastActivity)}
                         </span>
                       </span>
                     </span>
-                    <span className="shrink-0 text-meta text-faint max-[560px]:hidden">
+                    <span {...stylex.props(styles.side)}>
                       {latest.archived
                         ? ARCHIVED_META.label
                         : STATUS_META[sessionStatus(latest)].label}
                     </span>
-                  </button>
+                  </ListRow>
                 </React.Fragment>
               );
             }
@@ -1163,42 +1383,45 @@ export function SessionSearch({
               return (
                 <React.Fragment key={`pr:${pr.url}`}>
                   {startsGroup && (
-                    <div className="px-3 pb-1.5 pt-2.5 text-meta font-semibold text-faint">
-                      {result.category}
-                    </div>
+                    <div {...stylex.props(styles.group)}>{result.category}</div>
                   )}
-                  <button
+                  <ListRow
+                    variant="bare"
                     id={`command-result-${i}`}
                     data-idx={i}
                     type="button"
                     role="option"
                     aria-selected={i === active}
                     tabIndex={-1}
-                    className={ITEM}
+                    xstyle={[styles.item, searchRowMarker]}
                     onMouseMove={() => setActiveKey(resultKey(result))}
                     onClick={() => selectResult(result)}
                   >
-                    <span className="inline-flex size-5 shrink-0 items-center justify-center text-dim group-aria-selected:text-fg">
-                      <IconPullRequest size={18} />
+                    <span {...stylex.props(styles.glyph, styles.glyphTone)}>
+                      <IconPullRequest size={20} />
                     </span>
-                    <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                      <span className="truncate text-label font-medium">
+                    <span {...stylex.props(styles.lines)}>
+                      <span {...stylex.props(styles.truncate, styles.title)}>
                         {pr.title}
                       </span>
-                      <span className="flex items-center gap-2 overflow-hidden whitespace-nowrap text-meta text-faint">
-                        <span className="text-dim">
+                      <span {...stylex.props(styles.meta)}>
+                        <span {...stylex.props(styles.dim)}>
                           {repoLabel(pr.repo)} #{pr.number}
                         </span>
-                        <span className="max-w-[220px] truncate max-[560px]:hidden">
+                        <span
+                          {...stylex.props(
+                            styles.capped,
+                            styles.truncate,
+                            styles.wideOnly,
+                          )}
+                        >
                           {pr.branch}
                         </span>
                         <span>{pr.author}</span>
                       </span>
                     </span>
-                    <span className="shrink-0 text-meta text-faint max-[560px]:hidden">
-                      {prStatus(pr)}
-                    </span>
-                  </button>
+                    <span {...stylex.props(styles.side)}>{prStatus(pr)}</span>
+                  </ListRow>
                 </React.Fragment>
               );
             }
@@ -1209,66 +1432,75 @@ export function SessionSearch({
             return (
               <React.Fragment key={`session:${s.id}`}>
                 {startsGroup && (
-                  <div className="px-3 pb-1.5 pt-2.5 text-meta font-semibold text-faint">
-                    {result.category}
-                  </div>
+                  <div {...stylex.props(styles.group)}>{result.category}</div>
                 )}
-                <button
+                <ListRow
+                  variant="bare"
                   id={`command-result-${i}`}
                   data-idx={i}
                   type="button"
                   role="option"
                   aria-selected={i === active}
                   tabIndex={-1}
-                  className={ITEM}
+                  xstyle={[styles.item, searchRowMarker]}
                   onMouseMove={() => setActiveKey(resultKey(result))}
                   onClick={() => selectResult(result)}
                 >
-                  <span
-                    className={`size-2 shrink-0 rounded-full ${meta.dotClass}`}
-                  />
-                  <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                    <span className="truncate text-label font-medium">
+                  <Dot tone={meta.tone} />
+                  <span {...stylex.props(styles.lines)}>
+                    <span {...stylex.props(styles.truncate, styles.title)}>
                       {s.title}
                     </span>
                     {result.snippet && (
-                      <span className="max-w-full truncate text-supporting leading-[1.35] text-dim">
+                      <span {...stylex.props(styles.truncate, styles.detail)}>
                         {result.snippet}
                       </span>
                     )}
-                    <span className="flex items-center gap-2 overflow-hidden whitespace-nowrap text-meta text-faint">
+                    <span {...stylex.props(styles.meta)}>
                       {s.automation ? (
-                        <span className="rounded-sm bg-[color-mix(in_srgb,var(--yellow)_16%,transparent)] px-1.5 py-px text-meta text-yellow">
+                        <span {...stylex.props(styles.automation)}>
                           {s.automation}
                         </span>
                       ) : (
                         s.startedBy && <span>{s.startedBy}</span>
                       )}
                       {s.workspaceName && s.workspaceName !== s.title && (
-                        <span className="max-w-[220px] truncate text-dim">
+                        <span
+                          {...stylex.props(
+                            styles.capped,
+                            styles.truncate,
+                            styles.dim,
+                          )}
+                        >
                           {s.workspaceName}
                         </span>
                       )}
-                      <span className="text-dim">{sessionRepo(s)}</span>
+                      <span {...stylex.props(styles.dim)}>
+                        {sessionRepo(s)}
+                      </span>
                       {s.branch && (
-                        <span className="max-w-[220px] truncate max-[560px]:hidden">
+                        <span
+                          {...stylex.props(
+                            styles.capped,
+                            styles.truncate,
+                            styles.wideOnly,
+                          )}
+                        >
                           {s.branch}
                         </span>
                       )}
-                      <span className="ml-auto shrink-0">
+                      <span {...stylex.props(styles.end)}>
                         {relativeTime(s.lastActivity)}
                       </span>
                     </span>
                   </span>
-                  <span className="shrink-0 text-meta text-faint max-[560px]:hidden">
-                    {meta.label}
-                  </span>
-                </button>
+                  <span {...stylex.props(styles.side)}>{meta.label}</span>
+                </ListRow>
               </React.Fragment>
             );
           })}
           {query.trim() !== "" && archivedStatus !== "ready" && (
-            <div className="px-3 pb-1.5 pt-2.5 text-meta text-faint">
+            <div {...stylex.props(styles.note)}>
               {archivedStatus === "loading"
                 ? "Loading archived sessions…"
                 : "Couldn't load archived sessions"}
@@ -1276,15 +1508,15 @@ export function SessionSearch({
           )}
         </div>
 
-        <div className="flex items-center gap-4 border-t border-line px-4 py-2.5 text-meta text-faint">
-          <span className="phone:hidden">
-            <kbd className={KBD}>↑</kbd>
-            <kbd className={KBD}>↓</kbd> navigate
+        <div {...stylex.props(styles.foot)}>
+          <span {...stylex.props(styles.desktopOnly)}>
+            <kbd {...stylex.props(styles.kbd)}>↑</kbd>
+            <kbd {...stylex.props(styles.kbd)}>↓</kbd> navigate
           </span>
-          <span className="phone:hidden">
-            <kbd className={KBD}>↵</kbd> open
+          <span {...stylex.props(styles.desktopOnly)}>
+            <kbd {...stylex.props(styles.kbd)}>↵</kbd> open
           </span>
-          <span className="ml-auto">
+          <span {...stylex.props(styles.push)}>
             {results.length} result{results.length === 1 ? "" : "s"}
           </span>
         </div>

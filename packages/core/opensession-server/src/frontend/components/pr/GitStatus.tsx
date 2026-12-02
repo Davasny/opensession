@@ -1,4 +1,6 @@
 import type React from "react";
+import * as stylex from "@stylexjs/stylex";
+import { color, space } from "../../ui/tokens.stylex";
 import { AGENT_NAME } from "../../lib/brand";
 import {
   type GitDotTone,
@@ -7,20 +9,14 @@ import {
   useGitTaskRunner,
 } from "../../lib/pr-git-tasks";
 import { deriveStatus } from "../../lib/pr-status-derive";
-import {
-  GIT_ACTION,
-  GIT_DOT,
-  GIT_DOT_BG,
-  GIT_LABEL,
-  GIT_NOTE,
-  GIT_ROW,
-} from "../../lib/pr-tone-classes";
+import { GIT_DOT_TONE, gitStyles } from "../../lib/pr-tone-classes";
 import type {
   GitStatusInfo,
   PrDetails,
   WSClientMessage,
 } from "../../lib/types";
 import { Button } from "../../ui/button";
+import { Dot } from "../../ui/status";
 import { MergeUndoControl } from "./MergeUndoControl";
 import { deferredMergeKey } from "../../lib/deferred-merge";
 import { useDeferredMergeDeadline } from "../../hooks/useDeferredMerge";
@@ -30,7 +26,7 @@ import {
   MERGE_CHOICE_TITLE,
   type MergeChoice,
 } from "../../lib/merge-choices";
-import { Menu, MENU_ICON } from "../../ui/menu";
+import { Menu, MENU_ICON, MenuLabel } from "../../ui/menu";
 import {
   IconChevronDown,
   IconClock,
@@ -108,20 +104,21 @@ export function useGitStatusRows({
     const conflicts = task("conflicts");
     const resolveAction =
       conflicts && runner.runnable(conflicts) ? (
-        <button className={GIT_ACTION} onClick={() => runner.run(conflicts)}>
+        <Button variant="soft" size="sm" onClick={() => runner.run(conflicts)}>
           {conflicts.action}
-        </button>
+        </Button>
       ) : undefined;
     const readyAction =
       pr.state === "OPEN" && pr.isDraft && onMarkReady ? (
-        <button
-          className={GIT_ACTION}
+        <Button
+          variant="soft"
+          size="sm"
           onClick={onMarkReady}
           disabled={markingReady}
           title="Mark this pull request ready for review"
         >
           {markingReady ? "Marking ready…" : "Ready for review"}
-        </button>
+        </Button>
       ) : undefined;
     rows.push({
       key: "pr-status",
@@ -147,7 +144,7 @@ export function useGitStatusRows({
             }
           />
         ) : pr.state === "OPEN" && !pr.isDraft && onMerge ? (
-          <span className="inline-flex shrink-0 items-center gap-1">
+          <span {...stylex.props(styles.actions)}>
             {mergeScheduled && (
               <MergeUndoControl
                 compact
@@ -155,14 +152,15 @@ export function useGitStatusRows({
                 onUndo={onMerge}
               />
             )}
-            <button
-              className={GIT_ACTION}
+            <Button
+              variant="soft"
+              size="sm"
               onClick={onMerge}
               disabled={merging || mergeScheduled}
               title="Squash and merge this pull request"
             >
               {merging || mergeScheduled ? "Merging…" : "Merge"}
-            </button>
+            </Button>
           </span>
         ) : undefined),
     });
@@ -176,7 +174,7 @@ export function useGitStatusRows({
       action: merge?.all.includes("cancel-auto") ? (
         <Button
           variant="soft"
-          className={GIT_ACTION}
+          size="sm"
           onClick={() => merge.onChoose("cancel-auto")}
           disabled={merge.busy}
           title={MERGE_CHOICE_TITLE["cancel-auto"]}
@@ -199,9 +197,9 @@ export function useGitStatusRows({
       tone: behind ? behind.tone : "green",
       action:
         behind && runner.runnable(behind) ? (
-          <button className={GIT_ACTION} onClick={() => runner.run(behind)}>
+          <Button variant="soft" size="sm" onClick={() => runner.run(behind)}>
             {behind.action}
-          </button>
+          </Button>
         ) : undefined,
     });
   }
@@ -212,8 +210,9 @@ export function useGitStatusRows({
       label: "No pull request",
       tone: "muted",
       action: send && (
-        <button
-          className={GIT_ACTION}
+        <Button
+          variant="soft"
+          size="sm"
           onClick={() =>
             runner.promptSession(
               "create a PR",
@@ -222,7 +221,7 @@ export function useGitStatusRows({
           }
         >
           Create PR
-        </button>
+        </Button>
       ),
     });
   }
@@ -234,13 +233,14 @@ export function useGitStatusRows({
       label: t.label,
       tone: t.tone,
       action: (
-        <button
-          className={GIT_ACTION}
+        <Button
+          variant="soft"
+          size="sm"
           onClick={() => runner.run(t)}
           disabled={t.run === "push" && runner.pushing}
         >
           {t.run === "push" && runner.pushing ? "Pushing…" : t.action}
-        </button>
+        </Button>
       ),
     });
   }
@@ -248,11 +248,13 @@ export function useGitStatusRows({
     prompted || error ? (
       <>
         {prompted && (
-          <div className={`${GIT_NOTE} text-faint`}>
+          <div {...stylex.props(gitStyles.note, styles.faint)}>
             Asked {AGENT_NAME} to {prompted} ✓
           </div>
         )}
-        {error && <div className={`${GIT_NOTE} text-red`}>{error}</div>}
+        {error && (
+          <div {...stylex.props(gitStyles.note, styles.red)}>{error}</div>
+        )}
       </>
     ) : null;
   return { rows, notes };
@@ -271,9 +273,9 @@ export function GitStatusRows(props: GitStatusRowsProps) {
   return (
     <>
       {rows.map((row) => (
-        <div key={row.key} className={GIT_ROW}>
-          <span className={`${GIT_DOT} ${GIT_DOT_BG[row.tone]}`} aria-hidden />
-          <span className={GIT_LABEL}>{row.label}</span>
+        <div key={row.key} {...stylex.props(gitStyles.row)}>
+          <Dot tone={GIT_DOT_TONE[row.tone]} size="sm" xstyle={styles.dot} />
+          <span {...stylex.props(gitStyles.label)}>{row.label}</span>
           {row.action}
         </div>
       ))}
@@ -282,11 +284,14 @@ export function GitStatusRows(props: GitStatusRowsProps) {
   );
 }
 
+// Declared ahead of the module-scope icons below, which read it at import.
+const iconStyles = stylex.create({ red: { color: color.red } });
+
 const MERGE_CHOICE_ICON: Record<MergeChoice, React.ReactNode> = {
-  merge: <IconGitMerge size={18} className={MENU_ICON} />,
-  auto: <IconClock size={18} className={MENU_ICON} />,
-  "cancel-auto": <IconX size={18} className={MENU_ICON} />,
-  force: <IconWarningTriangle size={18} className="text-red" />,
+  merge: <IconGitMerge size={20} className={MENU_ICON} />,
+  auto: <IconClock size={20} className={MENU_ICON} />,
+  "cancel-auto": <IconX size={20} className={MENU_ICON} />,
+  force: <IconWarningTriangle size={20} {...stylex.props(iconStyles.red)} />,
 };
 
 /**
@@ -312,13 +317,12 @@ function MergeControl({
   if (!merge.primary && !menu.length) return null;
   const primary = merge.primary;
   return (
-    <span className="inline-flex shrink-0 items-center gap-1">
+    <span {...stylex.props(styles.actions)}>
       {undo}
       {primary && (
         <Button
           variant={emphasis ? "success-strong" : "soft"}
-          size={emphasis ? "sm" : undefined}
-          className={emphasis ? "shrink-0" : GIT_ACTION}
+          size="sm"
           onClick={() => merge.onChoose(primary)}
           disabled={busy || (primary === "auto" && merge.busy)}
           title={MERGE_CHOICE_TITLE[primary]}
@@ -333,42 +337,32 @@ function MergeControl({
       {menu.length > (primary ? 1 : 0) && (
         <Menu.Root>
           <Menu.Trigger
-            className={
-              primary
-                ? "-ml-0.5 grid size-6 shrink-0 place-items-center rounded-md text-faint transition-[color,background-color] hover:bg-hover hover:text-fg disabled:opacity-60 phone:size-9"
-                : GIT_ACTION
-            }
-            aria-label="Merge options"
-            title="Merge options"
             disabled={busy}
-          >
-            {primary ? (
-              <IconChevronDown size={14} />
-            ) : (
-              <>
-                Merge
-                <IconChevronDown
-                  size={14}
-                  className="ml-1 shrink-0 opacity-55"
+            render={
+              primary ? (
+                <Button
+                  variant="quiet"
+                  size="sm"
+                  icon={<IconChevronDown size={20} />}
+                  aria-label="Merge options"
+                  title="Merge options"
                 />
-              </>
-            )}
+              ) : (
+                <Button variant="soft" size="sm" caret title="Merge options" />
+              )
+            }
+          >
+            {primary ? undefined : "Merge"}
           </Menu.Trigger>
-          <Menu.Popup align="end" sideOffset={6} className="min-w-[200px]">
+          <Menu.Popup align="end" sideOffset={6}>
             {menu.map((choice) => (
               <Menu.Item
                 key={choice}
                 onClick={() => merge.onChoose(choice)}
-                className={
-                  choice === "force"
-                    ? "text-red data-[highlighted]:bg-red-soft"
-                    : undefined
-                }
+                tone={choice === "force" ? "danger" : undefined}
               >
                 {MERGE_CHOICE_ICON[choice]}
-                <span className="min-w-0 flex-1 truncate">
-                  {MERGE_CHOICE_LABEL[choice]}
-                </span>
+                <MenuLabel>{MERGE_CHOICE_LABEL[choice]}</MenuLabel>
               </Menu.Item>
             ))}
           </Menu.Popup>
@@ -377,3 +371,15 @@ function MergeControl({
     </span>
   );
 }
+
+const styles = stylex.create({
+  actions: {
+    display: "inline-flex",
+    flexShrink: 0,
+    alignItems: "center",
+    gap: space.s4,
+  },
+  dot: { marginInline: space.s2 },
+  faint: { color: color.faint },
+  red: { color: color.red },
+});

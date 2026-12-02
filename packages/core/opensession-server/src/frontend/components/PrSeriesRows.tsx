@@ -1,6 +1,8 @@
 import type React from "react";
 import { useEffect, useState } from "react";
 import { repoLabel } from "../lib/repo-label";
+import { Button } from "../ui/button";
+import { ListRow } from "../ui/list-row";
 import { Tooltip } from "../ui/tooltip";
 import { providerFromUrl } from "../lib/provider";
 import {
@@ -11,24 +13,22 @@ import {
   refTone,
   type SessionPrRef,
 } from "../lib/pr-refs";
+import * as stylex from "@stylexjs/stylex";
 import {
-  prChipClass,
-  PR_ROW,
+  prChipStyles,
+  prSeriesStyles,
   PR_ROW_BG,
-  PR_ROW_MAIN,
-  PR_ROW_OUT,
-  PR_ROW_STATE,
-  PR_ROW_TITLE,
-  PR_STATE_TEXT,
+  PR_STATE_INK,
 } from "../lib/pr-tone-classes";
+import { focusStyles } from "../ui/focus-styles";
+import { color, space } from "../ui/tokens.stylex";
 import {
   WS_SUMMARY_ICON,
   WS_SUMMARY_LABEL,
   WS_SUMMARY_RAIL,
-  WS_SUMMARY_ROW,
-  WS_SUMMARY_STATE,
+  wsSummary,
 } from "../lib/workspace-summary-classes";
-import { cn } from "../ui/cn";
+import { wsRowMarker } from "../lib/workspace.stylex";
 import { IconArrowUpRight, IconPullRequest } from "./icons";
 import { PrRefStagingMark, usePrRefStaging } from "./PrRefStagingMark";
 
@@ -50,14 +50,11 @@ import { PrRefStagingMark, usePrRefStaging } from "./PrRefStagingMark";
 
 /** Ref-only, so no per-row Merge: the row opens that PR's Review tab, which has
  *  the real detail (checks, mergeability) merging needs. */
-/** A row's fix: the band's action one size down, to fit a 31px row. */
-const ROW_ACTION =
-  "inline-flex h-6 shrink-0 items-center rounded-control border px-2 text-meta font-semibold whitespace-nowrap " +
-  "transition-[background-color,filter] duration-150 focus-ring disabled:cursor-default disabled:opacity-60";
-const ROW_ACTION_TONE = {
-  red: "border-[color-mix(in_srgb,var(--red)_78%,black)] bg-[var(--red)] text-white hover:brightness-[1.08]",
-  "status-red":
-    "border-[color-mix(in_srgb,var(--red)_45%,transparent)] bg-[color-mix(in_srgb,var(--red)_12%,var(--control-surface))] text-red hover:bg-red-soft",
+/** A row's fix: the band's action one size down, to fit a 31px row. A red
+ *  state commits (solid), a status that only reports proposes (tinted). */
+const ROW_ACTION_VARIANT = {
+  red: "danger-strong",
+  "status-red": "danger",
 } as const;
 
 export function PrSeriesRow({
@@ -106,24 +103,33 @@ export function PrSeriesRow({
         </span>
         <span className={WS_SUMMARY_LABEL}>
           {refChipText(prRef, primaryRepo)}
-          {prRef.title && <span className="text-dim"> · {prRef.title}</span>}
+          {prRef.title && (
+            <span {...stylex.props(styles.dim)}> · {prRef.title}</span>
+          )}
         </span>
         {action ? (
           // Holds the action's room so the title truncates before it.
-          <span
-            aria-hidden="true"
-            className={cn(ROW_ACTION, "invisible border-transparent")}
-          >
-            {prompted ? action.pending : action.label}
+          <span aria-hidden="true" {...stylex.props(styles.holdRoom)}>
+            <Button size="sm" tabIndex={-1}>
+              {prompted ? action.pending : action.label}
+            </Button>
           </span>
         ) : (
-          <span className={cn(WS_SUMMARY_STATE, PR_STATE_TEXT[tone])}>
+          <span {...stylex.props(wsSummary.state, PR_STATE_INK[tone])}>
             {refState(prRef)}
           </span>
         )}
       </>
     );
-    const className = cn(WS_SUMMARY_ROW, "gap-2 no-underline");
+    // One stylex.props call, so the row's own gap and link look win by
+    // argument order rather than by stylesheet order.
+    const className = stylex.props(
+      wsSummary.row,
+      focusStyles.ring,
+      wsRowMarker,
+      styles.plainLink,
+      styles.summaryGap,
+    ).className;
     const title = refLabel(prRef);
     // The preview link takes the PR glyph's place in the rail, the way the
     // primary band leads with its globe, and the fix takes the state's place
@@ -132,32 +138,30 @@ export function PrSeriesRow({
     // buttons do not nest.
     const withPreview = (row: React.ReactNode) =>
       staging || action ? (
-        <div className="relative flex min-w-0">
+        <div {...stylex.props(styles.overRow)}>
           {row}
           {staging && (
             <PrRefStagingMark
               staging={staging}
               number={prRef.number}
-              className="absolute left-3 top-1/2 -translate-y-1/2"
+              xstyle={styles.previewSlot}
             />
           )}
           {action && (
-            <button
-              type="button"
-              className={cn(
-                ROW_ACTION,
-                ROW_ACTION_TONE[action.tone],
-                "absolute right-4 top-1/2 -translate-y-1/2",
-              )}
-              title={refLabel(prRef)}
-              disabled={prompted}
-              onClick={() => {
-                onPrompt?.(action.prompt);
-                setPrompted(true);
-              }}
-            >
-              {prompted ? action.pending : action.label}
-            </button>
+            <span {...stylex.props(styles.actionSlot)}>
+              <Button
+                size="sm"
+                variant={ROW_ACTION_VARIANT[action.tone]}
+                title={refLabel(prRef)}
+                disabled={prompted}
+                onClick={() => {
+                  onPrompt?.(action.prompt);
+                  setPrompted(true);
+                }}
+              >
+                {prompted ? action.pending : action.label}
+              </Button>
+            </span>
           )}
         </div>
       ) : (
@@ -191,8 +195,7 @@ export function PrSeriesRow({
       );
     }
     return withPreview(
-      <button
-        type="button"
+      <ListRow
         className={className}
         data-tone={tone}
         title={title}
@@ -200,37 +203,40 @@ export function PrSeriesRow({
         onClick={() => onOpen?.(target)}
       >
         {body}
-      </button>,
+      </ListRow>,
     );
   }
   return (
-    <div className={`${PR_ROW} ${PR_ROW_BG[tone]}`} data-tone={tone}>
-      <button
-        type="button"
-        className={PR_ROW_MAIN}
+    <div
+      {...stylex.props(prSeriesStyles.row, PR_ROW_BG[tone])}
+      data-tone={tone}
+    >
+      <ListRow
+        variant="bare"
+        {...stylex.props(prSeriesStyles.main, focusStyles.ringInset)}
         onClick={() => onOpen?.(target)}
         title={`${refLabel(prRef)} · open in the PR tab`}
         aria-label={ariaLabel}
       >
-        <span className={prChipClass(tone, "row")}>
+        <span {...stylex.props(prChipStyles(tone, "row"))}>
           {refChipText(prRef, primaryRepo)}
         </span>
-        {prRef.title && <span className={PR_ROW_TITLE}>{prRef.title}</span>}
-        <span className={`${PR_ROW_STATE} ${PR_STATE_TEXT[tone]}`}>
+        {prRef.title && (
+          <span {...stylex.props(prSeriesStyles.title)}>{prRef.title}</span>
+        )}
+        <span {...stylex.props(prSeriesStyles.state, PR_STATE_INK[tone])}>
           {refState(prRef)}
         </span>
-      </button>
+      </ListRow>
       {prRef.url && (
         <Tooltip label={`Open on ${provider.name}`}>
-          <a
-            className={PR_ROW_OUT}
-            href={prRef.url}
-            target="_blank"
-            rel="noopener"
+          <Button
+            variant="quiet"
+            size="sm"
+            icon={<IconArrowUpRight size={20} />}
+            render={<a href={prRef.url} target="_blank" rel="noopener" />}
             aria-label={`Open ${repoLabel(prRef.repo)} pull request #${prRef.number} on ${provider.name}`}
-          >
-            <IconArrowUpRight size={16} />
-          </a>
+          />
         </Tooltip>
       )}
     </div>
@@ -272,3 +278,28 @@ export function PrSeriesRows({
     </>
   );
 }
+
+const styles = stylex.create({
+  /** 8px between a summary row's parts, after the row's own 6px. */
+  summaryGap: { gap: space.s8 },
+  dim: { color: color.dim },
+  plainLink: { textDecorationLine: "none" },
+  /** Holds the action's room so the title truncates before it. */
+  holdRoom: { visibility: "hidden", display: "flex", flexShrink: 0 },
+  /** The preview mark and the fix sit over the row, not inside it: the row
+   *  is itself a link, and links and buttons do not nest. */
+  overRow: { position: "relative", display: "flex", minWidth: 0 },
+  previewSlot: {
+    position: "absolute",
+    left: space.s12,
+    top: "50%",
+    translate: "0 -50%",
+  },
+  actionSlot: {
+    position: "absolute",
+    right: space.s16,
+    top: "50%",
+    display: "flex",
+    translate: "0 -50%",
+  },
+});

@@ -1,26 +1,21 @@
+import * as stylex from "@stylexjs/stylex";
+import { StatusDot, Dot } from "../../ui/status";
 import React from "react";
 import { facepileAvatarStyle, otherViewers } from "../../lib/presence";
 import { reviewAskerFor, wsPrRequestsReviewFrom } from "../../lib/review-queue";
 import {
-  SIDEBAR_HOVER_LAYER,
   SIDEBAR_RAIL,
-  SIDEBAR_STATUS_DOT,
-  SIDEBAR_SWIPE_ACTION,
-  SIDEBAR_SWIPE_ACTION_ARCHIVE,
-  SIDEBAR_SWIPE_ACTION_OPEN,
-  SIDEBAR_SWIPE_ACTION_STAR,
-  SIDEBAR_SWIPE_ACTION_STAR_ON,
-  SIDEBAR_SWIPE_ACTION_TRANSITION,
-  SIDEBAR_SWIPE_ACTION_UNSNOOZE,
+  SIDEBAR_ROW_TITLE,
   SIDEBAR_SWIPE_ROW,
-  SIDEBAR_WS_ACTION,
-  SIDEBAR_WS_ACTIONS,
-  SIDEBAR_WS_ACTIONS_HOVER,
-  SIDEBAR_WS_FACE,
+  SIDEBAR_WS_ACTION_STYLES,
   SIDEBAR_WS_FACES,
-  SIDEBAR_WS_ROW,
-  SIDEBAR_WS_TIME,
-  SIDEBAR_WS_TIME_HOVER,
+  sidebarRowStyles,
+  sidebarRowActions,
+  sidebarRowTime,
+  SIDEBAR_SWIPE_GLYPH,
+  sidebarStyles,
+  sidebarSwipeActionStyles,
+  sidebarWsAction,
 } from "../../lib/sidebar-classes";
 import {
   isClaimed,
@@ -37,7 +32,8 @@ import type { WsRow } from "../../lib/sidebar-types";
 import { shouldEmphasizeUnread } from "../../lib/sidebar-unread-session";
 import { shortTime } from "../../lib/time";
 import type { WsTimePref } from "../../lib/workspace-time";
-import { ROW_TINT_CLASS } from "../../lib/row-colors";
+import { rowTintStyles } from "../../lib/row-colors";
+import { archiveScale } from "../../lib/sidebar.stylex";
 import { cn } from "../../ui/cn";
 import { Tooltip } from "../../ui/tooltip";
 import { RepoTile } from "../RepoTile";
@@ -55,9 +51,10 @@ import {
 import { KeepInSidebarMark } from "./KeepInSidebarMark";
 import { mentionLabel } from "../../lib/mentions";
 import { OriginMark } from "./OriginMark";
-import { SIDEBAR_ROW, SIDEBAR_ROW_TITLE } from "./SidebarItem";
 import { SoundMark } from "./SoundMark";
 import { WorkspaceDraftIndicator } from "./WorkspaceDraftIndicator";
+import { ListRow } from "../../ui/list-row";
+import { Input } from "../../ui/input";
 
 export type WorkspaceRowEditing = {
   value: string;
@@ -143,6 +140,12 @@ interface WorkspaceRowProps {
   events: WorkspaceRowEvents;
   actions: WorkspaceRowActions;
 }
+
+const styles = stylex.create({
+  // The drag writes --swipe-x straight onto the node, so the transform
+  // reads it rather than a React style.
+  swipeX: { transform: archiveScale.swipeX },
+});
 
 export function WorkspaceRow({
   row,
@@ -258,13 +261,13 @@ export function WorkspaceRow({
       style={swipeActionStyle}
     >
       {isPhone && row.sessions.length > 0 && (
-        <button
-          className={cn(
-            SIDEBAR_SWIPE_ACTION,
-            SIDEBAR_SWIPE_ACTION_ARCHIVE,
-            swipeSide === "archive" && SIDEBAR_SWIPE_ACTION_OPEN,
-            draggingRow ? "transition-none" : SIDEBAR_SWIPE_ACTION_TRANSITION,
-          )}
+        <ListRow
+          variant="bare"
+          xstyle={sidebarSwipeActionStyles({
+            side: "archive",
+            open: swipeSide === "archive",
+            dragging: draggingRow,
+          })}
           data-swipe-action="archive"
           onClick={(e) => {
             e.stopPropagation();
@@ -273,21 +276,21 @@ export function WorkspaceRow({
           }}
           title="Archive workspace"
         >
-          <IconArchive size={22} />
+          <IconArchive size={22} className={SIDEBAR_SWIPE_GLYPH} />
           <span>Archive</span>
-        </button>
+        </ListRow>
       )}
       {/* A draft row's left swipe deletes instead: it has no session
             lifecycle yet, and the confirm-on-delete elsewhere (right-click,
             long-press sheet) would defeat the point of a swipe. */}
       {isPhone && isDraft && (
-        <button
-          className={cn(
-            SIDEBAR_SWIPE_ACTION,
-            SIDEBAR_SWIPE_ACTION_ARCHIVE,
-            swipeSide === "archive" && SIDEBAR_SWIPE_ACTION_OPEN,
-            draggingRow ? "transition-none" : SIDEBAR_SWIPE_ACTION_TRANSITION,
-          )}
+        <ListRow
+          variant="bare"
+          xstyle={sidebarSwipeActionStyles({
+            side: "archive",
+            open: swipeSide === "archive",
+            dragging: draggingRow,
+          })}
           data-swipe-action="delete"
           onClick={(e) => {
             e.stopPropagation();
@@ -296,21 +299,21 @@ export function WorkspaceRow({
           }}
           title="Delete draft"
         >
-          <IconTrash size={22} />
+          <IconTrash size={22} className={SIDEBAR_SWIPE_GLYPH} />
           <span>Delete</span>
-        </button>
+        </ListRow>
       )}
       {/* The leading edge pins, except on a snoozed row, where it wakes the
             row instead: Pinned leaves snoozed rows out, so a pin there would
             swipe to nothing, and waking is the one thing a parked row wants. */}
       {isPhone && snoozed && (
-        <button
-          className={cn(
-            SIDEBAR_SWIPE_ACTION,
-            SIDEBAR_SWIPE_ACTION_UNSNOOZE,
-            swipeSide === "star" && SIDEBAR_SWIPE_ACTION_OPEN,
-            draggingRow ? "transition-none" : SIDEBAR_SWIPE_ACTION_TRANSITION,
-          )}
+        <ListRow
+          variant="bare"
+          xstyle={sidebarSwipeActionStyles({
+            side: "unsnooze",
+            open: swipeSide === "star",
+            dragging: draggingRow,
+          })}
           data-swipe-action="unsnooze"
           onClick={(e) => {
             e.stopPropagation();
@@ -319,18 +322,18 @@ export function WorkspaceRow({
           }}
           title="Unsnooze workspace"
         >
-          <IconMoon size={22} />
+          <IconMoon size={22} className={SIDEBAR_SWIPE_GLYPH} />
           <span>Unsnooze</span>
-        </button>
+        </ListRow>
       )}
       {isPhone && !snoozed && (
-        <button
-          className={cn(
-            SIDEBAR_SWIPE_ACTION,
-            pinned ? SIDEBAR_SWIPE_ACTION_STAR_ON : SIDEBAR_SWIPE_ACTION_STAR,
-            swipeSide === "star" && SIDEBAR_SWIPE_ACTION_OPEN,
-            draggingRow ? "transition-none" : SIDEBAR_SWIPE_ACTION_TRANSITION,
-          )}
+        <ListRow
+          variant="bare"
+          xstyle={sidebarSwipeActionStyles({
+            side: pinned ? "starOn" : "star",
+            open: swipeSide === "star",
+            dragging: draggingRow,
+          })}
           data-swipe-action="star"
           onClick={(e) => {
             e.stopPropagation();
@@ -339,40 +342,36 @@ export function WorkspaceRow({
           }}
           title={pinned ? "Unpin workspace" : "Pin workspace"}
         >
-          <IconPin size={22} fill={pinned ? "currentColor" : "none"} />
+          <IconPin
+            size={22}
+            fill={pinned ? "currentColor" : "none"}
+            className={SIDEBAR_SWIPE_GLYPH}
+          />
           <span>{pinned ? "Unpin" : "Pin"}</span>
-        </button>
+        </ListRow>
       )}
-      <button
-        className={cn(
-          SIDEBAR_ROW,
+      <ListRow
+        variant="bare"
+        xstyle={[
           // Inside a swipe row: the wrapper carries the 2px gap and the
-          // row carries the slide. The drag writes --swipe-x straight onto
-          // the node, so the transform reads it rather than a React style.
-          SIDEBAR_WS_ROW,
-          // The reserve follows the chips that actually appear. Keep sits
-          // rightmost after Archive, adding one chip; an unpinned row without
-          // it still reveals only Snooze + Archive.
-          pinned && canKeepInSidebar
-            ? "hover:pr-[128px]"
-            : !pinned && !canKeepInSidebar
-              ? "hover:pr-[68px]"
-              : null,
-          "z-1 mt-0 touch-pan-y transform-[translateX(var(--swipe-x,0))]",
-          SIDEBAR_HOVER_LAYER,
+          // row carries the slide. The reserve follows the chips that
+          // actually appear: Keep sits rightmost after Archive, adding one
+          // chip; a row without it reveals Pin + Archive.
+          //
           // "Needs you" paints no fill of its own: it is a question
           // waiting, not a failure, and the row's one background slot
           // belongs to selection. The blue mark in the rail and the bold
-          // title carry it — same as the native app.
-          active && "bg-selected",
-          tint && ROW_TINT_CLASS,
-          draggingRow
-            ? "transition-none"
-            : swipeSide
-              ? "transition-transform duration-(--dur-micro)"
-              : "transition-transform duration-(--dur)",
-          (draggingRow || swipeSide) && "will-change-transform",
-        )}
+          // title carry it, same as the native app.
+          sidebarRowStyles({
+            layout: "rail",
+            swipe: true,
+            selected: active,
+            chips: canKeepInSidebar ? 3 : 2,
+            slide: draggingRow ? "drag" : swipeSide ? "open" : "rest",
+          }),
+          styles.swipeX,
+          !!tint && rowTintStyles.tint,
+        ]}
         data-sidebar-row=""
         data-ws-row=""
         data-sidebar-item-key={`workspace:${row.key}`}
@@ -410,26 +409,18 @@ export function WorkspaceRow({
             the marker states what happened instead of implying a reply exists. */}
         <span className={SIDEBAR_RAIL}>
           {waiting || needsMyReview ? (
-            <span
-              className={`size-2 shrink-0 rounded-full ${SIDEBAR_STATUS_DOT.waiting}`}
-            />
+            <StatusDot state="waiting" />
           ) : failed ? (
-            <span
-              className={`size-2 shrink-0 rounded-full ${SIDEBAR_STATUS_DOT.failed}`}
-            />
+            <StatusDot state="failed" />
           ) : coordinates ? (
             // A coordinator's PR or branch is whichever thread shipped
             // last, which says little about the work: its rail is the
             // state alone, running or idle.
-            <span
-              className={`size-2 shrink-0 rounded-full ${row.running ? SIDEBAR_STATUS_DOT.running : SIDEBAR_STATUS_DOT.idle}`}
-            />
+            <StatusDot state={row.running ? "running" : "idle"} />
           ) : noSectionHeading ? (
             <WsStatusMark row={row} size={18} />
           ) : row.running ? (
-            <span
-              className={`size-2 shrink-0 rounded-full ${SIDEBAR_STATUS_DOT.running}`}
-            />
+            <StatusDot state="running" />
           ) : (
             <WsPrStatusMark
               sessions={row.sessions}
@@ -446,8 +437,9 @@ export function WorkspaceRow({
           <RepoTile name={repoName} size={14} />
         )}
         {editing ? (
-          <input
-            className="min-w-0 flex-1 rounded-md border border-[var(--accent,#6b8afd)] bg-bg px-[3px] text-body font-medium text-inherit outline-none desktop:text-item-title"
+          <Input
+            size="sm"
+            xstyle={sidebarStyles.rename}
             value={editing?.value ?? ""}
             autoFocus
             onChange={(e) => editing?.onChange(e.target.value)}
@@ -493,7 +485,10 @@ export function WorkspaceRow({
             // the row's own click can open a different sibling, and opening
             // the exact session is what clears the badge (lib/mentions.ts).
             <span
-              className="relative ml-1 flex shrink-0 cursor-pointer items-center"
+              {...stylex.props(
+                sidebarStyles.mention,
+                sidebarStyles.mentionLink,
+              )}
               title={`${mentionLabel(row.mention, row.mentionSessionId)}, open`}
               aria-label={`${mentionLabel(row.mention, row.mentionSessionId)}, open`}
               onClick={
@@ -507,13 +502,14 @@ export function WorkspaceRow({
                   : undefined
               }
             >
-              <UserAvatar name={row.mention} size={16} className="shrink-0" />
-              <span
-                aria-hidden="true"
-                className="absolute -right-1 -bottom-1 flex size-3 items-center justify-center rounded-full bg-accent text-[8px] font-bold leading-none text-on-accent ring-2 ring-panel"
-              >
-                @
-              </span>
+              <UserAvatar name={row.mention} size={16} />
+              {/* The accent mark that says this face is asking for you, the
+                same accent an unread notification wears. */}
+              <Dot
+                tone="accent"
+                size="badge"
+                xstyle={sidebarStyles.mentionDot}
+              />
             </span>
           )}
         {reviewAsker && !editing && <ReviewAskerFace asker={reviewAsker} />}
@@ -539,7 +535,7 @@ export function WorkspaceRow({
                     key={viewer}
                     name={viewer}
                     size={16}
-                    className={SIDEBAR_WS_FACE}
+                    xstyle={sidebarStyles.face}
                     style={facepileAvatarStyle(
                       index,
                       shown.length,
@@ -562,7 +558,7 @@ export function WorkspaceRow({
             // second auto margin would split the free space between them.
             <SnoozeBadge
               until={snoozeIso}
-              className={showRunDuration ? "ml-1.5" : undefined}
+              offset={showRunDuration ? "gap" : undefined}
             />
           )}
         {/* The optional last-used preference remains useful context, but it is
@@ -573,17 +569,14 @@ export function WorkspaceRow({
           timePreference !== "off" &&
           row.lastActivity && (
             <span
-              className={cn(
-                SIDEBAR_WS_TIME,
-                timePreference === "hover" && SIDEBAR_WS_TIME_HOVER,
-                // The "hover" mode (the default) shows the badge only under
-                // the pointer. On touch there is no hover, so it shows inline
-                // like "always". A running row keeps its duration instead.
-                showRunDuration && "hidden",
-                timePreference === "hover" &&
-                  !showRunDuration &&
-                  "[@media(hover:none)]:inline-flex",
-              )}
+              // The "hover" mode (the default) shows the badge only under
+              // the pointer. On touch there is no hover, so it shows inline
+              // like "always". A running row keeps its duration instead.
+              className={sidebarRowTime({
+                reveal: timePreference === "hover",
+                touch: !showRunDuration,
+                hidden: showRunDuration,
+              })}
               data-ws-time=""
               aria-label={new Date(row.lastActivity).toLocaleString()}
             >
@@ -596,25 +589,42 @@ export function WorkspaceRow({
           sessionIdsKey={row.sessions.map((session) => session.id).join("\0")}
           pushed={showRunDuration || Boolean(snoozeIso)}
         />
-        {/* Hover actions stay in one predictable order: Pin, Snooze, Archive, Keep. */}
+        {/* Hover actions stay in one predictable order: Pin, Archive, Keep. */}
         <span
-          className={cn(
-            SIDEBAR_WS_ACTIONS,
-            // A revealed swipe action owns the row's right edge, so the
-            // hover cluster stays out of it entirely rather than being
-            // hidden again by a more specific rule further down the sheet.
-            swipeSide ? "hidden" : SIDEBAR_WS_ACTIONS_HOVER,
-          )}
+          // A revealed swipe action owns the row's right edge, so the
+          // hover cluster stays out of it entirely.
+          className={sidebarRowActions(!!swipeSide)}
           data-ws-actions=""
         >
-          {/* Pin is not one of the row's standing actions: an unpinned row
-              offers snooze and archive, the two moves you make constantly,
-              and pinning stays in the context menu, the ⌘P chord and the
-              swipe. Once a row IS pinned the chip comes back, because
-              unpinning has to be reachable from the thing it marks. */}
-          {pinned && (
+          {/* The first chip pins, except on a snoozed row, where it wakes the
+              row instead, as the phone's leading swipe does: Pinned leaves
+              snoozed rows out, so a pin there would do nothing visible.
+              Snoozing itself stays in the context menu. A pinned row keeps
+              its accent so the chip reads as the row's state. */}
+          {snoozed && row.sessions.length > 0 ? (
+            <Tooltip label="Unsnooze workspace">
+              <span
+                role="button"
+                tabIndex={0}
+                className={sidebarWsAction("plain")}
+                aria-label="Unsnooze workspace"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onToggleSnooze();
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.stopPropagation();
+                    onToggleSnooze();
+                  }
+                }}
+              >
+                <IconMoon size={20} />
+              </span>
+            </Tooltip>
+          ) : pinned || row.sessions.length > 0 ? (
             <Tooltip
-              label="Unpin workspace"
+              label={pinned ? "Unpin workspace" : "Pin workspace"}
               // Only on the row the chord would actually hit: ⌘P pins the
               // workspace holding the OPEN session, so advertising it on
               // every row would promise a key that lands elsewhere.
@@ -623,11 +633,11 @@ export function WorkspaceRow({
               <span
                 role="button"
                 tabIndex={0}
-                // One colour, picked here rather than stacking two `text-*`
-                // utilities, whose winner would be Tailwind's ordering: a
-                // pinned action keeps its accent under the pointer.
-                className={cn(SIDEBAR_WS_ACTION, "text-accent")}
-                aria-label="Unpin workspace"
+                // One colour, picked here rather than stacking two class
+                // strings, whose winner would be stylesheet order: a pinned
+                // action keeps its accent under the pointer.
+                className={sidebarWsAction(pinned ? "on" : "plain")}
+                aria-label={pinned ? "Unpin workspace" : "Pin workspace"}
                 onClick={(e) => {
                   e.stopPropagation();
                   onTogglePin();
@@ -639,40 +649,12 @@ export function WorkspaceRow({
                   }
                 }}
               >
-                <IconPin size={19} fill="currentColor" />
+                <IconPin size={20} fill={pinned ? "currentColor" : "none"} />
               </span>
             </Tooltip>
-          )}
+          ) : null}
           {row.sessions.length > 0 ? (
             <>
-              <Tooltip
-                label={
-                  snoozed
-                    ? "Unsnooze workspace"
-                    : "Snooze workspace until Someday"
-                }
-              >
-                <span
-                  role="button"
-                  tabIndex={0}
-                  className={cn(SIDEBAR_WS_ACTION, "text-faint hover:text-fg")}
-                  aria-label={
-                    snoozed ? "Unsnooze workspace" : "Snooze workspace"
-                  }
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onToggleSnooze();
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" || e.key === " ") {
-                      e.stopPropagation();
-                      onToggleSnooze();
-                    }
-                  }}
-                >
-                  <IconMoon size={19} />
-                </span>
-              </Tooltip>
               <Tooltip
                 label="Archive workspace"
                 shortcut={
@@ -682,7 +664,7 @@ export function WorkspaceRow({
                 <span
                   role="button"
                   tabIndex={0}
-                  className={cn(SIDEBAR_WS_ACTION, "text-faint hover:text-fg")}
+                  className={sidebarWsAction("plain")}
                   aria-label="Archive workspace"
                   onClick={(e) => {
                     e.stopPropagation();
@@ -703,7 +685,7 @@ export function WorkspaceRow({
                     }
                   }}
                 >
-                  <IconArchive size={19} />
+                  <IconArchive size={20} />
                 </span>
               </Tooltip>
             </>
@@ -712,7 +694,7 @@ export function WorkspaceRow({
               <span
                 role="button"
                 tabIndex={0}
-                className={cn(SIDEBAR_WS_ACTION, "text-faint hover:text-red")}
+                className={sidebarWsAction("danger")}
                 aria-label="Delete draft"
                 onClick={(e) => {
                   e.stopPropagation();
@@ -725,18 +707,18 @@ export function WorkspaceRow({
                   }
                 }}
               >
-                <IconTrash size={19} />
+                <IconTrash size={20} />
               </span>
             </Tooltip>
           ) : null}
           {canKeepInSidebar && (
             <KeepInSidebarMark
-              className={SIDEBAR_WS_ACTION}
+              xstyle={SIDEBAR_WS_ACTION_STYLES}
               onKeep={() => onKeepInSidebar()}
             />
           )}
         </span>
-      </button>
+      </ListRow>
     </div>
   );
 }

@@ -59,7 +59,9 @@ or another provider.
 
 ## What a Sandbox is
 
-Every Sandbox session gets its own machine. Open Session:
+Every Sandbox session gets its own machine, except that the tabs of one
+workspace share theirs (see [Tabs that share a Sandbox](#tabs-that-share-a-sandbox)).
+Open Session:
 
 - creates the VM (from the project's snapshot when one exists, else from the
   provider's base image), installs the base runtime, and clones the
@@ -83,6 +85,27 @@ The session's **Sandbox** badge shows Preparing, Awake, Sleeping, Waking, or
 Needs attention, with manual sleep, wake, checkpoint, and rebuild, plus the
 `setup` and `resume` logs and the age of the last checkpoint.
 
+### Tabs that share a Sandbox
+
+A new tab (+) in a Sandbox session's workspace joins the same machine and
+works in the same checkout, the way tabs on this machine share a worktree.
+Both records carry `sandboxHost`, the session the provider keys the machine
+by, so every tab's turn reaches the same machine
+(`server/sandbox/shared-machine.ts`). While several tabs use the machine:
+
+- deleting a tab keeps the machine until the last tab is deleted;
+- archiving a tab puts the machine to sleep only once every other tab on it
+  is archived too;
+- an idle or manual sleep waits for every tab's turn, and each tab's badge
+  shows the same Sandbox state;
+- moving a tab and rebuilding the machine are refused, because the other
+  tabs would lose their workspace.
+
+Each tab keeps its own conversation, engine state, scratch folder, and
+checkpoint ref. Stacked tabs (a new branch on top of this one) are not
+supported in a Sandbox yet; an Ask tab still reads the repository's own
+checkout on this machine.
+
 ## Where the agent runs
 
 The agent loop, its model credentials, the conversation, MCP connections and
@@ -105,10 +128,32 @@ survive, and the next turn continues on a rebuilt machine.
 Shell commands run in their own process group with output going to a file,
 so a Stop or a timeout reaches everything a command started, and a server it
 left in the background does not hold the call open. The command receives the
-run's GitHub and git identity; this server's paths and file-based
-credentials (AWS, Claude or Codex CLI pools) are never passed. The skills
+run's git identity; this server's paths and file-based credentials (AWS,
+Claude or Codex CLI pools) are never passed. The skills
 this server ships are read from here; the checkout's own AGENTS.md and
 skills are read from the Sandbox at the start of each turn.
+
+### GitHub credentials in a Sandbox
+
+A Sandbox command never holds a GitHub token. The run's tokens (`GH_TOKEN`,
+`GITHUB_TOKEN`, `GH_READ_TOKEN` and per-owner tokens) stop at this server,
+which keeps them in memory for the run
+(`src/server/sandbox/github-credential-broker.ts`). The command gets an
+opaque lease in `OPENSESSION_GITHUB_CREDENTIAL_TOKEN`, valid only at
+`/workload-identity/github-token` on the callback URL and only while the run
+lasts:
+
+- git's credential helper (inline shell and curl) exchanges the lease each
+  time git talks to github.com;
+- `gh` is a small shim first on the command's PATH that fetches `GH_TOKEN`
+  for that one process, unless the caller set one, and runs the real gh.
+  `gh auth token` prints it for anything else that needs a token.
+
+The run re-resolves its tokens every few minutes, so a turn longer than an
+installation token's hour keeps working. A lease stops working when its run
+ends or its Sandbox is retired, and leases do not survive a server restart
+(the next command gets a new one). Lifecycle hooks and checkpoint pushes are
+server-owned and keep their own bounded credential.
 
 A tool call costs one provider round trip: about 25 to 110 ms on Boat over
 its SSH lane and 120 to 300 ms on Daytona. `deploy/sandbox/verify-remote-workspace.ts`
@@ -745,8 +790,35 @@ needs no setup:
 
 `gpu` is `T4` (default) or `L4`; `timeoutMinutes` defaults to 60 and is
 capped at 360. The agent may pass its own `command` (one test) instead. The
-command sees `OPENSESSION_GPU`, `OPENSESSION_GPU_JOB_ID`, `CI=1` and
-`RUNNER_TEMP=/tmp`.
+command sees `OPENSESSION_GPU`, `OPENSESSION_GPU_JOB_ID`, `CI=1`,
+`RUNNER_TEMP=/tmp` and `OPENSESSION_JOB_OUTPUT`.
+
+A job can also:
+
+- **Carry files that must not reach GitHub.** `files: [{from, to, mode}]` on
+  `run_gpu_job` sends host files straight to the machine over the provider's
+  file API after the checkpoint lands (an env file, a key). `from` must be in
+  the session's worktree (gitignored files only, since anything else ships in
+  the checkpoint), its scratch folder, or the repository's main checkout; `to`
+  is relative to the repository root on the machine or absolute; `mode`
+  defaults to `600`. At most 20 files and 16 MB. They are removed from the
+  machine when the job ends, and the job record keeps only their machine
+  paths.
+- **Run with a Portal's identity.** `"identity": "portal"` (in
+  `.agents/gpu-jobs.json` or as a `run_gpu_job` argument) gives the job's
+  commands a workload identity lease for every audience granted to the
+  repository's `setup`, `preview` and `run` lifecycles, so it can run
+  `.agents/setup` and a Portal's start script as a Portal Sandbox does.
+  Tokens name lifecycle `preview`. The lease is revoked when the job ends.
+  Without it, a job gets an ordinary command's `run` lease.
+- **Return files.** Whatever the command writes to `$OPENSESSION_JOB_OUTPUT`
+  is copied to `<session scratch>/gpu-jobs/<id>/` when the job ends (64 MB
+  and 500 files at most; the rest stays on the machine until its next job).
+- **Be driven while it runs.** `gpu_exec {id, command, fetch}` runs a command
+  on the running job's machine with the job's environment and returns its
+  output; `fetch` copies machine files (a screenshot) to
+  `<session scratch>/gpu-jobs/<id>/fetched/`. A job meant for this keeps its
+  command alive (`… && sleep infinity`) and is stopped with `stop_gpu_job`.
 
 ## Security posture
 

@@ -13,7 +13,7 @@ import SwiftUI
 ///
 /// The same row folds a check-back phase (`ReviewLoop.Kind.checkBack`): turns
 /// the agent started itself, from a background wait or its own scheduled
-/// check-back. Closed it reads "Checked back, 3 times"; the last turn's answer
+/// check-back. Closed it reads "Checked back 3 times ›"; the last turn's answer
 /// stays outside as the report. Mirrors the web's `CheckBackBlock`.
 struct ReviewLoopView: View {
     let loop: ReviewLoop
@@ -26,8 +26,6 @@ struct ReviewLoopView: View {
     /// The loop is the work fold, so only the Tool calls preference is left
     /// to answer inside it.
     var activity = TurnActivity.standard
-
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -44,17 +42,13 @@ struct ReviewLoopView: View {
 
             if state.expanded {
                 VStack(alignment: .leading, spacing: 8) {
-                    ForEach(loop.blocks) { block in
-                        // The handoff itself is what the header stands for;
-                        // drawing it again inside would say the same thing
-                        // twice, one indent apart. The settle notice stays: it
-                        // is the loop's own last word, and the verdict row
-                        // below only exists while GitHub still has one.
-                        // Wait boundaries are structural, never a row.
-                        if !isHandoff(block), !isTurnBoundary(block) {
-                            row(for: block)
-                        }
-                    }
+                    LoopWorkRows(
+                        loop: loop,
+                        sessionId: sessionId,
+                        worktreeDir: worktreeDir,
+                        expansionState: expansionState,
+                        activity: activity
+                    )
                     if let result = loop.result, result.status != .pending {
                         ReviewLoopResultRow(result: result, rounds: loop.rounds)
                     }
@@ -67,14 +61,185 @@ struct ReviewLoopView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    /// One quiet gray line, like the turn fold above it: "Checked back
+    /// 3 times ›" or "Review passed ›". The PR number stays in
+    /// the accessibility label; the session already names its PR. The text is
+    /// free to wrap, so an accessibility type size never widens the row past
+    /// the transcript.
+    private var header: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 5) {
+            if let trigger = loop.trigger {
+                // The event's name gives way first; how long the work took
+                // stays whole beside it.
+                Text(trigger)
+                    .font(.subheadline)
+                    .lineLimit(1)
+                if !loop.detail.isEmpty {
+                    Text("· \(loop.detail)")
+                        .font(.subheadline)
+                        .fixedSize()
+                }
+            } else {
+                Text(headerText)
+                    .font(.subheadline)
+                    .multilineTextAlignment(.leading)
+            }
+            chevron
+            if loop.isLive {
+                ProgressView()
+                    .controlSize(.mini)
+                    .padding(.leading, 2)
+            }
+            Spacer(minLength: 0)
+        }
+        .foregroundStyle(OS1VisualStyle.textDim)
+        #if os(iOS)
+        .frame(minHeight: 44)
+        #else
+        .padding(.vertical, 3)
+        #endif
+        .contentShape(Rectangle())
+    }
+
+    private var chevron: some View {
+        Image(systemName: "chevron.right")
+            .font(.system(size: 10, weight: .semibold))
+            .rotationEffect(.degrees(state.expanded ? 90 : 0))
+    }
+
+    private var headerText: String {
+        if loop.kind == .work {
+            return loop.detail.isEmpty ? "Worked" : "Worked for \(loop.detail)"
+        }
+        if isCheckBack {
+            return loop.isLive ? "Checking back" : "Checked back \(loop.detail)"
+        }
+        if loop.isLive { return "Reviewing" }
+        // Opened, a settled loop trades its verdict for the round count: the
+        // verdict then has its own row at the end of the work.
+        if state.expanded && loop.isSettled { return reviewedIn }
+        switch loop.result?.status {
+        case .passed: return "Review passed"
+        case .failed: return "Review needs changes"
+        case .pending: return "Reviewing"
+        case nil:
+            switch loop.settled {
+            case .passed: return "Review passed"
+            case .capped: return "Review handed over"
+            default: return reviewedIn
+            }
+        }
+    }
+
+    private var reviewedIn: String { "Reviewed in \(loop.roundsLabel)" }
+
+    private var isCheckBack: Bool { loop.kind == .checkBack }
+
+    private var titleText: String {
+        switch loop.kind {
+        case .work: "Worked"
+        case .checkBack: "Checked back"
+        case .review: "Review loop"
+        }
+    }
+
+    private var accessibilityHint: String {
+        let work = switch loop.kind {
+        case .work: "work"
+        case .checkBack: "check-back work"
+        case .review: "review work"
+        }
+        return state.expanded ? "Hide the \(work)" : "Show the \(work)"
+    }
+
+    private var accessibilityLabel: String {
+        var parts = [loop.trigger ?? titleText, loop.isLive ? "Working" : loop.detail]
+        if let prNumber = loop.prNumber { parts.append("PR #\(prNumber)") }
+        return parts.filter { !$0.isEmpty }.joined(separator: ", ")
+    }
+}
+
+/// The rows inside a review or check-back fold, shared with the status row
+/// that takes in a check-back fold (`ProgressStatusRow`).
+struct LoopWorkRows: View {
+    let loop: ReviewLoop
+    let sessionId: String
+    var worktreeDir: String?
+    let expansionState: (String, Bool) -> TurnFoldState
+    var activity = TurnActivity.standard
+
+    var body: some View {
+        let statuses = foldStatuses
+        ForEach(loop.blocks) { block in
+            // The handoff itself is what the header stands for; drawing it
+            // again inside would say the same thing twice, one indent apart.
+            // The settle notice stays: it is the loop's own last word, and the
+            // verdict row below only exists while GitHub still has one. Wait
+            // boundaries are structural, never a row.
+            if loop.trigger != nil, block.id == loop.blocks.first?.id,
+               case .message(let entry) = block {
+                // The header already names the event; open, the fold adds
+                // only what it said beyond that, a short line each.
+                TriggerDetailView(lines: entry.notice?.triggerDetail(entry.text) ?? [])
+            } else if !isHandoff(block), !isTurnBoundary(block) {
+                row(for: block, status: statuses[block.id], statuses: statuses)
+            }
+        }
+    }
+
+    /// How each status step reads, by entry id. A turn's own narration
+    /// counts too: the "✓ CI: All checks passed" an agent posts mid-turn
+    /// closes the wait it reports on. Most folds have no status, and those
+    /// parse no dates.
+    private var foldStatuses: [String: FoldStatus.Step] {
+        var steps: [(id: String, update: ProgressUpdate?, at: () -> Date?)] = []
+        for block in loop.blocks {
+            switch block {
+            case .message(let entry):
+                steps.append((entry.id, ProgressUpdate(entry), { entry.timestampDate }))
+            case .work(let turn):
+                for item in turn.items {
+                    switch item {
+                    case .message(let entry):
+                        steps.append((entry.id, ProgressUpdate(entry), { entry.timestampDate }))
+                    case .tool(let call):
+                        steps.append((call.id, nil, { (call.use ?? call.result)?.timestampDate }))
+                    }
+                }
+            case .tool(let call):
+                steps.append((call.id, nil, { (call.use ?? call.result)?.timestampDate }))
+            case .footer(let footer):
+                steps.append((footer.id, nil, { footer.timestamp }))
+            default:
+                steps.append((block.id, nil, { nil }))
+            }
+        }
+        guard steps.contains(where: { $0.update != nil }) else { return [:] }
+        let resolved = FoldStatus.resolve(
+            steps.map { $0.update },
+            startedAt: { steps[$0].at() },
+            isLive: loop.isLive
+        )
+        var byId: [String: FoldStatus.Step] = [:]
+        for (step, status) in zip(steps, resolved) {
+            if let status { byId[step.id] = status }
+        }
+        return byId
+    }
+
     /// Review work uses the turn's own step rows, without a second worker
     /// disclosure inside this one.
     @ViewBuilder
-    private func row(for block: TranscriptBlock) -> some View {
+    private func row(
+        for block: TranscriptBlock,
+        status: FoldStatus.Step?,
+        statuses: [String: FoldStatus.Step]
+    ) -> some View {
         switch block {
         case .work(let turn):
             TurnStepsView(
                 items: turn.items,
+                statuses: statuses,
                 sessionId: sessionId,
                 worktreeDir: worktreeDir,
                 // Only the loop's newest work can still be running.
@@ -92,14 +257,22 @@ struct ReviewLoopView: View {
         case .footer(let footer):
             TurnFooterView(footer: footer, sessionId: sessionId)
         case .message(let entry):
-            if let notice = entry.notice {
+            if let status {
+                // A status inside a fold is one quiet line, not a message.
+                if case .shown(let shown) = status {
+                    ProgressStatusLine(status: shown)
+                }
+            } else if let notice = entry.notice {
                 NoticeRow(
                     entry: entry,
                     notice: notice,
                     state: expansionState("notice-\(entry.id)", false)
                 )
             } else if entry.isReasoning == true {
-                ReasoningSummaryRow(entry: entry)
+                ReasoningStepRow(
+                    entry: entry,
+                    state: expansionState("reasoning-\(entry.id)", false)
+                )
             } else {
                 // A plain prompt can never be in here — one ends the loop —
                 // so anything left is the agent's own prose.
@@ -116,121 +289,6 @@ struct ReviewLoopView: View {
         }
     }
 
-    @ViewBuilder
-    private var header: some View {
-        Group {
-            if dynamicTypeSize.isAccessibilitySize {
-                wrappedHeader
-            } else {
-                singleLineHeader
-            }
-        }
-        #if os(iOS)
-        .frame(minHeight: 44)
-        #else
-        .padding(.vertical, 3)
-        #endif
-        .contentShape(Rectangle())
-    }
-
-    private var singleLineHeader: some View {
-        HStack(spacing: 6) {
-            chevron
-
-            title
-                .fixedSize()
-
-            // Opened, a settled loop trades its verdict for the round count:
-            // the verdict then has its own row at the end of the work.
-            detail
-                .lineLimit(1)
-
-            Spacer(minLength: 6)
-
-            prNumberLabel
-                .fixedSize()
-
-            if loop.isLive {
-                ProgressView()
-                    .controlSize(.mini)
-            }
-        }
-    }
-
-    /// At an accessibility type size the title and the PR number are each
-    /// close to a full line on their own, and an `HStack` of intrinsically
-    /// sized text does not give way: it reports a width wider than the
-    /// transcript, and a vertical `ScrollView` centres content it cannot fit,
-    /// so this one row would drag every paragraph around it off both edges.
-    /// The same answer as the turn fold above it: let the row wrap.
-    private var wrappedHeader: some View {
-        FlowLayout(spacing: 6) {
-            // One subview, so the chevron is never stranded on a line of its
-            // own above the words it points at.
-            HStack(spacing: 6) {
-                chevron
-                title
-            }
-            .fixedSize()
-
-            detail
-                .fixedSize(horizontal: false, vertical: true)
-
-            prNumberLabel
-                .fixedSize()
-
-            if loop.isLive {
-                ProgressView()
-                    .controlSize(.mini)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private var chevron: some View {
-        Image(systemName: "chevron.down")
-            .font(.system(size: 10, weight: .semibold))
-            .foregroundStyle(OS1VisualStyle.textFaint)
-            .rotationEffect(.degrees(state.expanded ? 0 : -90))
-    }
-
-    private var title: some View {
-        Text(titleText)
-            .font(.subheadline.weight(.medium))
-            .foregroundStyle(OS1VisualStyle.textDim)
-    }
-
-    private var detail: some View {
-        Text(visibleDetail)
-            .font(.footnote)
-            .foregroundStyle(OS1VisualStyle.textFaint)
-    }
-
-    @ViewBuilder
-    private var prNumberLabel: some View {
-        if let prNumber = loop.prNumber {
-            // Verbatim: interpolated into a LocalizedStringKey the number
-            // runs through the device's locale and #5496 reads "PR #5.496"
-            // (same trap as PrPanel's title).
-            Text(verbatim: "PR #\(prNumber)")
-                .font(.caption2)
-                .foregroundStyle(OS1VisualStyle.textFaint)
-        }
-    }
-
-    private var visibleDetail: String {
-        state.expanded && loop.isSettled ? loop.roundsLabel : loop.detail
-    }
-
-    private var isCheckBack: Bool { loop.kind == .checkBack }
-
-    private var titleText: String { isCheckBack ? "Checked back" : "Review loop" }
-
-    private var accessibilityHint: String {
-        let work = isCheckBack ? "check-back work" : "review work"
-        return state.expanded ? "Hide the \(work)" : "Show the \(work)"
-    }
-
     private func isTurnBoundary(_ block: TranscriptBlock) -> Bool {
         guard case .message(let entry) = block else { return false }
         return entry.turnBoundary == true
@@ -239,12 +297,6 @@ struct ReviewLoopView: View {
     private func isHandoff(_ block: TranscriptBlock) -> Bool {
         guard case .message(let entry) = block else { return false }
         return entry.notice?.kind == "review-handoff"
-    }
-
-    private var accessibilityLabel: String {
-        var parts = [titleText, loop.isLive ? "Working" : loop.detail]
-        if let prNumber = loop.prNumber { parts.append("PR #\(prNumber)") }
-        return parts.joined(separator: ", ")
     }
 }
 
@@ -340,5 +392,32 @@ private struct ReviewLoopResultRow: View {
             .reduce(Text(""), +)
             .font(.caption2)
             .foregroundStyle(OS1VisualStyle.textFaint)
+    }
+}
+
+/// What an automated event said beyond the title its folded row shows: a
+/// failed check as a short link to its run, a report as its text. Mirrors the
+/// web's `TriggerDetail`.
+private struct TriggerDetailView: View {
+    let lines: [EntryNotice.TriggerDetailLine]
+
+    var body: some View {
+        if !lines.isEmpty {
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+                    if let url = line.url {
+                        Link(destination: url) {
+                            Text(line.text).lineLimit(1)
+                        }
+                    } else {
+                        Text(line.text).textSelection(.enabled)
+                    }
+                }
+            }
+            .font(.footnote)
+            .foregroundStyle(OS1VisualStyle.textDim)
+            .tint(OS1VisualStyle.textDim)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
     }
 }

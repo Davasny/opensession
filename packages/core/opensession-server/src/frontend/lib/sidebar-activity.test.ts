@@ -1,5 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { activityBandFor, type ActivityRow } from "./sidebar-activity";
+import {
+  activityBandFor,
+  holdOpenRowBand,
+  type ActivityRow,
+} from "./sidebar-activity";
 
 const TODAY = Date.parse("2026-08-22T00:00:00Z");
 
@@ -46,5 +50,61 @@ describe("activity sidebar bands", () => {
       ),
     ).toBe("yesterday");
     expect(activityBandFor(row(), TODAY, false)).toBe("earlier");
+  });
+
+  test("collects idle merged work in Merged, whatever its day", () => {
+    expect(
+      activityBandFor(
+        row({ lastActivity: "2026-08-22T09:00:00Z" }),
+        TODAY,
+        false,
+        true,
+      ),
+    ).toBe("merged");
+    expect(activityBandFor(row(), TODAY, false, true)).toBe("merged");
+  });
+
+  test("keeps live, blocked, and draft merged rows in their own bands", () => {
+    expect(activityBandFor(row({ running: true }), TODAY, false, true)).toBe(
+      "inprogress",
+    );
+    expect(
+      activityBandFor(row({ status: "needsinput" }), TODAY, false, true),
+    ).toBe("needsaction");
+    expect(activityBandFor(row(), TODAY, true, true)).toBe("drafts");
+  });
+});
+
+describe("Needs you", () => {
+  test("holds finished work you have not checked", () => {
+    expect(
+      activityBandFor(
+        row({ unread: true, lastActivity: "2026-08-22T09:00:00Z" }),
+        TODAY,
+        false,
+        true,
+      ),
+    ).toBe("needsaction");
+  });
+
+  test("unread work older than yesterday stays in its date band", () => {
+    expect(activityBandFor(row({ unread: true }), TODAY, false)).toBe(
+      "earlier",
+    );
+  });
+
+  test("running work is in progress, read or not", () => {
+    expect(
+      activityBandFor(row({ unread: true, running: true }), TODAY, false),
+    ).toBe("inprogress");
+  });
+
+  test("the row you open stays put until you open another", () => {
+    expect(holdOpenRowBand("ws-hold", "needsaction", false)).toBe(
+      "needsaction",
+    );
+    expect(holdOpenRowBand("ws-hold", "recent", true)).toBe("needsaction");
+    expect(holdOpenRowBand("ws-hold", "inprogress", true)).toBe("inprogress");
+    expect(holdOpenRowBand("ws-hold", "recent", false)).toBe("recent");
   });
 });

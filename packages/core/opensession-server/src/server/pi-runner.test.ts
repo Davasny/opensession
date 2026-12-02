@@ -31,6 +31,8 @@ import {
   makeGuardedGrepExecute,
   makeGuardedToolOps,
   makePiBashTool,
+  makePiBackgroundShells,
+  makePiBackgroundShellTools,
   parsePiModel,
   piModelResolutionError,
   piBashHomeEnv,
@@ -416,7 +418,7 @@ describe("resolvePiRoutedModel", () => {
     });
     expect(resolvePiRoutedModel("pi/orchestrator/sol")).toEqual({
       providerID: "openai",
-      modelID: "gpt-6.1-sol",
+      modelID: "gpt-6.2-sol",
     });
   });
 
@@ -769,7 +771,7 @@ describe("runPi pi/openai account wiring (fake engine, no network)", () => {
   });
 
   test("dry codex pool → flagged terminal so the model-fallback walk engages", async () => {
-    const events = await collect("pi/openai/gpt-6.1-sol");
+    const events = await collect("pi/openai/gpt-6.2-sol");
     const err = events.find((e) => e.type === "error")!;
     expect(err).toBeDefined();
     expect(String(err.content)).toContain(
@@ -861,7 +863,7 @@ describe("runPi pi/openai account wiring (fake engine, no network)", () => {
     const previousSdkPromise = sdkState.__piSdkPromise;
     sdkState.__piSdkPromise = Promise.resolve(fakeSdk);
     try {
-      const events = await collect("pi/openai/gpt-6.1-sol", {
+      const events = await collect("pi/openai/gpt-6.2-sol", {
         accountId: "k1",
         accountStrict: true,
         disableLocalWorkspaceTools: true,
@@ -1000,7 +1002,7 @@ describe("runPi pi/openai account wiring (fake engine, no network)", () => {
     const previousSdkPromise = sdkState.__piSdkPromise;
     sdkState.__piSdkPromise = Promise.resolve(fakeSdk);
     try {
-      const events = await collect("pi/openai/gpt-6.1-sol", {
+      const events = await collect("pi/openai/gpt-6.2-sol", {
         accountId: "k1",
         accountStrict: true,
         sessionId: sessionKey,
@@ -1152,7 +1154,7 @@ describe("runPi pi/openai account wiring (fake engine, no network)", () => {
     const previousSdkPromise = sdkState.__piSdkPromise;
     sdkState.__piSdkPromise = Promise.resolve(fakeSdk);
     try {
-      const events = await collect("pi/openai/gpt-6.1-sol", {
+      const events = await collect("pi/openai/gpt-6.2-sol", {
         accountId: "k1",
         accountStrict: true,
         sessionId: piSessionId,
@@ -1171,7 +1173,7 @@ describe("runPi pi/openai account wiring (fake engine, no network)", () => {
       expect(
         events.find((event) => event.type === "runner_notice"),
       ).toMatchObject({
-        text: expect.stringContaining("1 tool call it was running is marked"),
+        text: "Previous turn interrupted",
       });
       expect(events.find((event) => event.type === "done")).toBeDefined();
       expect(existsSync(checkpointPath)).toBe(false);
@@ -1207,7 +1209,7 @@ describe("runPi pi/openai account wiring (fake engine, no network)", () => {
       }),
     );
     await loadCodexAccounts();
-    const events = await collect("pi/openai/gpt-6.1-sol");
+    const events = await collect("pi/openai/gpt-6.2-sol");
     const err = events.find((e) => e.type === "error")!;
     expect(err).toBeDefined();
     expect(String(err.content)).toContain("expired");
@@ -1251,7 +1253,7 @@ describe("runPi pi/openai account wiring (fake engine, no network)", () => {
     // it to the walk's exclusion, which makes the picker skip its pin branch,
     // so attempt 2 falls to the pool and lands on rot-b.
     const warnings = spyOn(console, "warn").mockImplementation(() => {});
-    const events = await collect("pi/openai/gpt-6.1-sol", {
+    const events = await collect("pi/openai/gpt-6.2-sol", {
       accountId: "rot-a",
     });
     const switches = warnings.mock.calls.filter(([message]) =>
@@ -1471,7 +1473,7 @@ describe("runPi pi/openai account wiring (fake engine, no network)", () => {
       sdkState.__piSdkPromise = Promise.resolve(fakeSdk);
       const warnings = spyOn(console, "warn").mockImplementation(() => {});
       try {
-        const events = await collect("pi/openai/gpt-6.1-sol", {
+        const events = await collect("pi/openai/gpt-6.2-sol", {
           accountId: firstAccountId,
           accountStrict: strict,
           sessionId: sessionKey,
@@ -1523,7 +1525,7 @@ describe("runPi pi/openai account wiring (fake engine, no network)", () => {
           0,
         );
         expect(events.find((event) => event.type === "done")).toMatchObject({
-          model: "pi/openai/gpt-6.1-sol",
+          model: "pi/openai/gpt-6.2-sol",
           result: "ok",
         });
       } finally {
@@ -1545,7 +1547,7 @@ describe("runPi pi/openai account wiring (fake engine, no network)", () => {
       }),
     );
     await loadCodexAccounts();
-    const events = await collect("pi/openai/gpt-6.1-sol", {
+    const events = await collect("pi/openai/gpt-6.2-sol", {
       accountId: "pin-a",
       accountStrict: true,
     });
@@ -1573,7 +1575,7 @@ describe("runPi pi/openai account wiring (fake engine, no network)", () => {
     };
     const first = runPi(
       { ...runOpts, sessionId: firstRunKey },
-      "pi/openai/gpt-6.1-sol",
+      "pi/openai/gpt-6.2-sol",
     );
 
     const firstError = await first.next();
@@ -1586,7 +1588,7 @@ describe("runPi pi/openai account wiring (fake engine, no network)", () => {
 
     const second = runPi(
       { ...runOpts, sessionId: secondRunKey },
-      "pi/openai/gpt-6.1-sol",
+      "pi/openai/gpt-6.2-sol",
     );
     const busy = await second.next();
     expect(busy.value).toMatchObject({
@@ -1795,6 +1797,119 @@ test("automation descendants receive an isolated CLI home", () => {
     AWS_SHARED_CREDENTIALS_FILE:
       "/scratch/session/automation-home-run_unsafe/.aws/credentials",
     GH_CONFIG_DIR: "/scratch/session/automation-home-run_unsafe/.config/gh",
+  });
+});
+
+describe("makePiBashTool background commands", () => {
+  const env = { PATH: process.env.PATH || "/usr/bin:/bin" };
+  const text = (result: any) => String(result.content[0].text);
+
+  test("offers background only when the run has somewhere to keep it", () => {
+    const plain = makePiBashTool({
+      cwd: tmpdir(),
+      env,
+      gated: false,
+      unattended: false,
+    });
+    expect((plain.parameters as any).properties.background).toBeUndefined();
+    expect(plain.description).not.toContain("background");
+  });
+
+  test("starts, follows and stops a command across three tools", async () => {
+    const audits: PiBashAuditEvent[] = [];
+    const shells = makePiBackgroundShells({
+      cwd: tmpdir(),
+      env,
+      onAudit: (event) => audits.push(event),
+    });
+    const bash = makePiBashTool({
+      cwd: tmpdir(),
+      env,
+      gated: false,
+      unattended: false,
+      onAudit: (event) => audits.push(event),
+      background: shells,
+    });
+    const [status, kill] = makePiBackgroundShellTools({ shells });
+    expect([status.name, kill.name]).toEqual(["bash_status", "bash_kill"]);
+
+    const started = await (bash as any).execute(
+      "bg-start",
+      { command: "echo up; sleep 60", background: true },
+      undefined,
+      undefined,
+    );
+    expect(started.details).toMatchObject({ id: "bg1", running: true });
+    expect(text(started)).toContain("bg1 is still running");
+    expect(text(started)).toContain("up");
+
+    const waited = await (status as any).execute(
+      "bg-status",
+      { id: "bg1", wait: 0 },
+      undefined,
+    );
+    expect(waited.details.running).toBe(true);
+    expect(text(waited)).toContain("(no new output)");
+
+    const stopped = await (kill as any).execute("bg-kill", { id: "bg1" });
+    expect(stopped.details).toMatchObject({ running: false, exitCode: null });
+    expect(text(stopped)).toContain("bg1 was stopped");
+    expect(audits.map((event) => [event.phase, event.background])).toEqual([
+      ["start", true],
+      ["finish", true],
+    ]);
+    expect(audits[1].outcome).toBe("cancelled");
+    await shells.dispose();
+  }, 30_000);
+
+  test("a background command that fails is an error, like a foreground one", async () => {
+    const shells = makePiBackgroundShells({ cwd: tmpdir(), env });
+    const bash = makePiBashTool({
+      cwd: tmpdir(),
+      env,
+      gated: false,
+      unattended: false,
+      background: shells,
+    });
+    await expect(
+      (bash as any).execute(
+        "bg-fail",
+        { command: "echo nope; exit 4", background: true },
+        undefined,
+        undefined,
+      ),
+    ).rejects.toThrow(/bg1 exited with code 4[\s\S]*nope/);
+    await shells.dispose();
+  });
+
+  test("background does not skip the screens a command must pass", async () => {
+    const shells = makePiBackgroundShells({ cwd: tmpdir(), env });
+    const readOnly = makePiBashTool({
+      cwd: tmpdir(),
+      env,
+      gated: false,
+      askReadOnly: true,
+      unattended: false,
+      background: shells,
+    });
+    await expect(
+      (readOnly as any).execute(
+        "bg-denied",
+        { command: "rm -rf build", background: true },
+        undefined,
+        undefined,
+      ),
+    ).rejects.toThrow();
+    await expect(
+      makePiBackgroundShellTools({ shells })[0].execute(
+        "none",
+        { id: "bg1" },
+        undefined,
+        undefined,
+        undefined as never,
+      ),
+    ).rejects.toThrow(/No background command/);
+    await shells.dispose();
   });
 });
 

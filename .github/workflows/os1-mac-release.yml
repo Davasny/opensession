@@ -7,6 +7,11 @@ on:
   push:
     tags: ["v[0-9]+.[0-9]+.[0-9]+*"]
   workflow_dispatch:
+    inputs:
+      local_server:
+        description: "Pack the server into the app (This Mac)"
+        type: boolean
+        default: true
 
 permissions:
   contents: write
@@ -22,12 +27,78 @@ defaults:
     working-directory: packages/clients/mac
 
 jobs:
+  # "This Mac": the app can carry the compiled server and run it itself
+  # (packages/clients/mac/src/local-server.js). Releases carry it unless the
+  # OS1_BUNDLE_LOCAL_SERVER repository variable is 0, and a manual run unless
+  # its box is unticked; then this job is skipped and the app is built without
+  # a server, as it was before.
+  #
+  # Built here rather than in the signing job on purpose: this installs the
+  # whole server dependency tree, and none of that should execute next to the
+  # Developer ID certificate.
+  local-server:
+    if: github.repository_owner == 'tellahq' && (inputs.local_server == true || (github.event_name == 'push' && vars.OS1_BUNDLE_LOCAL_SERVER != '0'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.2.2
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.4.0
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+      - name: Build the darwin-arm64 server
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version="$(jq -r .version packages/clients/mac/package.json)"
+          if [[ "$TAG" == v[0-9]* ]]; then version="${TAG#v}"; fi
+          out="$RUNNER_TEMP/local-server"
+          mkdir -p "$out"
+          export SOURCE_DATE_EPOCH="$(git show -s --format=%ct HEAD)"
+          bun scripts/build-compile.ts --version "$version" --os darwin --arch arm64 --out "$out"
+          test -s "$out/opensession-$version-darwin-arm64.tar.gz"
+          mv "$out/opensession-$version-darwin-arm64.tar.gz" "$out/server.tar.gz"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: local-server-darwin-arm64
+          path: ${{ runner.temp }}/local-server/server.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+
   release:
-    if: github.repository_owner == 'tellahq'
+    needs: [local-server]
+    # A skipped local-server job is a build without the server, and a skipped
+    # dependency would otherwise skip this job too.
+    if: ${{ !cancelled() && github.repository_owner == 'tellahq' && (needs.local-server.result == 'success' || needs.local-server.result == 'skipped') }}
     runs-on: macos-26
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.2.2
+
+      - name: Download the local server
+        if: needs.local-server.result == 'success'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: local-server-darwin-arm64
+          path: ${{ runner.temp }}/local-server
+
+      # after-pack.js copies the folder this names into the app's resources
+      # before signing, so its executables are signed with the app.
+      - name: Unpack the local server
+        if: needs.local-server.result == 'success'
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/local-server/release"
+          tar -xzf "$RUNNER_TEMP/local-server/server.tar.gz" -C "$RUNNER_TEMP/local-server/release" --strip-components 1
+          test -x "$RUNNER_TEMP/local-server/release/opensession"
+          echo "OS1_LOCAL_SERVER_RELEASE=$RUNNER_TEMP/local-server/release" >> "$GITHUB_ENV"
 
       - name: Prepare release draft
         if: github.ref_type == 'tag'
@@ -84,13 +155,15 @@ jobs:
         env:
           SERVER: ${{ vars.OS1_SERVER_URL || 'https://os.tella.dev/' }}
           TAG: ${{ github.ref_name }}
+        # releaseRepo is where an install that only uses "This Mac" looks for
+        # its updates (src/update-feed.js).
         run: |
           version="$(jq -r .version package.json)"
           if [[ "$TAG" == v[0-9]* ]]; then version="${TAG#v}"; fi
-          jq --arg s "$SERVER" --arg v "$version" \
-            '.opensession.defaultServer = $s | .version = $v' package.json > /tmp/pkg.json
+          jq --arg s "$SERVER" --arg v "$version" --arg r "$GITHUB_REPOSITORY" \
+            '.opensession.defaultServer = $s | .opensession.releaseRepo = $r | .version = $v' package.json > /tmp/pkg.json
           mv /tmp/pkg.json package.json
-          jq -r '"version: " + .version + ", default server: " + .opensession.defaultServer' package.json
+          jq -r '"version: " + .version + ", default server: " + .opensession.defaultServer + ", releases: " + .opensession.releaseRepo' package.json
 
       - name: Generate license inventory and SBOM
         run: |
@@ -177,6 +250,36 @@ jobs:
             { echo '::error::Voice audio helper lacks the audio-input entitlement'; exit 1; }
           otool -L "$VOICE_HELPER" | grep -E 'AVFAudio\.framework|AVFoundation\.framework'
 
+      # The server is a second runtime inside the bundle. It only works if the
+      # signature lets it JIT under the hardened runtime, so it is run for
+      # real here, before notarization: started the way the app starts it,
+      # asked for its health and its UI, and stopped.
+      - name: Verify the packaged local server
+        if: needs.local-server.result == 'success'
+        run: |
+          set -euo pipefail
+          APP="dist/mac-arm64/$(jq -r .productName package.json).app"
+          SERVER="$APP/Contents/Resources/server/opensession"
+          test -x "$SERVER" || { echo '::error::The local server is missing from the app'; exit 1; }
+          codesign --verify --strict --verbose=2 "$SERVER" ||
+            { echo '::error::Local server signature is invalid'; exit 1; }
+          codesign -d --entitlements :- "$SERVER" | grep -q 'com.apple.security.cs.allow-jit' ||
+            { echo '::error::Local server lacks the JIT entitlement'; exit 1; }
+          while IFS= read -r -d '' native; do
+            codesign --verify --strict "$native" ||
+              { echo "::error::Unsigned native code in the local server: $native"; exit 1; }
+          done < <(find "$APP/Contents/Resources/server" -type f \( -name '*.node' -o -name '*.dylib' \) -print0)
+          # Every file of the release, the image-library sidecar included.
+          diff <(cd "$OS1_LOCAL_SERVER_RELEASE" && find . -type f | sort) \
+            <(cd "$APP/Contents/Resources/server" && find . -type f | sort) ||
+            { echo '::error::The packed local server is missing files'; exit 1; }
+          du -sh "$APP/Contents/Resources/server"
+          bun test src/local-server.test.js src/local-tools.test.js scripts/pin-local-tools.test.js
+          node scripts/smoke-local-server.js "$APP/Contents/Resources/server"
+          # A note on the run when a publisher has moved past the versions this
+          # release downloads. Never a failure: moving is a tested change.
+          node scripts/pin-local-tools.js --check || true
+
       - name: Verify packaged locales and report size
         run: |
           APP="dist/mac-arm64/$(jq -r .productName package.json).app"
@@ -215,6 +318,13 @@ jobs:
             fi
             cp "${versioned[0]}" "dist/OpenSession-arm64.$ext"
           done
+          # The update feed for installs that only use "This Mac". Published
+          # only with a release that carries the server, so such an install is
+          # never offered a build that could not run its one organization.
+          if [ -n "${OS1_LOCAL_SERVER_RELEASE:-}" ]; then
+            node scripts/write-update-feed.js "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" \
+              dist/OpenSession-arm64-update.json
+          fi
           cd dist
           for asset in *.dmg *.zip; do
             hash="$(shasum -a 256 "$asset" | awk '{ print $1 }')"
@@ -235,8 +345,12 @@ jobs:
         # Retry transient API failures, but keep the release mutable until every
         # producer succeeds.
         run: |
+          assets=(dist/*.dmg dist/*.zip dist/*.sha256)
+          if [ -f dist/OpenSession-arm64-update.json ]; then
+            assets+=(dist/OpenSession-arm64-update.json)
+          fi
           for attempt in 1 2 3 4 5; do
-            if gh release upload "$GITHUB_REF_NAME" dist/*.dmg dist/*.zip dist/*.sha256 --clobber; then
+            if gh release upload "$GITHUB_REF_NAME" "${assets[@]}" --clobber; then
               echo "uploaded assets to the $GITHUB_REF_NAME draft"
               exit 0
             fi

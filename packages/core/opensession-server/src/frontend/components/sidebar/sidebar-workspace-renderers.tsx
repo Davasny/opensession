@@ -6,23 +6,19 @@ import { sortActiveRows } from "../../lib/active-order";
 import { ActiveReorderItem } from "./ActiveReorderItem";
 import { cn } from "../../ui/cn";
 import type { ReviewQueueItem } from "../../lib/review-queue";
-import { activityBandFor, type ActivityBand } from "../../lib/sidebar-activity";
+import {
+  activityBandFor,
+  holdOpenRowBand,
+  type ActivityBand,
+} from "../../lib/sidebar-activity";
 import {
   SIDEBAR_GROUP,
-  SIDEBAR_GROUP_CHEVRON,
-  SIDEBAR_GROUP_CHEVRON_COLLAPSED,
-  SIDEBAR_GROUP_HEADER,
-  SIDEBAR_GROUP_HEADER_INSET,
   SIDEBAR_GROUP_NAME,
   SIDEBAR_LANE_COUNT,
-  SIDEBAR_LANE_DROP_HOVER,
-  SIDEBAR_LANE_EMPTY,
-  SIDEBAR_LANE_HEADER,
   SIDEBAR_LANE_NAME,
   SIDEBAR_STATUS_GROUP,
-  SIDEBAR_STICKY_LANE,
-  SIDEBAR_STICKY_LANE_NESTED,
-  SIDEBAR_STUCK_BACKING,
+  sidebarChevron,
+  sidebarLane,
 } from "../../lib/sidebar-classes";
 import type { GroupBy } from "../../lib/sidebar-filter";
 import {
@@ -30,6 +26,8 @@ import {
   type MineStatus,
   type WsRow,
 } from "../../lib/sidebar-types";
+import { wsPrMerged } from "../../lib/sidebar-lanes";
+import { SidebarHeaderButton } from "./SidebarRowButton";
 
 interface WorkspaceGroupingOptions {
   groupBy: GroupBy;
@@ -67,16 +65,8 @@ export function createWorkspaceGroupingRenderers({
     const open = isOpen(gkey);
     return (
       <div className={SIDEBAR_STATUS_GROUP} data-status-group key={gkey}>
-        <button
-          className={cn(
-            SIDEBAR_GROUP_HEADER,
-            SIDEBAR_GROUP_HEADER_INSET,
-            SIDEBAR_LANE_HEADER,
-            "transition-colors",
-            SIDEBAR_STICKY_LANE,
-            nested && SIDEBAR_STICKY_LANE_NESTED,
-            SIDEBAR_STUCK_BACKING,
-          )}
+        <SidebarHeaderButton
+          header={{ kind: "lane", sticky: true, nested }}
           data-sticky-head
           onClick={() => toggleGroup(gkey)}
         >
@@ -85,14 +75,11 @@ export function createWorkspaceGroupingRenderers({
           </span>
           <span className={SIDEBAR_LANE_COUNT}>{rows.length}</span>
           <IconChevronDown
-            className={cn(
-              SIDEBAR_GROUP_CHEVRON,
-              !open && SIDEBAR_GROUP_CHEVRON_COLLAPSED,
-            )}
-            size={12}
+            className={sidebarChevron(!open)}
+            size={20}
             style={{ transform: open ? "none" : "rotate(-90deg)" }}
           />
-        </button>
+        </SidebarHeaderButton>
         {rows.filter((r) => open || rowOwnsSelection(r)).map(renderWsRow)}
       </div>
     );
@@ -105,8 +92,7 @@ export function createWorkspaceGroupingRenderers({
   // the rest of the project it belongs to. The repo-less groupings have no
   // band to nest in, so there the same lane stands on its own
   // (renderLabeledBand). `ns` keeps each repo's copy collapsible on its own.
-  // Needs review draws its rows with renderReviewWsRow, whose click opens the
-  // Review tab, and is the only lane that also carries session-less PR rows:
+  // Needs review is the only lane that also carries session-less PR rows:
   // the GitHub review requests pointed at you.
   function renderLabeledLane({
     label,
@@ -114,30 +100,20 @@ export function createWorkspaceGroupingRenderers({
     rows,
     prs = [],
     ns = "",
-    renderRow = renderWsRow,
   }: {
     label: string;
     name: string;
     rows: WsRow[];
     prs?: ReviewQueueItem[];
     ns?: string;
-    renderRow?: (row: WsRow) => React.ReactNode;
   }) {
     if (rows.length === 0 && prs.length === 0) return null;
     const gkey = `${ns}${name}`;
     const open = isOpen(gkey);
     return (
       <div className={SIDEBAR_STATUS_GROUP} data-status-group key={gkey}>
-        <button
-          className={cn(
-            SIDEBAR_GROUP_HEADER,
-            SIDEBAR_GROUP_HEADER_INSET,
-            SIDEBAR_LANE_HEADER,
-            "transition-colors",
-            SIDEBAR_STICKY_LANE,
-            ns && SIDEBAR_STICKY_LANE_NESTED,
-            SIDEBAR_STUCK_BACKING,
-          )}
+        <SidebarHeaderButton
+          header={{ kind: "lane", sticky: true, nested: !!ns }}
           data-sticky-head
           onClick={() => toggleGroup(gkey)}
         >
@@ -146,17 +122,14 @@ export function createWorkspaceGroupingRenderers({
           </span>
           <span className={SIDEBAR_LANE_COUNT}>{rows.length + prs.length}</span>
           <IconChevronDown
-            className={cn(
-              SIDEBAR_GROUP_CHEVRON,
-              !open && SIDEBAR_GROUP_CHEVRON_COLLAPSED,
-            )}
-            size={12}
+            className={sidebarChevron(!open)}
+            size={20}
             style={{ transform: open ? "none" : "rotate(-90deg)" }}
           />
-        </button>
+        </SidebarHeaderButton>
         {rows
           .filter((r) => open || rowOwnsSelection(r))
-          .map((r) => renderRow(r))}
+          .map((r) => renderWsRow(r))}
         {prs.filter((i) => open || prRowSelected(i)).map(renderPrRow)}
       </div>
     );
@@ -198,30 +171,18 @@ export function createWorkspaceGroupingRenderers({
       const dropHover = dropEligible && laneDropHover?.gkey === gkey;
       return (
         <div
-          className={cn(
-            SIDEBAR_STATUS_GROUP,
-            dropEligible &&
-              items.length === 0 &&
-              prs.length === 0 &&
-              SIDEBAR_LANE_EMPTY,
-            dropHover && SIDEBAR_LANE_DROP_HOVER,
-          )}
+          className={sidebarLane({
+            empty: dropEligible && items.length === 0 && prs.length === 0,
+            dropHover,
+          })}
           data-status-group
           key={gkey}
           data-lane-drop={dropEligible ? gkey : undefined}
           data-lane-status={dropEligible ? meta.key : undefined}
           data-lane-repo={dropEligible && laneRepo ? laneRepo : undefined}
         >
-          <button
-            className={cn(
-              SIDEBAR_GROUP_HEADER,
-              SIDEBAR_GROUP_HEADER_INSET,
-              SIDEBAR_LANE_HEADER,
-              "transition-colors",
-              SIDEBAR_STICKY_LANE,
-              !!laneRepo && SIDEBAR_STICKY_LANE_NESTED,
-              SIDEBAR_STUCK_BACKING,
-            )}
+          <SidebarHeaderButton
+            header={{ kind: "lane", sticky: true, nested: !!laneRepo }}
             data-sticky-head
             onClick={() => toggleGroup(gkey)}
           >
@@ -232,14 +193,11 @@ export function createWorkspaceGroupingRenderers({
               {items.length + prs.length}
             </span>
             <IconChevronDown
-              className={cn(
-                SIDEBAR_GROUP_CHEVRON,
-                !open && SIDEBAR_GROUP_CHEVRON_COLLAPSED,
-              )}
-              size={12}
+              className={sidebarChevron(!open)}
+              size={20}
               style={{ transform: open ? "none" : "rotate(-90deg)" }}
             />
-          </button>
+          </SidebarHeaderButton>
           {items
             .filter((r) => open || rowOwnsSelection(r))
             .map((r) => renderWsRowImpl(r, false))}
@@ -260,7 +218,9 @@ export function createWorkspaceGroupingRenderers({
   }
 
   // Activity sections separate live work from idle work, then keep attention and
-  // draft rows ahead of the date bands. Rows rank by activity inside each band.
+  // draft rows ahead of the date bands. Idle rows whose PR landed leave the
+  // date bands for Merged, which leads the list. Rows rank by activity inside
+  // each band.
   function renderInboxBands(
     rows: WsRow[],
     ns = "",
@@ -281,8 +241,9 @@ export function createWorkspaceGroupingRenderers({
       rows: WsRow[];
       prs: ReviewQueueItem[];
     }> = [
+      { key: "merged", label: "Merged", rows: [], prs: [] },
       { key: "inprogress", label: "In progress", rows: [], prs: [] },
-      { key: "needsaction", label: "Needs action", rows: [], prs: [] },
+      { key: "needsaction", label: "Needs you", rows: [], prs: [] },
       { key: "drafts", label: "Drafts", rows: [], prs: [] },
       { key: "recent", label: "Recent", rows: [], prs: [] },
       { key: "yesterday", label: "Yesterday", rows: [], prs: [] },
@@ -291,7 +252,11 @@ export function createWorkspaceGroupingRenderers({
     const bandFor = (key: ActivityBand) =>
       bands.find((band) => band.key === key)!;
     for (const row of sorted) {
-      const key = activityBandFor(row, todayMs, isDraftWsRow(row));
+      const key = holdOpenRowBand(
+        row.key,
+        activityBandFor(row, todayMs, isDraftWsRow(row), wsPrMerged(row)),
+        rowOwnsSelection(row),
+      );
       bandFor(key).rows.push(row);
     }
     for (const item of [...prItems].sort((a, b) =>
@@ -309,16 +274,8 @@ export function createWorkspaceGroupingRenderers({
         const open = isOpen(gkey);
         return (
           <div className={SIDEBAR_STATUS_GROUP} data-status-group key={gkey}>
-            <button
-              className={cn(
-                SIDEBAR_GROUP_HEADER,
-                SIDEBAR_GROUP_HEADER_INSET,
-                SIDEBAR_LANE_HEADER,
-                "transition-colors",
-                SIDEBAR_STICKY_LANE,
-                nested && SIDEBAR_STICKY_LANE_NESTED,
-                SIDEBAR_STUCK_BACKING,
-              )}
+            <SidebarHeaderButton
+              header={{ kind: "lane", sticky: true, nested }}
               data-sticky-head
               onClick={() => toggleGroup(gkey)}
             >
@@ -329,14 +286,11 @@ export function createWorkspaceGroupingRenderers({
                 {band.rows.length + band.prs.length}
               </span>
               <IconChevronDown
-                className={cn(
-                  SIDEBAR_GROUP_CHEVRON,
-                  !open && SIDEBAR_GROUP_CHEVRON_COLLAPSED,
-                )}
-                size={12}
+                className={sidebarChevron(!open)}
+                size={20}
                 style={{ transform: open ? "none" : "rotate(-90deg)" }}
               />
-            </button>
+            </SidebarHeaderButton>
             {band.rows
               .filter((row) => open || rowOwnsSelection(row))
               .map((row) => renderWsRowImpl(row, !ns))}
@@ -370,16 +324,8 @@ export function createWorkspaceGroupingRenderers({
     }
     return (
       <div className={SIDEBAR_STATUS_GROUP} data-status-group key={gkey}>
-        <button
-          className={cn(
-            SIDEBAR_GROUP_HEADER,
-            SIDEBAR_GROUP_HEADER_INSET,
-            SIDEBAR_LANE_HEADER,
-            "transition-colors",
-            SIDEBAR_STICKY_LANE,
-            nested && SIDEBAR_STICKY_LANE_NESTED,
-            SIDEBAR_STUCK_BACKING,
-          )}
+        <SidebarHeaderButton
+          header={{ kind: "lane", sticky: true, nested }}
           data-sticky-head
           onClick={() => toggleGroup(gkey)}
         >
@@ -388,14 +334,11 @@ export function createWorkspaceGroupingRenderers({
           </span>
           <span className={SIDEBAR_LANE_COUNT}>{rows.length}</span>
           <IconChevronDown
-            className={cn(
-              SIDEBAR_GROUP_CHEVRON,
-              !open && SIDEBAR_GROUP_CHEVRON_COLLAPSED,
-            )}
-            size={12}
+            className={sidebarChevron(!open)}
+            size={20}
             style={{ transform: open ? "none" : "rotate(-90deg)" }}
           />
-        </button>
+        </SidebarHeaderButton>
         {open ? (
           <Reorder.Group
             as="div"

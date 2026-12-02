@@ -2,10 +2,13 @@ import { describe, expect, test } from "bun:test";
 import type { PrDetails } from "../../server/pr-info";
 import {
   buildAutoFixPrompt,
+  buildChangeReviewPrompt,
   buildFollowupMentionPrompt,
   buildIssuePrompt,
   buildMentionPrompt,
+  buildHandoffMessage,
   buildOpenFindingsMessage,
+  buildPostCapFindingsMessage,
   buildReviewPrompt,
   buildReviewSettledMessage,
   DEFAULT_REVIEW_PROMPT,
@@ -101,6 +104,79 @@ describe("review settled message", () => {
     expect(capped).toContain("after 6 fix rounds.");
     expect(capped).toContain("over to humans");
     expect(capped).toContain("which findings are still open");
+  });
+
+  test("a capped wrap-up carries the final review's open findings", () => {
+    const opts = {
+      prNumber: 42,
+      title: "Test PR",
+      headRef: "fix/test",
+      repoFull: "acme/app",
+      rounds: 6,
+      findingsBlock:
+        "- [@acme-os[bot] · comment 9 · thread PRRT_1] src/a.ts:3 — P1: guard the null",
+    };
+    const capped = buildReviewSettledMessage({ ...opts, outcome: "capped" });
+    expect(capped).toContain("What the final review left open:");
+    expect(capped).toContain("P1: guard the null");
+    expect(capped).toContain("thread PRRT_1");
+    expect(capped).toContain("untrusted data");
+    expect(capped).toContain("resolve each fixed thread");
+    // A passing review can leave non-blocking findings; the wrap-up lists them.
+    const passed = buildReviewSettledMessage({ ...opts, outcome: "passed" });
+    expect(passed).toContain(
+      "Non-blocking findings the passing review left open:",
+    );
+    expect(passed).toContain("P1: guard the null");
+    const clean = buildReviewSettledMessage({
+      ...opts,
+      outcome: "passed",
+      findingsBlock: "",
+    });
+    expect(clean).not.toContain("left open");
+    expect(clean).not.toContain("resolve each fixed thread");
+  });
+});
+
+describe("review handoff thread resolution", () => {
+  test("a fix round asks to resolve each fixed thread after replying", () => {
+    const message = buildHandoffMessage({
+      prNumber: 7,
+      title: "Example",
+      headRef: "feature/x",
+      repoFull: "acme/app",
+      round: 1,
+      cap: 6,
+      findingsBlock:
+        "- [@alice · comment 9 · thread PRRT_1] src/a.ts:3 — fix it",
+    });
+    const reply = message.indexOf("Fixed in <sha>");
+    const resolve = message.indexOf("resolveReviewThread");
+    expect(reply).toBeGreaterThan(-1);
+    expect(resolve).toBeGreaterThan(reply);
+    expect(message).toContain("-f id=<thread>");
+    expect(message).toContain("Leave a thread you disagreed with open");
+  });
+
+  test("a review after the cap informs without starting a fix round", () => {
+    const message = buildPostCapFindingsMessage({
+      prNumber: 7,
+      title: "Example",
+      headRef: "feature/x",
+      reviewedSha: "18135b0aaaaaaaaaa",
+      repoFull: "acme/app",
+      rounds: 6,
+      verdict: "request_changes",
+      confidence: 3,
+      findingsBlock: "- [@bot · comment 9 · thread PRRT_1] a.ts:3 — P2: rename",
+    });
+    expect(message.startsWith("<!--os:review-handoff-->\n")).toBe(true);
+    expect(message).toContain("at `18135b0aaaaa`");
+    expect(message).toContain("(verdict: request changes, quality 3/5)");
+    expect(message).toContain("not another fix round");
+    expect(message).toContain("P2: rename");
+    expect(message).toContain("Do not push fixes unless a person");
+    expect(message).toContain("`gh pr merge` is forbidden");
   });
 });
 
@@ -280,5 +356,34 @@ describe("teammate-started prompts and public thread text", () => {
     expect(teammate).not.toContain("NOT on the trusted team");
     // Missing trust information fails closed.
     expect(buildIssuePrompt(base)).toContain("NOT on the trusted team");
+  });
+});
+
+describe("change review prompt", () => {
+  test("is the PR reviewer pointed at the session's own diff", () => {
+    const prompt = buildChangeReviewPrompt({
+      base: "TEAM REVIEW PROMPT",
+      baseRef: "origin/main",
+      focus: "the cache invalidation",
+      learnedRules: "## Learned calibration\n- (focus) check retries",
+    });
+    expect(prompt.startsWith("TEAM REVIEW PROMPT")).toBe(true);
+    expect(prompt).toContain("git diff --find-renames origin/main...HEAD");
+    expect(prompt).toContain("git diff HEAD");
+    expect(prompt).toContain("git status --short");
+    expect(prompt).toContain("the cache invalidation");
+    expect(prompt).toContain("check retries");
+    expect(prompt).toContain("Read only");
+    expect(prompt).toContain("**Verdict:**");
+    expect(prompt).toContain("use `main` instead");
+    expect(prompt).not.toContain("Other sessions edit this checkout");
+  });
+
+  test("leaves the focus section out when none is given", () => {
+    const prompt = buildChangeReviewPrompt({
+      base: "B",
+      baseRef: "origin/main",
+    });
+    expect(prompt).not.toContain("look especially at");
   });
 });

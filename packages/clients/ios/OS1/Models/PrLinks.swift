@@ -170,6 +170,21 @@ enum PrLinks {
         session.repo == reference.repo && session.prNumber == reference.number
     }
 
+    /// The `Index` key of the one PR `session` is about, whose mentions
+    /// draw as plain links (`linkify`'s `ownPrs`). A session with several PRs
+    /// has no single PR it is about, so it gets none and every mention keeps
+    /// its chip: the chips are how a reader picks which one to open (web:
+    /// `MarkdownOwnPrsProvider`).
+    static func ownPrKeys(of session: Session) -> Set<String> {
+        var keys = Set(SessionPrSeries.rows(for: session).compactMap { row in
+            row.number.map { Index.key(row.target.repo, $0) }
+        })
+        if let repo = session.repo, let number = session.prNumber {
+            keys.insert(Index.key(repo, number))
+        }
+        return keys.count == 1 ? keys : []
+    }
+
     // MARK: - Rewriting
 
     /// A bare mention has nothing but its digits to argue it is a PR at all.
@@ -228,10 +243,17 @@ enum PrLinks {
     /// `ledger` carries what the message has already drawn across the pieces
     /// it is rendered in (prose, table cells, a callout). Without one, the
     /// text is a whole message of its own.
+    ///
+    /// `ownPrs` is the PR the conversation is about (`Index.key`), empty
+    /// when the session has none or several. A mention of it is an ordinary
+    /// link on the private scheme rather than a chip: the status pill would
+    /// only repeat the toolbar, but a tap still opens the review. The web
+    /// does the same (`renderMarkdown`'s `ownPrs`).
     static func linkify(
         _ markdown: String,
         sessionId: String?,
-        ledger: Ledger = Ledger()
+        ledger: Ledger = Ledger(),
+        ownPrs: Set<String> = []
     ) -> String {
         guard markdown.contains("#") || markdown.contains("/pull/") else { return markdown }
         let contextRepo = sessionId.flatMap { index.repos[$0] }
@@ -240,7 +262,8 @@ enum PrLinks {
             return rewriteMentions(
                 in: retargetLinks(in: line),
                 repo: contextRepo,
-                ledger: ledger
+                ledger: ledger,
+                ownPrs: ownPrs
             )
         }
     }
@@ -276,7 +299,8 @@ enum PrLinks {
     private static func rewriteMentions(
         in line: String,
         repo contextRepo: String?,
-        ledger: Ledger
+        ledger: Ledger,
+        ownPrs: Set<String>
     ) -> String {
         let ns = line as NSString
         var result = ""
@@ -287,8 +311,13 @@ enum PrLinks {
         ) {
             // Group 1 matched: an existing link or code span, copied verbatim.
             guard match.range(at: 1).location == NSNotFound else { continue }
-            guard let chip = chip(for: match, in: ns, repo: contextRepo, ledger: ledger)
-            else { continue }
+            guard let chip = chip(
+                for: match,
+                in: ns,
+                repo: contextRepo,
+                ledger: ledger,
+                ownPrs: ownPrs
+            ) else { continue }
             result += ns.substring(with: NSRange(
                 location: cursor,
                 length: match.range.location - cursor
@@ -307,7 +336,8 @@ enum PrLinks {
         for match: NSTextCheckingResult,
         in ns: NSString,
         repo contextRepo: String?,
-        ledger: Ledger
+        ledger: Ledger,
+        ownPrs: Set<String>
     ) -> String? {
         if match.range(at: 2).location != NSNotFound {
             guard let reference = reference(
@@ -317,7 +347,12 @@ enum PrLinks {
             ) else { return nil }
             // A pasted URL is labelled like a mention: the address is 50
             // characters of noise, and the chip already says it is a PR.
-            return link(label: "PR #\(reference.number)", to: reference, ledger: ledger)
+            return link(
+                label: "PR #\(reference.number)",
+                to: reference,
+                ledger: ledger,
+                ownPrs: ownPrs
+            )
         }
         let cue = match.range(at: 6).location == NSNotFound
             ? ""
@@ -336,7 +371,12 @@ enum PrLinks {
         // The cue stays prose: it reads as `PR` + a chip labelled `#92`, so a
         // chip that already says PR doesn't also spell the word out.
         let written = ns.substring(with: match.range).dropFirst(cue.count)
-        return cue + link(label: String(written), to: reference, ledger: ledger)
+        return cue + link(
+            label: String(written),
+            to: reference,
+            ledger: ledger,
+            ownPrs: ownPrs
+        )
     }
 
     /// The repo a mention points at, or nil when it can't be placed.
@@ -367,8 +407,16 @@ enum PrLinks {
     /// A chip the first time a message names `reference`, a plain link on the
     /// same private scheme after that: still tappable, still kept in the app,
     /// just not another filled pill. The tone belongs to the chip alone.
-    private static func link(label: String, to reference: Reference, ledger: Ledger) -> String {
-        guard ledger.claim(reference) else {
+    /// The conversation's own PR is always the plain link: it never claims
+    /// a chip, so it also never uses up another mention's.
+    private static func link(
+        label: String,
+        to reference: Reference,
+        ledger: Ledger,
+        ownPrs: Set<String>
+    ) -> String {
+        guard !ownPrs.contains(Index.key(reference.repo, reference.number)),
+              ledger.claim(reference) else {
             return "[\(escaped(label))](\(destination(for: reference)))"
         }
         let summary = index.states[Index.key(reference.repo, reference.number)]

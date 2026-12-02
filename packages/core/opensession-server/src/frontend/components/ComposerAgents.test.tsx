@@ -30,10 +30,10 @@ describe("PlanChecklist", () => {
   test("uses a consistent dot marker for each status", () => {
     const html = renderToStaticMarkup(<PlanChecklist items={plan} />);
 
-    expect(html).toContain("size-2 flex-none rounded-full bg-green");
-    expect(html).toContain("size-2 flex-none rounded-full bg-yellow");
-    expect(html).toContain("size-2 flex-none rounded-full border border-line");
-    expect(html).not.toContain("composer-agents-pulse");
+    // The shared Dot (ui/status), named by its StyleX test classes.
+    expect(html).toContain("status__toneDot.md status__toneDot.green");
+    expect(html).toContain("status__toneDot.md status__toneDot.yellow");
+    expect(html).toContain("status__toneDot.md status__toneDot.line");
     expect(html).not.toContain("<svg");
   });
 });
@@ -46,17 +46,14 @@ describe("ComposerAgents plan summary", () => {
     );
 
     expect(html).toContain('aria-expanded="false"');
-    expect(
-      html.split("animate-[composer-agents-pulse_1.4s_ease-in-out_infinite]")
-        .length - 1,
-    ).toBe(1);
+    expect(html.split("ComposerAgents__styles.live").length - 1).toBe(1);
     expect(html).toContain("Simplify the plan markers");
     expect(html.indexOf("1/3")).toBeLessThan(
       html.indexOf("Simplify the plan markers"),
     );
     expect(html).not.toContain("Inspect the current behavior");
     // Caret points up: the card opens upward, away from the composer.
-    expect(html).toContain("rotate-180");
+    expect(html).toContain("ComposerAgents__styles.caretUp");
   });
 
   test("uses the checklist marker instead of a duplicate footer dot while open", () => {
@@ -67,11 +64,8 @@ describe("ComposerAgents plan summary", () => {
 
     expect(html).toContain('aria-expanded="true"');
     expect(html).toContain("Inspect the current behavior");
-    expect(html).toContain("bg-yellow");
-    expect(
-      html.split("animate-[composer-agents-pulse_1.4s_ease-in-out_infinite]")
-        .length - 1,
-    ).toBe(1);
+    expect(html).toContain("status__toneDot.yellow");
+    expect(html.split("PlanChecklist__styles.markLive").length - 1).toBe(1);
     // The toggle row comes last, under the checklist. The flap's bottom edge
     // is pinned to the composer, so a summary above the plan would travel the
     // plan's full height on every fold and you'd have to chase it with the
@@ -80,7 +74,7 @@ describe("ComposerAgents plan summary", () => {
       html.indexOf("1/3"),
     );
     expect(html.indexOf("1/3")).toBeLessThan(html.lastIndexOf(">Plan<"));
-    expect(html).not.toContain("rotate-180");
+    expect(html).not.toContain("ComposerAgents__styles.caretUp");
     expect(html.match(/Simplify the plan markers/g)).toHaveLength(1);
   });
 });

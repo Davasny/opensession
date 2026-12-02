@@ -16,11 +16,22 @@ import {
 } from "node:fs/promises";
 import { dirname, join, relative, resolve, sep } from "path";
 import type { BunFile, BunPlugin } from "bun";
+import { minifyCss } from "./css-minify";
 import { EMBEDDED_FRONTEND } from "./embedded-frontend";
+import {
+  stylexCss,
+  transformStylex,
+  usesStylex,
+  type StylexRule,
+} from "./stylex-transform";
 import { activeRunRecords } from "./run-journal";
 import { writeFileAtomicAsync } from "./shared/atomic-write";
-import { publishStableFrontendSnapshot } from "./stable-frontend";
+import {
+  MAX_FALLBACK_ROOTS,
+  publishStableFrontendSnapshot,
+} from "./stable-frontend";
 import { stateDir } from "./paths";
+import { agentIconRevision } from "./organization-settings";
 import { gitIdentityFor } from "./shared/user-mappings";
 import { broadcastToAll } from "./ws-hub";
 import {
@@ -142,78 +153,22 @@ export function frontendStaticFile(
 }
 
 /**
- * Name of the newest Tailwind sheet that compiled successfully, so a failed
- * rebuild can keep serving it rather than shipping the app with no utilities
- * at all (see the Tailwind pass in buildFrontend). Parked on globalThis with
- * the rest of the bundle state, and seeded from disk on first use so the
- * fallback survives a server restart as well as a hot reload.
+ * The dev-mode StyleX sheet the HMR server's plugin keeps current
+ * (stylex-dev-plugin.ts), or null in prod / before any StyleX file loaded.
+ * Prod never uses this path: there the rules ride in the global sheet.
  */
-async function lastGoodTailwind(): Promise<string | null> {
-  if (g.__opensessionLastGoodTailwind === undefined) {
-    let newest: string | null = null;
-    let newestAt = 0;
-    try {
-      for (const f of await readdir(FRONTEND_DIST)) {
-        if (!/^tailwind-.+\.css$/.test(f)) continue;
-        const at = (await stat(join(FRONTEND_DIST, f))).mtimeMs;
-        if (at >= newestAt) [newest, newestAt] = [f, at];
-      }
-    } catch {}
-    g.__opensessionLastGoodTailwind = newest;
-  }
-  return g.__opensessionLastGoodTailwind ?? null;
-}
-
-/**
- * Compile src/frontend/styles/tailwind.css with the real Tailwind CLI. Bun
- * cannot compile Tailwind, so this subprocess (~100ms) is the only way to get
- * the utilities layer — in the prod bundle AND in dev, where the UI is served
- * by Bun's HMR server and therefore had NO utilities at all until 2026-08-05
- * (Home, the composer and every Tailwind-styled component rendered unstyled,
- * which reads as a broken app rather than a missing stylesheet).
- * Throws on a failed compile; callers decide how to fail soft.
- */
-async function compileTailwind(outPath: string): Promise<string> {
-  await mkdir(dirname(outPath), { recursive: true });
-  const proc = Bun.spawn(
-    [
-      `${REPO_ROOT}/node_modules/.bin/tailwindcss`,
-      "-i",
-      `${FRONTEND_SRC}/styles/tailwind.css`,
-      "-o",
-      outPath,
-      "--minify",
-    ],
-    { cwd: REPO_ROOT, stdout: "pipe", stderr: "pipe" },
-  );
-  if ((await proc.exited) !== 0) {
-    throw new Error(await new Response(proc.stderr).text());
-  }
-  return await Bun.file(outPath).text();
-}
-
-// Dev-mode utilities sheet, compiled on first request and cached until a
-// frontend edit invalidates it (scheduleFrontendRebuild). Prod never uses
-// this path — there the hashed sheet is part of the built bundle.
-let devTailwind: string | null = null;
-
-/** The dev-mode Tailwind sheet, or null in prod / on a failed compile. */
-export async function devTailwindCss(): Promise<string | null> {
+export async function devStylexCss(): Promise<string | null> {
   if (!IS_DEV) return null;
-  if (devTailwind !== null) return devTailwind;
-  try {
-    devTailwind = await compileTailwind(`${FRONTEND_DIST}/.tailwind-dev.css`);
-    return devTailwind;
-  } catch (e) {
-    console.error("[frontend] Tailwind (dev) build FAILED:", e);
-    return null;
-  }
+  // The plugin writes the sheet once a bundle's files settle; wait for it.
+  await (globalThis as { __stylexDevSheet?: Promise<void> }).__stylexDevSheet;
+  const file = Bun.file(join(FRONTEND_DIST, ".stylex-dev.css"));
+  return (await file.exists()) ? await file.text() : null;
 }
 
 // ── Prebuilt mode ────────────────────────────────────────────────────────────
 // A release artefact (scripts/build-release.ts) ships .frontend-dist compiled
 // on the build host and installs dependencies with --production, so the box
-// has no Tailwind compiler and never bundles. It is detected by the
+// never bundles. It is detected by the
 // release.json the artefact writes at the repo root, or forced with
 // OPENSESSION_PREBUILT_FRONTEND=1 (=0 forces source mode). In this mode boot
 // only rehydrates the shipped bundle and renders index.html; every rebuild
@@ -241,7 +196,6 @@ export type BundleMeta = {
   inputsHash: string;
   entryName: string;
   cssName: string;
-  twName: string | null;
   /** Every servable file compileAssets wrote (entry, chunks, sheets). */
   assets: string[];
   /**
@@ -280,9 +234,14 @@ function currentMeta(): BundleMeta | null {
 // compiler only runs here (prod bundle + release artefact).
 type TransformSync = typeof import("oxc-transform-react").transformSync;
 
+// StyleX runs in the same onLoad, first: Bun hands a file to one onLoad
+// callback only, so two plugins over the same sources would silently skip
+// whichever came second. Its rules land in `stylexRules`, keyed by file so a
+// rebuild replaces a file's rules rather than piling up stale ones.
 function reactCompilerPlugin(
   count: { n: number },
   transformSync: TransformSync,
+  stylexRules: Map<string, StylexRule[]>,
 ): BunPlugin {
   return {
     name: "oxc-react-compiler",
@@ -291,7 +250,12 @@ function reactCompilerPlugin(
         // Only our own sources: vendored deps ship pre-built and must keep
         // their exact published output.
         if (!args.path.startsWith(FRONTEND_SRC)) return undefined;
-        const sourceText = await Bun.file(args.path).text();
+        let sourceText = await Bun.file(args.path).text();
+        if (usesStylex(args.path, sourceText)) {
+          const sx = await transformStylex(args.path, sourceText, "build");
+          sourceText = sx.code;
+          stylexRules.set(args.path, sx.rules);
+        }
         const lang = args.path.endsWith(".tsx")
           ? "tsx"
           : args.path.endsWith(".ts")
@@ -330,8 +294,8 @@ const compilerCount = { n: 0 };
 
 /**
  * Compile the SPA assets into .frontend-dist: the split JS bundle, the
- * hand-concatenated global stylesheet, the Tailwind sheet and the ghostty
- * wasm. Writes .bundle-meta.json and returns it. Touches no served state;
+ * hand-concatenated global stylesheet (base CSS plus the generated StyleX)
+ * and the ghostty wasm. Writes .bundle-meta.json and returns it. Touches no served state;
  * buildFrontend() and the release build both sit on top of this.
  *
  * Nothing here depends on the instance (name, mark, persona, URLs): those
@@ -347,6 +311,7 @@ export async function compileAssets(): Promise<BundleMeta> {
   // the next boot rather than being masked by a post-build stamp.
   const inputsHash = await frontendInputsHash();
   compilerCount.n = 0;
+  const stylexRules = new Map<string, StylexRule[]>();
   const result = await Bun.build({
     entrypoints: [`${FRONTEND_SRC}/App.tsx`],
     outdir: FRONTEND_DIST,
@@ -362,7 +327,7 @@ export async function compileAssets(): Promise<BundleMeta> {
       chunk: "[name]-[hash].[ext]",
       asset: "[name]-[hash].[ext]",
     },
-    plugins: [reactCompilerPlugin(compilerCount, transformSync)],
+    plugins: [reactCompilerPlugin(compilerCount, transformSync, stylexRules)],
     // Without this, React resolves to its development build. That build
     // records a performance.measure entry for every component render and
     // never clears them, so a tab streaming messages grows without bound.
@@ -382,16 +347,10 @@ export async function compileAssets(): Promise<BundleMeta> {
   const outputNames = result.outputs.map((o) => o.path.split("/").pop()!);
   const preload = await staticImportClosure(entryName, new Set(outputNames));
 
-  // Bun 1.3.14's CSS minifier strips the space after var(...) and breaks the
-  // .panel-overlay / .sidebar-overlay inset (and a few color-mix percentages),
-  // which knocks out the mobile overlay layer. Bypass it: write the source CSS
-  // unmodified with a content-hashed name and serve it ourselves.
-  // base.css is the permanent foundation (tokens, reset, platform chrome);
-  // legacy.css is the component styling being migrated to Tailwind and is
-  // meant to reach zero. Bun's CSS build resolves base.css's local imports,
-  // but the unminified source path below bypasses that output. Inline those
-  // modules here in the same order before appending legacy.css, so every rule
-  // keeps its cascade position.
+  // The global sheet is stitched by hand rather than through Bun's CSS build,
+  // which drops repeated @supports blocks (see css-minify.ts).
+  // Inline base.css's local imports in order so every rule keeps its cascade
+  // position, append StyleX and xterm, then minify the whole sheet.
   const baseCss = await Bun.file(`${FRONTEND_SRC}/styles/base.css`).text();
   const localImportPattern = /^@import "\.\/([^"]+)";$/gm;
   const importedCss = await Promise.all(
@@ -404,7 +363,10 @@ export async function compileAssets(): Promise<BundleMeta> {
     /^@import "\.\/([^"]+)";$/gm,
     () => importedCss[nextImport++] ?? "",
   );
-  cssSrc += `\n${await Bun.file(`${FRONTEND_SRC}/styles/legacy.css`).text()}`;
+  // StyleX, last in this sheet: unlayered after base.css, so a component's
+  // class (0,1,0) beats base.css's element resets (see stylexCss()).
+  const sxCss = await stylexCss([...stylexRules.values()].flat());
+  if (sxCss) cssSrc += `\n\n/* ── StyleX (generated) ── */\n${sxCss}\n`;
   // xterm stylesheet (the Shell tab) rides along in the same file, vendored
   // straight from the installed package so it can't drift from the JS.
   try {
@@ -413,6 +375,7 @@ export async function compileAssets(): Promise<BundleMeta> {
     ).text();
     cssSrc += `\n\n/* ── vendored @xterm/xterm/css/xterm.css (Shell tab) ── */\n${xtermCss}`;
   } catch {}
+  cssSrc = minifyCss(cssSrc);
   const cssHash = Bun.hash(cssSrc).toString(36);
   const cssName = `global-${cssHash}.css`;
   // Atomic: a mid-write bundle file has shipped corrupt before ("useState is
@@ -437,46 +400,11 @@ export async function compileAssets(): Promise<BundleMeta> {
     );
   }
 
-  // Tailwind pass (see styles/tailwind.css). Bun can't compile Tailwind, so
-  // the real compiler runs as a subprocess (~50ms); its lightningcss minifier
-  // doesn't have the var() bug above. Linked after the stylesheets so utilities win
-  // source-order ties against legacy rules.
-  //
-  // Fail-soft, but NOT by dropping the sheet: as components migrate off
-  // legacy.css the utilities stop being a garnish and start carrying the
-  // layout, so "serve without utilities" degrades from a cosmetic loss to a
-  // destroyed page. Fall back to the last sheet that compiled instead — it is
-  // stale by exactly the edit that broke the build, which is survivable, and
-  // the watcher replaces it on the next good compile. Only a failure with no
-  // previous sheet at all (a broken first build at boot) ships bare.
-  let twName: string | null = null;
-  try {
-    const twCss = await compileTailwind(`${FRONTEND_DIST}/.tailwind-build.css`);
-    twName = `tailwind-${Bun.hash(twCss).toString(36)}.css`;
-    await writeFileAtomicAsync(`${FRONTEND_DIST}/${twName}`, twCss);
-    g.__opensessionLastGoodTailwind = twName;
-  } catch (e) {
-    const prev = await lastGoodTailwind();
-    if (prev && (await pathExists(`${FRONTEND_DIST}/${prev}`))) {
-      twName = prev;
-      console.error(
-        `[frontend] Tailwind build FAILED — reusing last good sheet (${prev}):`,
-        e,
-      );
-    } else {
-      console.error(
-        "[frontend] Tailwind build FAILED and no previous sheet exists — serving without utilities:",
-        e,
-      );
-    }
-  }
-
   const meta: BundleMeta = {
     inputsHash,
     entryName,
     cssName,
-    twName,
-    assets: [...outputNames, cssName, ...(twName ? [twName] : [])],
+    assets: [...outputNames, cssName],
     preload,
     bunVersion: Bun.version,
     builtAt: new Date().toISOString(),
@@ -523,7 +451,7 @@ export async function staticImportClosure(
 
 /** Changes whenever the entry or a stylesheet hash changes, so clients know to refresh. */
 export function bundleVersion(meta: BundleMeta): string {
-  return `${meta.entryName}|${meta.cssName}|${meta.twName ?? "no-tw"}`;
+  return `${meta.entryName}|${meta.cssName}`;
 }
 
 /**
@@ -535,7 +463,7 @@ export function bundleVersion(meta: BundleMeta): string {
 /** The per-instance blob stitched into index.html: identity, URLs, and the ids
  *  the SPA needs before its first fetch. Kept as one helper so the boot render
  *  and any inputs it feeds never drift on which fields the instance carries. */
-function frontendInstance() {
+async function frontendInstance() {
   return {
     productName: productName(),
     productMark: productMark(),
@@ -543,9 +471,10 @@ function frontendInstance() {
     publicBaseUrl: configuredServer().publicBaseUrl,
     webhookBaseUrl: configuredServer().webhookBaseUrl,
     githubBotLogins: githubBotLogins(),
+    agentIconRevision: (await agentIconRevision()) ?? undefined,
     defaultRepoId: defaultRepo().id,
     plainWorkspaceId: plainWorkspaceId() || undefined,
-    agentationEnabled: process.env.OPENSESSION_AGENTATION === "1" || undefined,
+    devMode: IS_DEV || process.env.OPENSESSION_DEMO === "1" ? true : undefined,
   };
 }
 
@@ -560,7 +489,10 @@ export async function renderIndexHtml(
   const embeddedShell = g.__opensessionFrontendShell as string | undefined;
   let indexHtml =
     embeddedShell ?? (await readFile(join(sourceRoot, "index.html"), "utf8"));
-  const instance = JSON.stringify(frontendInstance()).replace(/</g, "\\u003c");
+  const instance = JSON.stringify(await frontendInstance()).replace(
+    /</g,
+    "\\u003c",
+  );
   const htmlProductName = productName()
     .replaceAll("&", "&amp;")
     .replaceAll('"', "&quot;")
@@ -584,9 +516,6 @@ export async function renderIndexHtml(
     '<script type="module" src="./App.tsx"></script>',
     `<script type="module" crossorigin src="/${meta.entryName}"></script>`,
   );
-  const twLink = meta.twName
-    ? `\n  <link rel="stylesheet" href="/${meta.twName}">`
-    : "";
   // Every chunk of the first paint, requested in parallel with the entry
   // instead of one import layer at a time (see staticImportClosure).
   const preloadLinks = (meta.preload ?? [])
@@ -598,7 +527,7 @@ export async function renderIndexHtml(
   const headClose = indexHtml.lastIndexOf("</head>");
   return (
     indexHtml.slice(0, headClose) +
-    `  <link rel="stylesheet" href="/${meta.cssName}">${twLink}${preloadLinks}\n` +
+    `  <link rel="stylesheet" href="/${meta.cssName}">${preloadLinks}\n` +
     indexHtml.slice(headClose)
   );
 }
@@ -746,7 +675,7 @@ async function activateFrontendReleaseNow(
     ...((g.__opensessionFrontendFallbackRoots as string[] | undefined) ?? []),
   ]
     .filter((root, index, roots) => roots.indexOf(root) === index)
-    .slice(0, 3);
+    .slice(0, MAX_FALLBACK_ROOTS);
   g.__opensessionFrontendReleaseRoot = prepared.root;
   const store = frontendStore();
   store.indexHtml = prepared.indexHtml;
@@ -873,7 +802,7 @@ async function pruneFrontendDist(keep: string[]): Promise<void> {
 
 // ── Boot-time build skip ─────────────────────────────────────────────────────
 // The bundle only depends on src/frontend/**, bun.lock (vendored xterm css /
-// ghostty wasm / the tailwind compiler all live in node_modules) and the Bun
+// ghostty wasm live in node_modules) and the Bun
 // version — verified: no frontend import reaches outside src/frontend. When
 // none of that changed since the last build, boot reuses .frontend-dist
 // instead of paying the ~3.5s rebuild; every restart used to eat it even with
@@ -892,6 +821,13 @@ export async function frontendInputsHash(): Promise<string> {
   try {
     parts.push(
       `lock:${Bun.hash(await readFile(join(REPO_ROOT, "bun.lock"))).toString(36)}`,
+    );
+  } catch {}
+  // The StyleX transform decides class names and the CSS they map to, so a
+  // change to its options is a change to the bundle.
+  try {
+    parts.push(
+      `stylex:${Bun.hash(await readFile(join(import.meta.dir, "stylex-transform.ts"))).toString(36)}`,
     );
   } catch {}
   const entries = await readdir(FRONTEND_SRC, {
@@ -939,7 +875,7 @@ async function readBundleMeta(
       !Array.isArray(meta.assets)
     )
       return null;
-    return { ...meta, twName: meta.twName ?? null } as BundleMeta;
+    return meta as BundleMeta;
   } catch {
     return null;
   }
@@ -1003,7 +939,7 @@ async function loadPrebuiltFrontendDist(): Promise<void> {
  * serves the app instead).
  *
  * Allocated at import, FILLED by ensureFrontendBuilt(). Allocating an empty
- * object is not a resource; a Bun.build plus a Tailwind subprocess plus ~480
+ * object is not a resource; a Bun.build plus ~480
  * written files are, and this module sits on the import chain of every route,
  * so building here compiled the whole SPA for any script or test that reached
  * it (scripts/check-module-side-effects.ts). The object has to exist before
@@ -1045,8 +981,8 @@ export async function ensureFrontendBuilt(): Promise<void> {
   }
   if (!g.__opensessionFrontendBuild) {
     g.__opensessionFrontendBuild = (async () => {
-      // Compiled binary: the bundle is baked in, no source tree or Tailwind
-      // CLI to build from — fill from the embedded assets.
+      // Compiled binary: the bundle is baked in, no source tree to build
+      // from — fill from the embedded assets.
       if (EMBEDDED_FRONTEND) {
         // The embedded index.html is the instance-NEUTRAL shell; park it so
         // renderIndexHtml stitches THIS install's config (product name,
@@ -1222,9 +1158,8 @@ export function scheduleFrontendRebuild(
   debounceMs = 300,
 ): void {
   if (IS_DEV) {
-    // Dev serves JS/CSS through Bun's HMR server; only the Tailwind sheet is
-    // ours to keep fresh, so drop it and let the next request recompile.
-    devTailwind = null;
+    // Dev serves JS/CSS through Bun's HMR server, and its StyleX plugin
+    // keeps the dev sheet current: nothing here to rebuild.
     return;
   }
   if (!frontend) return;
@@ -1265,7 +1200,8 @@ export function scheduleFrontendRebuild(
         lastBuildErrorKey = fail.key;
         broadcastToAll({
           type: "notice",
-          message: "App update paused. No action needed.",
+          message: "App update paused · no action needed",
+          tone: "info",
         });
       }
       if (

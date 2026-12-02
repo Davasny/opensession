@@ -16,7 +16,7 @@ import {
 } from "../config";
 import {
   REPO_ROOT,
-  devTailwindCss,
+  devStylexCss,
   frontend,
   frontendDistFile,
   frontendSourcePath,
@@ -25,6 +25,7 @@ import {
 import { trimIconMargin } from "../png-trim";
 import { resolveRepoIcon } from "../repo-appearance";
 import {
+  agentIconBytes,
   organizationIconBytes,
   organizationIconRevision,
 } from "../organization-settings";
@@ -149,19 +150,16 @@ export async function handleStaticAssetsRoutes(
 ): Promise<Response | undefined> {
   const { req, url, path, publicPrefix } = ctx;
 
-  // Dev-mode Tailwind sheet. In prod the utilities ride in the built bundle
-  // as a hashed asset and index.html links it directly; under
-  // OPENSESSION_DEV=1 the UI comes from Bun's HMR server, which can't compile
-  // Tailwind — index.html's bootstrap script requests this instead when it
-  // finds no hashed sheet. 404 in prod, so the request never happens twice.
-  if (path === "/tailwind.css" && req.method === "GET") {
-    const css = await devTailwindCss();
-    if (!css) return new Response("Not found", { status: 404 });
+  // Dev-mode StyleX sheet. In prod the StyleX rules end the hashed global
+  // sheet; under OPENSESSION_DEV=1 the UI comes from Bun's HMR server, whose
+  // StyleX plugin writes this file, and index.html's bootstrap links it when
+  // it finds no hashed sheet. 404 in prod.
+  if (path === "/stylex.css" && req.method === "GET") {
+    const css = await devStylexCss();
+    if (css === null) return new Response("Not found", { status: 404 });
     return new Response(css, {
       headers: {
         "Content-Type": "text/css; charset=utf-8",
-        // Recompiled on every frontend edit — never let a reload keep an
-        // old sheet.
         "Cache-Control": "no-store",
       },
     });
@@ -217,6 +215,25 @@ export async function handleStaticAssetsRoutes(
         "Cache-Control": pwaSize
           ? "no-cache"
           : "public, max-age=3600, must-revalidate",
+      },
+    });
+  }
+
+  // How the agent's own GitHub bot is drawn: the picture set in Settings, else
+  // the bundled app icon trimmed to its tile. Clients address it with the
+  // revision from the instance blob, so either answer may be cached.
+  if (path === "/agent-icon.png" && req.method === "GET") {
+    const bytes = await agentIconBytes();
+    if (!bytes) {
+      return (
+        (await localIcon(macAppIcon.sourcePath, macAppIcon.name)) ??
+        new Response("Not found", { status: 404 })
+      );
+    }
+    return new Response(bytes.slice().buffer as ArrayBuffer, {
+      headers: {
+        "Content-Type": "image/png",
+        "Cache-Control": "public, max-age=3600, must-revalidate",
       },
     });
   }

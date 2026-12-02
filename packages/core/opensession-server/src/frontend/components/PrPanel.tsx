@@ -1,6 +1,7 @@
 import { repoLabel } from "../lib/repo-label";
 import { AGENT_NAME } from "../lib/brand";
 import { randomUUID } from "../lib/random-uuid";
+import { preloadDiffHighlighter } from "../lib/diff-highlighter";
 import React, {
   useEffect,
   useEffectEvent,
@@ -12,6 +13,7 @@ import { createPortal } from "react-dom";
 import type {
   PrCheck,
   PrDetails,
+  SessionPrRef,
   SessionWalkthrough,
   UnifiedSession,
   WSClientMessage,
@@ -22,6 +24,9 @@ import { PrOverviewPage } from "./pr/PrOverviewPage";
 import { PhoneReviewHeader } from "./pr/PhoneReviewHeader";
 import { DiffStat } from "./DiffStat";
 import { PrFilesPage } from "./pr/PrFilesPage";
+import { PrCommitsPage } from "./pr/PrCommitsPage";
+import { PrChecksPage } from "./pr/PrChecksPage";
+import { PrIdentityLine } from "./pr/PrIdentityLine";
 import { FinishReviewDialog } from "./pr/FinishReviewDialog";
 import {
   allowedReviewEvent,
@@ -61,7 +66,23 @@ import {
   mergeChoices,
   type MergeChoice,
 } from "../lib/merge-choices";
-import { Button } from "../ui/button";
+import * as stylex from "@stylexjs/stylex";
+import { Button, type ButtonLayoutStyles } from "../ui/button";
+import { ListRow } from "../ui/list-row";
+import {
+  color,
+  controlHeight,
+  corner,
+  geometry,
+  leading,
+  media,
+  motion,
+  radius,
+  space,
+  stroke,
+  text,
+  weight,
+} from "../ui/tokens.stylex";
 import { toast } from "../ui/toast";
 import type { FileDiffMetadata } from "@pierre/diffs";
 import type { CommentTarget, PendingComment } from "../lib/commentable-diff";
@@ -72,17 +93,19 @@ import { isOutdatedReviewComment } from "../lib/pr-comments";
 import {
   dedupeTargets,
   matchFocusTarget,
+  targetPrRef,
   type PrFocus,
   type PrTarget,
 } from "../lib/pr-focus";
 import { providerFromUrl, prCapabilities } from "../lib/provider";
-import { WS_SUMMARY_REVIEW_CANVAS_CLEARANCE } from "../lib/workspace-summary-classes";
 import { errorMessage } from "../lib/error-message";
 import {
   IconBranches,
   IconCheck,
   IconChecklist,
+  IconCheckCircle,
   IconFile,
+  IconGitCommit,
   IconChevronLeft,
   IconCopy,
   IconDotsHorizontal,
@@ -95,10 +118,10 @@ import {
   IconClock,
   IconWarningTriangle,
 } from "./icons";
-import { Menu, MENU_ICON } from "../ui/menu";
+import { Menu, MENU_ICON, MenuLabel } from "../ui/menu";
 import { Tooltip } from "../ui/tooltip";
 import { UnderlineTabs } from "../ui/tabs";
-import { TopBar, PhoneTopBarAction } from "../ui/top-bar";
+import { PhoneTopBarAction } from "../ui/top-bar";
 import { Popover } from "../ui/popover";
 import { Segmented, SegmentedOption } from "../ui/segmented";
 import { SettingRow } from "../ui/setting-row";
@@ -113,8 +136,14 @@ import {
 } from "../hooks/useCodeDisplaySettings";
 
 import { checkClass, isDeployment, summarize } from "../lib/pr-status-derive";
-import { prStatusMark } from "../lib/pr-status";
-import { PR_NO_PR_BAR, PR_REPO_TABS } from "../lib/pr-tone-classes";
+import { prStatusDisplay, prStatusMark } from "../lib/pr-status";
+import { prStateText } from "../lib/workspace-summary-classes";
+import { PrStateIcon } from "./pr/PrStateIcon";
+import { prSeriesStyles } from "../lib/pr-tone-classes";
+import { prScale } from "../lib/prs.stylex";
+import { SELECTABLE } from "../ui/dialog-styles";
+import { focusStyles } from "../ui/focus-styles";
+import { classString, sx } from "../ui/sx";
 import { stripHtmlComments } from "../lib/pr-prompts";
 import { LinkPrControl } from "./pr/LinkPrControl";
 import { PrCard } from "./pr/PrCard";
@@ -122,7 +151,6 @@ import { StackLinkSection } from "./pr/Stack";
 import { PrStackChip } from "./pr/StackPopover";
 import { ReviewRail } from "./pr/ReviewRail";
 import { MergeBox, MergeStatusIcon } from "./pr/MergeBox";
-import { CopyTextButton } from "./pr/CopyTextButton";
 import { PR_COMMENTS_HEADING_ID } from "./pr/PrViews";
 import { GitStatusRows } from "./pr/GitStatus";
 import { ReviewToolbar } from "./pr/ReviewToolbar";
@@ -147,7 +175,7 @@ import {
 
 type CodeView = "all" | "guide" | "flow";
 type DiffSource = "pull-request" | "worktree";
-export type PrReviewPage = "overview" | "files";
+export type PrReviewPage = "overview" | "commits" | "checks" | "files";
 
 const NO_PR_FILES: NonNullable<PrDetails["files"]> = [];
 const NOOP_SEND = () => {};
@@ -177,6 +205,9 @@ interface Props {
    * unlink affordance: the link is derived from the PR itself, not stored.
    */
   discoveredPrs?: LinkedPrEntry[];
+  /** The session's PRs with their last known state (session.prs), so the
+   *  target picker can say how each one stands. */
+  prRefs?: SessionPrRef[];
   /**
    * Preselect one of the targets — the PR chips in the Workspace strip, and
    * `repo#123` mentions in prose, open the Review tab on a specific PR. `seq`
@@ -242,6 +273,13 @@ export interface LinkedPrEntry {
 
 const NO_LINKED_PRS: LinkedPrEntry[] = [];
 
+/** A merged PR's link hands over to production once the merge is deployed. */
+function stagingLabel(staging: { production?: boolean }): string {
+  return staging.production
+    ? "Open in production"
+    : "Open the preview environment";
+}
+
 export function PrPanel({
   sessionId,
   phoneNavigation,
@@ -251,6 +289,7 @@ export function PrPanel({
   repos,
   linkedPrs,
   discoveredPrs,
+  prRefs,
   focusTarget,
   linkable,
   send: sendProp,
@@ -267,6 +306,11 @@ export function PrPanel({
   onPageChange,
   compactToolbar = false,
 }: Props) {
+  // A review opens on its files: fetch the diff highlighter alongside the
+  // pull request (lib/diff-highlighter.ts).
+  useEffect(() => {
+    void preloadDiffHighlighter();
+  }, []);
   const sessionSocket = useOptionalSessionSocket();
   const send = sendProp ?? sessionSocket?.send;
   const addHandler = addHandlerProp ?? sessionSocket?.addHandler;
@@ -361,6 +405,9 @@ export function PrPanel({
    * never re-triggers guide or code-flow generation.
    */
   const [localPage, setLocalPage] = useState<PrReviewPage>("files");
+  // Review has GitHub's four pages: Commits and Checks are places rather
+  // than rollups in the Overview rail.
+  const phoneLayout = useIsPhone();
   const page = controlledPage ?? localPage;
   const setPage = (next: PrReviewPage) => {
     setLocalPage(next);
@@ -390,6 +437,10 @@ export function PrPanel({
     }
     if (focusTarget.view === "checks" && focusApplied.current.checks !== seq) {
       focusApplied.current.checks = seq;
+      if (!phoneLayout) {
+        setPage("checks");
+        return;
+      }
       setPage("overview");
       setFocusChecksSeq((prev) => prev + 1);
     }
@@ -399,7 +450,6 @@ export function PrPanel({
   }, [focusTarget?.seq, targets]);
   /** A file picked on Overview, waiting for the code page to have its diff. */
   const [pendingReveal, setPendingReveal] = useState<string | null>(null);
-  const phoneLayout = useIsPhone();
   // Rendering preferences are shared with sidebar Changes, so choosing wrap,
   // split view, highlighting or a theme in either viewer updates the other.
   const codeDisplaySettings = useCodeDisplaySettings(
@@ -486,6 +536,7 @@ export function PrPanel({
     diffLoadPolicy,
     loading,
     loadError,
+    loadRateLimited,
     diffLoading,
     diffError,
     load,
@@ -740,11 +791,11 @@ export function PrPanel({
     const prNumber = pr.number;
     const headSha = pr.headRefOid;
     const bypassing = bypasses.length
-      ? ` Bypasses ${bypasses.join(", ")}.`
+      ? `, skipping ${bypasses.join(", ")}`
       : "";
     confirmMerge({
       title: `Force merge #${pr.number}?`,
-      description: `Squash “${pr.title}” into ${pr.baseRefName} now.${bypassing} Uses your own ${provider.name} permissions, so it only works if you may bypass branch protection.`,
+      description: `Squash into ${pr.baseRefName} now${bypassing}, using your ${provider.name} permissions.`,
       confirmLabel: "Force merge",
       destructive: true,
       onConfirm: () => {
@@ -1096,8 +1147,7 @@ export function PrPanel({
     sessionActionTarget === undefined ? (
       <Button
         variant="default"
-        size="sm"
-        icon={<IconPlus size={18} />}
+        icon={<IconPlus size={20} />}
         onClick={onStartSession}
       >
         {sessionActionLabel}
@@ -1107,7 +1157,7 @@ export function PrPanel({
         <Button
           variant="ghost"
           size="md"
-          className="flex-none rounded-control"
+          xstyle={styles.noFlex}
           aria-label={sessionActionLabel}
           icon={<IconPlus size={22} />}
           onClick={onStartSession}
@@ -1222,6 +1272,8 @@ export function PrPanel({
     codeTheme,
     visibleFileOrder,
     stickyFileHeaders: true,
+    // Edge to edge on desktop: square file rows split by hairlines.
+    flush: !phoneLayout,
     defaultExpandedFiles: diffLoadPolicy.defaultExpandedFiles,
     allowExpandAll: diffLoadPolicy.allowExpandAll,
     viewedFiles: reviewedFiles,
@@ -1252,13 +1304,13 @@ export function PrPanel({
             <Button
               variant="ghost"
               size="sm"
-              className="min-w-0 max-w-[180px] px-2 text-label phone:min-h-9 phone:max-w-[104px]"
+              xstyle={styles.fit}
               aria-label={`Switch review target. Current: ${active?.label || "repository"}`}
               caret
             >
-              <span className="truncate">{active?.label}</span>
+              <span {...stylex.props(styles.targetLabel)}>{active?.label}</span>
               {!headerCompact && (
-                <span className="shrink-0 text-faint">
+                <span {...stylex.props(styles.keep, styles.faint)}>
                   +{targets.length - 1}
                 </span>
               )}
@@ -1270,77 +1322,94 @@ export function PrPanel({
         side="bottom"
         align="start"
         initialFocus
-        className="w-[280px] p-1.5"
+        xstyle={styles.targetPopup}
       >
-        <div className="px-2 py-1.5 text-meta font-medium text-faint">
-          Review target
-        </div>
-        <div className="flex flex-col gap-0.5">
+        <div {...stylex.props(styles.targetHeading)}>Review target</div>
+        <div {...stylex.props(styles.targetList)}>
           {targets.map((target) => {
             const selected = target.key === active?.key;
-            const detail = target.linked
+            const origin = target.linked
               ? "Linked pull request"
               : target.discovered
                 ? "Opened by this session"
                 : target.primary
                   ? "Primary repo"
                   : "Attached repo";
+            const ref = targetPrRef(target, prRefs);
+            const status = ref?.state ? prStatusDisplay(ref) : undefined;
             return (
-              <button
+              <ListRow
                 key={target.key}
-                type="button"
-                className={`flex min-h-10 w-full items-center gap-2 rounded-md border-0 px-2 text-left hover:bg-hover phone:min-h-11 ${selected ? "bg-active" : "bg-transparent"}`}
+                variant="bare"
+                {...stylex.props(styles.targetRow, focusStyles.ringInset)}
                 aria-current={selected ? "page" : undefined}
                 onClick={() => {
                   setTargetPickerOpen(false);
                   setActiveKey(target.key);
                 }}
               >
-                <IconBranches size={17} className="shrink-0 text-dim" />
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate text-label font-medium text-fg">
+                {ref?.state && status ? (
+                  <span
+                    {...stylex.props(
+                      styles.targetGlyph,
+                      prStateText[status.tone],
+                    )}
+                  >
+                    <PrStateIcon state={ref.state} isDraft={ref.isDraft} />
+                  </span>
+                ) : (
+                  <IconBranches
+                    size={20}
+                    {...stylex.props(styles.keep, styles.dim)}
+                  />
+                )}
+                <span {...stylex.props(styles.grow)}>
+                  <span {...stylex.props(styles.targetName)}>
                     {target.label}
                   </span>
-                  <span className="block truncate text-meta text-faint">
-                    {detail}
+                  <span {...stylex.props(styles.targetDetail)}>
+                    {status && (
+                      <span {...stylex.props(prStateText[status.tone])}>
+                        {status.label}
+                      </span>
+                    )}
+                    {status && " · "}
+                    {origin}
                   </span>
                 </span>
                 {selected && (
-                  <IconCheck size={16} className="shrink-0 text-fg" />
+                  <IconCheck
+                    size={20}
+                    {...stylex.props(styles.keep, styles.fg)}
+                  />
                 )}
-              </button>
+              </ListRow>
             );
           })}
         </div>
         {linkable && (
-          <div className="mt-1.5 border-t border-divider-soft px-1 pt-1.5">
-            <LinkPrControl
-              sessionId={sessionId}
-              variant="action"
-              onLinked={handleLinked}
-            />
+          <div {...stylex.props(styles.targetLink)}>
+            <LinkPrControl sessionId={sessionId} onLinked={handleLinked} />
           </div>
         )}
       </Popover.Popup>
     </Popover.Root>
   ) : null;
   const switcher = showBar ? (
-    <div className={PR_REPO_TABS}>{targetPicker}</div>
+    <div {...stylex.props(prSeriesStyles.repoTabs)}>{targetPicker}</div>
   ) : null;
 
-  const reviewStateClass = `flex-1 ${compactToolbar ? WS_SUMMARY_REVIEW_CANVAS_CLEARANCE : ""}`;
+  const reviewState = [styles.grow1, compactToolbar && styles.canvasClearance];
 
   if (loading)
     return (
-      <div className="flex min-h-0 flex-1 flex-col">
+      <div {...stylex.props(styles.stateColumn)}>
         {phoneLayout && phoneNavigation && (
-          <div className="flex min-h-16 items-center px-3">
-            {phoneNavigation}
-          </div>
+          <div {...stylex.props(styles.phoneNav)}>{phoneNavigation}</div>
         )}
         {switcher}
-        <LoadingState className={`${reviewStateClass} -translate-y-5`}>
-          <span className="text-control-label font-medium text-fg">
+        <LoadingState xstyle={[reviewState, styles.loadingLift]}>
+          <span {...stylex.props(styles.loadingText)}>
             Loading pull request…
           </span>
         </LoadingState>
@@ -1351,25 +1420,37 @@ export function PrPanel({
   // so a GitHub failure must not hide its local review.
   if (loadError && !pr && !localReviewOnly)
     return (
-      <div className="flex min-h-0 flex-1 flex-col">
+      <div {...stylex.props(styles.stateColumn)}>
         {phoneLayout && phoneNavigation && (
-          <div className="flex min-h-16 items-center px-3">
-            {phoneNavigation}
-          </div>
+          <div {...stylex.props(styles.phoneNav)}>{phoneNavigation}</div>
         )}
         {switcher}
         <EmptyState
-          className={reviewStateClass}
-          role="alert"
-          icon={<IconX size={22} className="text-red" />}
-          title="Couldn’t load pull request"
+          xstyle={reviewState}
+          // A rate limit is a wait with a known end, not a failure, and the
+          // panel reloads by itself when it lifts: no alarm, nothing to press.
+          role={loadRateLimited ? "status" : "alert"}
+          icon={
+            loadRateLimited ? (
+              <IconClock size={22} {...stylex.props(styles.dim)} />
+            ) : (
+              <IconX size={22} {...stylex.props(styles.red)} />
+            )
+          }
+          title={
+            loadRateLimited
+              ? "GitHub rate limited"
+              : "Couldn’t load pull request"
+          }
           action={
-            <Button size="sm" onClick={retryPr}>
-              Try again
-            </Button>
+            loadRateLimited ? undefined : (
+              <Button size="sm" onClick={retryPr}>
+                Try again
+              </Button>
+            )
           }
         >
-          <span className="text-pretty">{loadError}</span>
+          <span {...stylex.props(styles.pretty)}>{loadError}</span>
         </EmptyState>
       </div>
     );
@@ -1383,11 +1464,14 @@ export function PrPanel({
     // the default branch), and it sits in the bar rather than below the diff.
     return (
       <div
-        className={`selectable relative flex h-full min-h-0 flex-col bg-surface ${compactToolbar ? "overflow-x-hidden overflow-y-auto" : "overflow-hidden"}`}
+        {...sx(
+          [styles.canvas, compactToolbar ? styles.canvasScroll : styles.clip],
+          SELECTABLE,
+        )}
         data-review-canvas="true"
       >
         <ReviewToolbar compact={compactToolbar}>
-          <div className={PR_NO_PR_BAR}>
+          <div {...stylex.props(styles.noPrBar)}>
             {phoneLayout && phoneNavigation}
             {targetPicker}
             {/* Shipping is what this state is for, so its actions lead
@@ -1397,20 +1481,15 @@ export function PrPanel({
                 sessionId={sessionId}
                 canSend={!!editGate}
                 send={send}
-                layout="inline"
               />
             )}
             {linkable && (
-              <LinkPrControl
-                sessionId={sessionId}
-                variant="action"
-                onLinked={handleLinked}
-              />
+              <LinkPrControl sessionId={sessionId} onLinked={handleLinked} />
             )}
             {showWorktreeDiff && (
               <div
                 ref={setWorktreeToolbarTarget}
-                className="ml-auto flex shrink-0 items-center gap-2.5 text-label"
+                {...stylex.props(styles.toolbarSlot, styles.pushEnd)}
               />
             )}
           </div>
@@ -1419,16 +1498,24 @@ export function PrPanel({
             owns the scrollport and the toolbar stays outside it. With the
             summary, the shared outer scrollport lets its toolbar stick. */}
         <main
-          className={`min-h-0 flex-1 bg-surface ${compactToolbar ? "overflow-y-visible" : "overflow-y-auto"}`}
+          {...stylex.props(
+            styles.main,
+            compactToolbar ? styles.mainVisible : styles.mainScroll,
+          )}
         >
           {walkthrough && (
-            <div className="mx-auto w-full max-w-[760px] px-4 pt-4 sm:px-5">
+            <div {...stylex.props(styles.walkthrough)}>
               <WalkthroughCard walkthrough={walkthrough} />
             </div>
           )}
           {showWorktreeDiff ? (
             <div
-              className={`max-w-[1500px] px-2 pb-2 phone:w-full phone:px-1 ${compactToolbar ? `w-auto pt-0 ${WS_SUMMARY_REVIEW_CANVAS_CLEARANCE}` : "mx-auto w-full pt-2"}`}
+              {...stylex.props(
+                styles.worktreeDiff,
+                compactToolbar
+                  ? [styles.worktreeDiffCompact, styles.canvasClearance]
+                  : styles.worktreeDiffCentred,
+              )}
               data-no-pr-worktree-diff
             >
               <DiffPanel
@@ -1437,11 +1524,10 @@ export function PrPanel({
                 canSend={!!send && !!editGate}
                 send={send ?? NOOP_SEND}
                 toolbarTarget={worktreeToolbarTarget}
-                showShipActions={false}
               />
             </div>
           ) : (
-            <div className="mx-auto flex w-full max-w-[760px] flex-col gap-4 px-4 py-4 sm:px-5">
+            <div {...stylex.props(styles.gitColumn)}>
               <PrCard title="Git status">
                 <GitStatusRows
                   git={git}
@@ -1489,12 +1575,12 @@ export function PrPanel({
   // (desktop reaches it through the bar's Merge status): Ready on a draft, Auto-merge when that is the host's
   // way in, otherwise Merge, and Undo while a merge waits in its window. Merge
   // stays in the actions menu and on the overview too.
-  const landAction = (className: string, size?: "sm") =>
+  const landAction = (xstyle: ButtonLayoutStyles, size?: "sm") =>
     pr.state !== "OPEN" ? null : pr.isDraft ? (
       <Button
         variant="soft"
         size={size}
-        className={className}
+        xstyle={xstyle}
         disabled={markingReady}
         onClick={handleMarkReady}
         title="Mark this pull request ready for review"
@@ -1505,7 +1591,7 @@ export function PrPanel({
       <Button
         variant="soft"
         size={size}
-        className={className}
+        xstyle={xstyle}
         disabled={merging}
         onClick={handleMerge}
       >
@@ -1515,7 +1601,7 @@ export function PrPanel({
       <Button
         variant="success-strong"
         size={size}
-        className={className}
+        xstyle={xstyle}
         disabled={autoMergeBusy || merging}
         onClick={() => chooseMerge("auto")}
         title={MERGE_CHOICE_TITLE.auto}
@@ -1526,7 +1612,7 @@ export function PrPanel({
       <Button
         variant="success-strong"
         size={size}
-        className={className}
+        xstyle={xstyle}
         disabled={merging || !canMergeAfterReview}
         onClick={handleMerge}
         title={
@@ -1538,7 +1624,9 @@ export function PrPanel({
         {merging ? "Merging…" : MERGE_CHOICE_SHORT.merge}
       </Button>
     );
-  const phoneMergeAction = landAction("min-h-11 shrink-0 rounded-[999px] px-4");
+  // The pill's other buttons already take the 44px touch height and a full
+  // round; this one only has to hold its width.
+  const phoneMergeAction = landAction(styles.keep);
   const reviewSubmitLabel =
     reviewEvent === "APPROVE"
       ? mergeAfterReview && canMergeAfterReview
@@ -1552,7 +1640,7 @@ export function PrPanel({
   const showMergeBox = !railStacked && !hideWideOverviewRail;
   const rail = (
     <ReviewRail
-      className={railStacked ? "min-w-0" : "w-[264px] shrink-0"}
+      xstyle={railStacked ? styles.fit : styles.railBeside}
       pr={pr}
       git={git}
       sessionId={sessionId}
@@ -1641,6 +1729,11 @@ export function PrPanel({
         : pr.isDraft
           ? "Draft"
           : "Merge status";
+  const mergeStatusIcon = (
+    <span {...stylex.props(styles.inlineFlex, statusMark.ink)}>
+      <MergeStatusIcon pr={pr} tone={statusMark.tone} />
+    </span>
+  );
   const mergeStatus = (
     <Popover.Root open={mergeStatusOpen} onOpenChange={setMergeStatusOpen}>
       <Tooltip label={statusMark.label}>
@@ -1648,14 +1741,10 @@ export function PrPanel({
           render={
             <Button
               variant="default"
-              size="sm"
-              className="shrink-0"
+
+              xstyle={styles.keep}
               aria-label={headerCompact ? mergeStatusLabel : undefined}
-              icon={
-                <span className={`inline-flex ${statusMark.className}`}>
-                  <MergeStatusIcon pr={pr} tone={statusMark.tone} />
-                </span>
-              }
+              icon={mergeStatusIcon}
             >
               {headerCompact ? null : mergeStatusLabel}
             </Button>
@@ -1667,7 +1756,7 @@ export function PrPanel({
         align="end"
         sideOffset={6}
         initialFocus
-        className="max-w-[calc(100vw-24px)] overflow-hidden p-0"
+        xstyle={styles.mergePopup}
       >
         {renderMergeBox(true)}
       </Popover.Popup>
@@ -1682,9 +1771,9 @@ export function PrPanel({
             <Button
               variant="ghost"
               size="sm"
-              className="desktop:-mr-1.5 phone:size-11 phone:rounded-full"
+              xstyle={styles.edge}
               aria-label="Code view settings"
-              icon={<IconSliders size={18} />}
+              icon={<IconSliders size={20} />}
             />
           }
         />
@@ -1697,24 +1786,20 @@ export function PrPanel({
         side="bottom"
         align="end"
         initialFocus
-        className="flex w-[340px] max-w-[calc(100vw-24px)] max-h-[75dvh] overflow-y-auto flex-col gap-0.5 p-3"
+        xstyle={styles.settingsPopup}
       >
         {phoneLayout && (
-          <div className="flex flex-wrap items-center gap-2 pb-2">
+          <div {...stylex.props(styles.settingsPhoneRow)}>
             <div
               ref={
                 diffSource === "worktree"
                   ? setWorktreeToolbarTarget
                   : setDiffControlsTarget
               }
-              className="flex items-center gap-2"
+              {...stylex.props(styles.settingsPhoneSlot)}
             />
             {handEdited.length > 0 && send && (
-              <Button
-                variant="soft"
-                className="min-h-11"
-                onClick={tellAgentAboutEdits}
-              >
+              <Button variant="soft" onClick={tellAgentAboutEdits}>
                 Tell {AGENT_NAME} about edits
               </Button>
             )}
@@ -1726,7 +1811,7 @@ export function PrPanel({
               value={diffSource}
               onValueChange={setDiffSource}
             />
-            <div aria-hidden className="mx-2 my-1.5 h-px bg-line" />
+            <div aria-hidden {...stylex.props(styles.rule)} />
           </>
         )}
         <SettingRow label="Code view">
@@ -1755,7 +1840,7 @@ export function PrPanel({
           </Segmented>
         </SettingRow>
 
-        <div aria-hidden className="mx-2 my-1.5 h-px bg-line" />
+        <div aria-hidden {...stylex.props(styles.rule)} />
 
         <CodeOrganizationSettings
           settings={organizationSettings}
@@ -1763,7 +1848,7 @@ export function PrPanel({
           defaultOrderLabel="Pull request"
         />
 
-        <div aria-hidden className="mx-2 my-1.5 h-px bg-line" />
+        <div aria-hidden {...stylex.props(styles.rule)} />
 
         <CodeDisplaySettings {...codeDisplaySettings} />
       </Popover.Popup>
@@ -1775,46 +1860,72 @@ export function PrPanel({
       "overview",
       "Overview",
       comments.length || undefined,
-      <IconChecklist key="overview" size={16} />,
+      <IconChecklist key="overview" size={20} />,
+    ],
+    [
+      "commits",
+      "Commits",
+      pr.commits?.length || undefined,
+      <IconGitCommit key="commits" size={20} />,
+    ],
+    [
+      "checks",
+      "Checks",
+      pr.checks?.length || undefined,
+      <IconCheckCircle key="checks" size={20} />,
     ],
     [
       "files",
       "Files changed",
       files.length || undefined,
-      <IconFile key="files" size={16} />,
+      <IconFile key="files" size={20} />,
     ],
   ] as const;
 
   // Desktop switches pages in the bar's tab row. Phone opens Files from
   // Overview.
+  // Phone hides the tabs through a layout-free wrapper: the tab list owns its
+  // own `display`, so a className can only add what it leaves unset.
   const pageTabs = (
-    <UnderlineTabs.Root
-      label="Pull request pages"
-      value={page}
-      onValueChange={(next) => {
-        if (next === "overview" || next === "files") setPage(next);
-      }}
-      className="shrink-0 phone:hidden"
-    >
-      {pageOptions.map(([key, label, count, icon]) => (
-        <UnderlineTabs.Tab key={key} value={key} icon={icon} count={count}>
-          {label}
-        </UnderlineTabs.Tab>
-      ))}
-    </UnderlineTabs.Root>
+    <div {...stylex.props(styles.desktopOnly)}>
+      <UnderlineTabs.Root
+        label="Pull request pages"
+        value={page}
+        onValueChange={(next) => {
+          if (
+            next === "overview" ||
+            next === "commits" ||
+            next === "checks" ||
+            next === "files"
+          )
+            setPage(next);
+        }}
+        className={classString(styles.keep)}
+      >
+        {pageOptions.map(([key, label, count, icon]) => (
+          <UnderlineTabs.Tab key={key} value={key} icon={icon} count={count}>
+            {label}
+          </UnderlineTabs.Tab>
+        ))}
+      </UnderlineTabs.Root>
+    </div>
   );
 
   const fileControls = (
     <div
       // Keep display controls separate from the trailing, fixed page navigation.
-      className={`flex shrink-0 items-center gap-1.5 phone:gap-2 ${compactToolbar ? "" : "ml-auto"} ${page === "files" ? "" : "invisible"}`}
+      {...stylex.props(
+        styles.fileControls,
+        !compactToolbar && styles.pushEnd,
+        page !== "files" && styles.invisible,
+      )}
       inert={page !== "files"}
       aria-hidden={page !== "files"}
     >
       {diffSource === "worktree" ? (
         <div
           ref={setWorktreeToolbarTarget}
-          className="flex shrink-0 items-center gap-2.5 text-label"
+          {...stylex.props(styles.toolbarSlot)}
         />
       ) : (
         <>
@@ -1831,7 +1942,7 @@ export function PrPanel({
           )}
           <div
             ref={setDiffControlsTarget}
-            className="flex shrink-0 items-center gap-1.5 phone:gap-2"
+            {...stylex.props(styles.fileControls)}
           />
           {codeSettings}
         </>
@@ -1846,10 +1957,9 @@ export function PrPanel({
           render={
             <Button
               variant="ghost"
-              size="sm"
-              className="desktop:-mr-1.5 phone:size-11 phone:rounded-full"
+              xstyle={styles.edge}
               aria-label="Pull request actions"
-              icon={<IconDotsHorizontal size={18} />}
+              icon={<IconDotsHorizontal size={20} />}
             />
           }
         />
@@ -1859,12 +1969,12 @@ export function PrPanel({
           <Menu.Item onClick={() => setPage("overview")}>Overview</Menu.Item>
         )}
         {phoneLayout && (targets.length > 1 || linkable) && (
-          <div className="px-2 py-1">{targetPicker}</div>
+          <div {...stylex.props(styles.menuPicker)}>{targetPicker}</div>
         )}
 
         {onOpenSession && (
           <Menu.Item onClick={onOpenSession}>
-            <IconBranches size={18} className={MENU_ICON} />
+            <IconBranches size={20} className={MENU_ICON} />
             {openSessionLabel}
           </Menu.Item>
         )}
@@ -1872,24 +1982,22 @@ export function PrPanel({
           sessionActionTarget === undefined &&
           headerCompact && (
             <Menu.Item onClick={onStartSession}>
-              <IconPlus size={18} className={MENU_ICON} />
-              <span className="min-w-0 flex-1 truncate">
-                {sessionActionLabel}
-              </span>
+              <IconPlus size={20} className={MENU_ICON} />
+              <MenuLabel>{sessionActionLabel}</MenuLabel>
             </Menu.Item>
           )}
         <Menu.Item render={<a href={pr.url} target="_blank" rel="noopener" />}>
           <BrandMark name={provider.key} size={16} className={MENU_ICON} />
-          <span className="min-w-0 flex-1 truncate">
-            Open on {provider.name}
-          </span>
+          <MenuLabel>Open on {provider.name}</MenuLabel>
         </Menu.Item>
         {pr.staging?.url && (
           <Menu.Item
             render={<a href={pr.staging.url} target="_blank" rel="noopener" />}
           >
-            <IconGlobe size={18} className={MENU_ICON} />
-            <span className="min-w-0 flex-1 truncate">Open preview</span>
+            <IconGlobe size={20} className={MENU_ICON} />
+            <MenuLabel>
+              {pr.staging.production ? "Open in production" : "Open preview"}
+            </MenuLabel>
           </Menu.Item>
         )}
         <Menu.Item
@@ -1897,24 +2005,24 @@ export function PrPanel({
             copyPrLink(pr.url, { toast: "Pull request link copied" })
           }
         >
-          <IconCopy size={18} className={MENU_ICON} />
-          <span className="min-w-0 flex-1 truncate">Copy PR link</span>
+          <IconCopy size={20} className={MENU_ICON} />
+          <MenuLabel>Copy PR link</MenuLabel>
         </Menu.Item>
         {pr.state === "OPEN" && (
           <>
             <Menu.Separator />
             {pr.isDraft && (
               <Menu.Item onClick={handleMarkReady} disabled={markingReady}>
-                <IconCheck size={18} className={MENU_ICON} />
+                <IconCheck size={20} className={MENU_ICON} />
                 {markingReady ? "Marking ready…" : "Ready for review"}
               </Menu.Item>
             )}
             {(choices.all.includes("merge") || mergeScheduled) && (
               <Menu.Item onClick={handleMerge} disabled={merging}>
                 {mergeScheduled ? (
-                  <IconUndo size={18} className={MENU_ICON} />
+                  <IconUndo size={20} className={MENU_ICON} />
                 ) : (
-                  <IconGitMerge size={18} className={MENU_ICON} />
+                  <IconGitMerge size={20} className={MENU_ICON} />
                 )}
                 {merging
                   ? "Merging…"
@@ -1928,7 +2036,7 @@ export function PrPanel({
                 onClick={() => chooseMerge("auto")}
                 disabled={autoMergeBusy || merging}
               >
-                <IconClock size={18} className={MENU_ICON} />
+                <IconClock size={20} className={MENU_ICON} />
                 {MERGE_CHOICE_LABEL.auto}
               </Menu.Item>
             )}
@@ -1937,27 +2045,27 @@ export function PrPanel({
                 onClick={() => chooseMerge("cancel-auto")}
                 disabled={autoMergeBusy}
               >
-                <IconX size={18} className={MENU_ICON} />
+                <IconX size={20} className={MENU_ICON} />
                 {MERGE_CHOICE_LABEL["cancel-auto"]}
               </Menu.Item>
             )}
             {!mergeScheduled && choices.all.includes("force") && (
               <Menu.Item
-                className="text-red data-[highlighted]:bg-red-soft"
+                tone="danger"
                 onClick={() => chooseMerge("force")}
                 disabled={merging}
               >
-                <IconWarningTriangle size={18} className="text-red" />
+                <IconWarningTriangle size={20} {...stylex.props(styles.red)} />
                 {MERGE_CHOICE_LABEL.force}
               </Menu.Item>
             )}
             <Menu.Item
-              className="text-red data-[highlighted]:bg-red-soft"
+              tone="danger"
               onClick={handleClose}
               closeOnClick={confirmClose}
               disabled={closing}
             >
-              <IconX size={18} className={MENU_ICON} />
+              <IconX size={20} className={MENU_ICON} />
               {closing
                 ? "Closing…"
                 : confirmClose
@@ -1970,9 +2078,56 @@ export function PrPanel({
     </Menu.Root>
   );
 
+  // The bar's trailing controls: stack, preview, merge status, review.
+  const barActions = (
+    <>
+      {/* A stack is secondary navigation, not page content. Keep its
+              compact position/size chip in the bar and reveal the full rail
+              in the shared popover instead of spending canvas height. */}
+      {caps.stacks && pr.stack && (
+        <PrStackChip
+          pr={pr}
+          tone={statusMark.tone}
+          headline={statusMark.label}
+          repo={active?.repo}
+          onOpenPr={onOpenPr}
+        />
+      )}
+      {pr.staging?.url && !headerCompact && (
+        <Tooltip label={stagingLabel(pr.staging)}>
+          <Button
+            variant="ghost"
+            icon={<IconGlobe size={20} />}
+            xstyle={styles.keep}
+            render={<a href={pr.staging.url} target="_blank" rel="noopener" />}
+            aria-label={stagingLabel(pr.staging)}
+          />
+        </Tooltip>
+      )}
+      {mergeStatus}
+      {canCommentOnReview(pr.state, caps.reviewComments) && (
+        <Button
+          variant="primary"
+          xstyle={styles.keep}
+          onClick={() => setReviewOpen(true)}
+        >
+          Finish review
+          {pending.length > 0 ? ` (${pending.length})` : ""}
+        </Button>
+      )}
+      {sessionActionTarget === undefined &&
+        !headerCompact &&
+        sessionActionButton}
+      {prActions}
+    </>
+  );
+
   return (
     <div
-      className={`selectable relative flex h-full min-h-0 flex-col bg-surface ${compactToolbar ? "overflow-x-hidden overflow-y-auto" : "overflow-hidden"}`}
+      {...sx(
+        [styles.canvas, compactToolbar ? styles.canvasScroll : styles.clip],
+        SELECTABLE,
+      )}
       data-review-canvas="true"
       ref={setRoot}
     >
@@ -2020,84 +2175,49 @@ export function PrPanel({
             }
           />
         ) : (
-          <>
-            {/* GitHub's pull request bar: the number and title on the left,
-            merge status and the review on the right. State, author and
-            branches are the overview header's job, so the bar stays one
-            quiet line on both pages. */}
-            <TopBar as="header" className="h-11 shrink-0 gap-2 px-4">
+          // Review is one edge-to-edge top bar in GitHub's shape: the title
+          // large, the facts under it, then the pages.
+          <header {...stylex.props(styles.header)}>
+            <div {...stylex.props(styles.headerRow)}>
               {targetPicker}
-              <h1
-                className="m-0 flex min-w-0 flex-1 items-center gap-1.5 text-item-title leading-[1.2]"
-                title={`${pr.title} #${pr.number}`}
-              >
-                <Tooltip label={`Open on ${provider.name}`}>
-                  <a
-                    className="shrink-0 font-normal text-faint no-underline hover:text-link"
-                    href={pr.url}
-                    target="_blank"
-                    rel="noopener"
-                  >
-                    #{pr.number}
-                  </a>
-                </Tooltip>
-                <span className="truncate font-semibold text-fg">
-                  {pr.title}
-                </span>
-                {!headerCompact && (
-                  <CopyTextButton text={pr.title} label="Copy title" />
-                )}
-              </h1>
-              {/* A stack is secondary navigation, not page content. Keep its
-              compact position/size chip in the bar and reveal the full rail
-              in the shared popover instead of spending canvas height. */}
-              {caps.stacks && pr.stack && (
-                <PrStackChip
-                  pr={pr}
-                  tone={statusMark.tone}
-                  size="bar"
-                  headline={statusMark.label}
-                  repo={active?.repo}
-                  onOpenPr={onOpenPr}
-                />
-              )}
-              {pr.staging?.url && !headerCompact && (
-                <Tooltip label="Open the preview environment">
-                  <a
-                    className="inline-flex size-8 shrink-0 items-center justify-center rounded-control text-dim no-underline hover:bg-hover hover:text-fg"
-                    href={pr.staging.url}
-                    target="_blank"
-                    rel="noopener"
-                    aria-label="Open the preview environment"
-                  >
-                    <IconGlobe size={19} />
-                  </a>
-                </Tooltip>
-              )}
-              {mergeStatus}
-              {canCommentOnReview(pr.state, caps.reviewComments) && (
-                <Button
-                  variant="success-strong"
-                  size="sm"
-                  className="shrink-0"
-                  onClick={() => setReviewOpen(true)}
+              <h1 {...stylex.props(styles.headerTitle)}>
+                {pr.title}{" "}
+                <a
+                  {...stylex.props(styles.numberLink)}
+                  href={pr.url}
+                  target="_blank"
+                  rel="noopener"
                 >
-                  Finish review
-                  {pending.length > 0 ? ` (${pending.length})` : ""}
-                </Button>
-              )}
-              {sessionActionTarget === undefined &&
-                !headerCompact &&
-                sessionActionButton}
-              {prActions}
-            </TopBar>
-            {/* The pages as GitHub's underline tabs, with the Files page's
-            own controls at the row's far end. */}
-            <div className="flex h-10 shrink-0 items-stretch gap-2 border-t border-divider px-4">
-              {pageTabs}
-              {fileControls}
+                  #{pr.number}
+                </a>
+              </h1>
+              {/* The 32px actions centre on the title's first line (its
+                  line box is ~25px) without making the row taller. */}
+              <div {...stylex.props(styles.headerActions)}>{barActions}</div>
             </div>
-          </>
+            <div {...stylex.props(styles.identity)}>
+              <PrIdentityLine
+                pr={pr}
+                provider={provider}
+                statusMark={statusMark}
+                showSize={false}
+              />
+            </div>
+            <div {...stylex.props(styles.tabRow, styles.headerTabs)}>
+              {pageTabs}
+              {page !== "files" ? (
+                <span {...stylex.props(styles.headerStat)}>
+                  <DiffStat
+                    files={files}
+                    additions={pr.additions}
+                    deletions={pr.deletions}
+                  />
+                </span>
+              ) : (
+                fileControls
+              )}
+            </div>
+          </header>
         )}
       </ReviewToolbar>
 
@@ -2105,7 +2225,22 @@ export function PrPanel({
         <StackLinkSection pr={pr} sessionId={sessionId} onLinked={load} />
       )}
 
-      {page === "overview" ? (
+      {page === "commits" ? (
+        <PrCommitsPage
+          pr={pr}
+          provider={provider}
+          commitNotes={caps.commitNotes}
+        />
+      ) : page === "checks" ? (
+        <PrChecksPage
+          summary={checkSummary}
+          onFixChecks={
+            send && checkSummary.failed > 0
+              ? () => handleFixChecks(summaryDraft)
+              : undefined
+          }
+        />
+      ) : page === "overview" ? (
         <PrOverviewPage
           compactToolbar={compactToolbar}
           sessionId={sessionId}
@@ -2182,14 +2317,11 @@ export function PrPanel({
       )}
 
       {phoneLayout && page === "overview" && (
-        <div
-          aria-label="Review actions"
-          className="flex shrink-0 items-center gap-2 bg-surface px-3 pt-2 pb-[max(8px,env(safe-area-inset-bottom))]"
-        >
+        <div aria-label="Review actions" {...stylex.props(styles.phoneActions)}>
           {/* Merge and Ready for review live in the overview's status card. */}
           <Button
             variant="soft"
-            className="min-h-11 flex-1"
+            xstyle={styles.grow1}
             onClick={() => setPage("files")}
           >
             View {files.length} files
@@ -2197,7 +2329,7 @@ export function PrPanel({
           {canCommentOnReview(pr.state, caps.reviewComments) && (
             <Button
               variant="primary"
-              className="min-h-11 flex-1"
+              xstyle={styles.grow1}
               onClick={() => setReviewOpen(true)}
             >
               Finish review{pending.length ? ` (${pending.length})` : ""}
@@ -2207,12 +2339,12 @@ export function PrPanel({
       )}
 
       {closeError && (
-        <p role="alert" className="px-4 text-supporting text-red">
+        <p role="alert" {...sx(styles.alertLine, SELECTABLE)}>
           {closeError}
         </p>
       )}
       {mergeError && !reviewOpen && (
-        <p role="alert" className="px-4 text-supporting text-red">
+        <p role="alert" {...sx(styles.alertLine, SELECTABLE)}>
           {mergeError}
         </p>
       )}
@@ -2245,3 +2377,320 @@ export function PrPanel({
     </div>
   );
 }
+
+const truncate = {
+  overflow: "hidden",
+  textOverflow: "ellipsis",
+  whiteSpace: "nowrap",
+} as const;
+
+const styles = stylex.create({
+  /** The review target's trigger gives way before the toolbar around it. */
+  fit: { minWidth: 0 },
+  keep: { flexShrink: 0 },
+  noFlex: { flex: "none" },
+  grow: { minWidth: 0, flex: 1 },
+  grow1: { flex: 1 },
+  inlineFlex: { display: "inline-flex" },
+  invisible: { visibility: "hidden" },
+  pushEnd: { marginLeft: "auto" },
+  pretty: { textWrap: "pretty" },
+  faint: { color: color.faint },
+  dim: { color: color.dim },
+  fg: { color: color.fg },
+  red: { color: color.red },
+
+  // The review target picker.
+  targetLabel: {
+    ...truncate,
+    maxWidth: {
+      default: prScale.targetLabelMax,
+      [media.phone]: prScale.targetLabelMaxPhone,
+    },
+  },
+  targetPopup: { width: prScale.targetPopupWidth, padding: space.s6 },
+  targetHeading: {
+    paddingInline: space.s8,
+    paddingBlock: space.s6,
+    fontSize: text.meta,
+    fontWeight: weight.medium,
+    color: color.faint,
+  },
+  targetList: { display: "flex", flexDirection: "column", gap: space.s2 },
+  /** ListRow's plain row, centred, 40px and with an 8px gap. */
+  targetRow: {
+    display: "flex",
+    width: "100%",
+    minWidth: 0,
+    minHeight: space.s40,
+    alignItems: "center",
+    gap: space.s8,
+    textAlign: "left",
+    borderRadius: radius.md,
+    ["cornerShape"]: corner.squircle,
+    paddingInline: space.s8,
+    paddingBlock: space.s6,
+    backgroundColor: {
+      default: null,
+      ":hover": { default: null, [media.hover]: color.hover },
+      ":is([aria-current])": color.selected,
+    },
+    color: { default: null, ":is([aria-current])": color.fg },
+    transitionProperty: "color, background-color",
+    transitionDuration: motion.micro,
+    transitionTimingFunction: motion.ease,
+  },
+  /** The PR state glyph in the stroke icons' 20px box, so names align. */
+  targetGlyph: {
+    display: "flex",
+    flexShrink: 0,
+    alignItems: "center",
+    justifyContent: "center",
+    width: space.s20,
+    height: space.s20,
+  },
+  targetName: {
+    ...truncate,
+    display: "block",
+    fontSize: text.label,
+    fontWeight: weight.medium,
+    color: color.fg,
+  },
+  targetDetail: {
+    ...truncate,
+    display: "block",
+    fontSize: text.meta,
+    fontWeight: weight.regular,
+    color: color.faint,
+  },
+  targetLink: {
+    marginTop: space.s6,
+    borderTopStyle: "solid",
+    borderTopWidth: stroke.hairline,
+    borderTopColor: color.dividerSoft,
+    paddingInline: space.s4,
+    paddingTop: space.s6,
+  },
+  menuPicker: { paddingInline: space.s8, paddingBlock: space.s4 },
+
+  // Loading and failure, before there is a PR to show.
+  stateColumn: {
+    display: "flex",
+    minHeight: 0,
+    flex: 1,
+    flexDirection: "column",
+  },
+  phoneNav: {
+    display: "flex",
+    minHeight: prScale.phoneNavHeight,
+    alignItems: "center",
+    paddingInline: space.s12,
+  },
+  /** Clears the standing summary card on desktop. */
+  canvasClearance: {
+    marginRight: { default: null, [media.desktop]: prScale.canvasClearance },
+  },
+  /** The loader sits a little above centre, where the eye expects it. */
+  loadingLift: { translate: prScale.loadingLift },
+  loadingText: {
+    fontSize: text.label,
+    fontWeight: weight.medium,
+    color: color.fg,
+  },
+  alertLine: {
+    paddingInline: space.s16,
+    fontSize: text.label,
+    fontWeight: weight.regular,
+    color: color.red,
+  },
+
+  // The canvas.
+  canvas: {
+    position: "relative",
+    display: "flex",
+    height: "100%",
+    minHeight: 0,
+    flexDirection: "column",
+    backgroundColor: color.page,
+  },
+  canvasScroll: { overflowX: "hidden", overflowY: "auto" },
+  clip: { overflow: "hidden" },
+  /** The toolbar row when a branch has no pull request yet. Desktop gets its
+   *  edge from the shared floating toolbar; phone keeps the divider of its
+   *  edge-to-edge review chrome. Nothing in it shrinks: it scrolls. */
+  noPrBar: {
+    display: { default: "flex", "::-webkit-scrollbar": "none" },
+    flexShrink: { default: 0, ":is(*) > *": 0 },
+    alignItems: "center",
+    gap: space.s8,
+    overflowX: "auto",
+    paddingInline: space.s12,
+    paddingBlock: space.s8,
+    whiteSpace: "nowrap",
+    scrollbarWidth: "none",
+    borderBottomStyle: { default: null, [media.phone]: "solid" },
+    borderBottomWidth: { default: null, [media.phone]: stroke.hairline },
+    borderBottomColor: { default: null, [media.phone]: color.divider },
+  },
+  /** Where the diff panel portals its own controls. */
+  toolbarSlot: {
+    display: "flex",
+    flexShrink: 0,
+    alignItems: "center",
+    gap: space.s10,
+    fontSize: text.label,
+  },
+  main: { minHeight: 0, flex: 1, backgroundColor: color.page },
+  mainVisible: { overflowY: "visible" },
+  mainScroll: { overflowY: "auto" },
+  walkthrough: {
+    marginInline: "auto",
+    width: "100%",
+    maxWidth: geometry.pageNarrow,
+    paddingInline: { default: space.s20, [media.small]: space.s16 },
+    paddingTop: space.s16,
+  },
+  worktreeDiff: {
+    maxWidth: prScale.worktreeDiffMax,
+    paddingInline: { default: space.s8, [media.phone]: space.s4 },
+    paddingBottom: space.s8,
+  },
+  worktreeDiffCompact: {
+    width: { default: "auto", [media.phone]: "100%" },
+    paddingTop: 0,
+  },
+  worktreeDiffCentred: {
+    marginInline: "auto",
+    width: "100%",
+    paddingTop: space.s8,
+  },
+  gitColumn: {
+    marginInline: "auto",
+    display: "flex",
+    width: "100%",
+    maxWidth: geometry.pageNarrow,
+    flexDirection: "column",
+    gap: space.s16,
+    paddingBlock: space.s16,
+    paddingInline: { default: space.s20, [media.small]: space.s16 },
+  },
+
+  // The PR toolbar.
+  railBeside: { width: prScale.railWidth, flexShrink: 0 },
+  mergePopup: {
+    maxWidth: prScale.popupViewportMax,
+    overflow: "hidden",
+    padding: 0,
+  },
+  settingsPopup: {
+    display: "flex",
+    width: prScale.settingsPopupWidth,
+    maxWidth: prScale.popupViewportMax,
+    maxHeight: prScale.settingsPopupMax,
+    overflowY: "auto",
+    flexDirection: "column",
+    gap: space.s2,
+    padding: space.s12,
+  },
+  settingsPhoneRow: {
+    display: "flex",
+    flexWrap: "wrap",
+    alignItems: "center",
+    gap: space.s8,
+    paddingBottom: space.s8,
+  },
+  settingsPhoneSlot: { display: "flex", alignItems: "center", gap: space.s8 },
+  rule: {
+    marginInline: space.s8,
+    marginBlock: space.s6,
+    height: geometry.hairline,
+    backgroundColor: color.line,
+  },
+  desktopOnly: { display: { default: "contents", [media.phone]: "none" } },
+  fileControls: {
+    display: "flex",
+    flexShrink: 0,
+    alignItems: "center",
+    gap: { default: space.s6, [media.phone]: space.s8 },
+  },
+  numberLink: {
+    fontWeight: weight.regular,
+    textDecorationLine: "none",
+    color: {
+      default: color.faint,
+      ":hover": { default: color.faint, [media.hover]: color.link },
+    },
+  },
+  // The new layout's edge-to-edge top bar.
+  header: {
+    flexShrink: 0,
+    backgroundColor: color.page,
+    paddingInline: space.s24,
+    paddingTop: space.s16,
+  },
+  headerRow: {
+    display: "flex",
+    minWidth: 0,
+    alignItems: "flex-start",
+    gap: space.s12,
+  },
+  headerTitle: {
+    margin: 0,
+    minWidth: 0,
+    flex: 1,
+    overflowWrap: "break-word",
+    fontSize: text.sectionTitle,
+    fontWeight: weight.strong,
+    lineHeight: leading.tight,
+    color: color.fg,
+  },
+  /** The 32px actions centre on the title's first line without making the
+   *  row taller. */
+  headerActions: {
+    marginBlock: `calc(-1 * ${space.s4})`,
+    display: "flex",
+    flexShrink: 0,
+    alignItems: "center",
+    gap: space.s8,
+  },
+  identity: { marginTop: space.s10 },
+  tabRow: {
+    display: "flex",
+    height: space.s40,
+    alignItems: "stretch",
+    gap: space.s8,
+    paddingInline: space.s16,
+  },
+  headerTabs: {
+    marginInline: `calc(-1 * ${space.s24})`,
+    marginTop: space.s12,
+    borderBottomStyle: "solid",
+    borderBottomWidth: stroke.hairline,
+    borderBottomColor: color.divider,
+  },
+  headerStat: {
+    marginLeft: "auto",
+    display: "flex",
+    alignItems: "center",
+    paddingRight: space.s8,
+  },
+  /** The phone overview's footer of review actions, clear of the home bar. */
+  phoneActions: {
+    display: "flex",
+    flexShrink: 0,
+    alignItems: "center",
+    gap: space.s8,
+    backgroundColor: color.page,
+    paddingInline: space.s12,
+    paddingTop: space.s8,
+    paddingBottom: prScale.safeBottomPad,
+  },
+  /** An icon button at the toolbar's end hangs its plate past the edge so
+   *  the glyph, not the plate, lines up with the content below. */
+  edge: {
+    marginInlineEnd: {
+      default: null,
+      [media.desktop]: `calc(-1 * ${space.s6})`,
+    },
+  },
+});

@@ -11,12 +11,14 @@ export interface PrHeadline {
     | "draft"
     | "changes-requested"
     | "stack-blocked"
+    | "blocked"
     | "ready"
     | "ahead"
     | "behind"
     | "behind-base"
     | "no-pr"
     | "unavailable"
+    | "rate-limited"
     | "clean";
   label: string;
   tone: "green" | "purple" | "red" | "yellow" | "muted";
@@ -58,11 +60,15 @@ export function summarizeChecks(pr: PrDetails | null): CheckSummary {
  * that already has one — the state the GitHub App's missing actions:read scope
  * put every PR surface into, and one that never corrects itself because
  * nothing about it looks like an error worth retrying.
+ *
+ * `"rate-limited"` is a failed read with a known end: GitHub's quota for the
+ * installation is spent and returns at its reset. It reads as a quiet wait,
+ * not a fault, because nothing the person does brings it closer.
  */
 export function deriveHeadline(
   pr: PrDetails | null,
   git: GitStatusInfo | null,
-  prUnavailable = false,
+  prUnavailable: boolean | "rate-limited" = false,
 ): PrHeadline {
   const sharedCheckout = git?.sharedCheckout ?? false;
   const ahead = git?.ahead ?? 0;
@@ -85,7 +91,11 @@ export function deriveHeadline(
       return { key: "conflicts", label: "Merge conflicts", tone: "red" };
     const checks = summarizeChecks(pr);
     if (checks.failed > 0)
-      return { key: "failing", label: "Checks failed", tone: "red" };
+      return {
+        key: "failing",
+        label: `${checks.failed} check${checks.failed === 1 ? "" : "s"} failed`,
+        tone: "red",
+      };
     if (checks.pending > 0)
       return {
         key: "running",
@@ -106,6 +116,20 @@ export function deriveHeadline(
         label: `Draft #${draftBelow.number} below it`,
         tone: "yellow",
       };
+    // Nothing above holds it, yet the host still refuses the merge: a ruleset,
+    // a required review, or a required check that never reported. Saying
+    // "Ready to merge" there only sends the person into gh's refusal.
+    if (pr.mergeStateStatus === "BLOCKED")
+      return pr.autoMerge
+        ? { key: "blocked", label: "Merges when ready", tone: "green" }
+        : {
+            key: "blocked",
+            label:
+              pr.reviewDecision === "REVIEW_REQUIRED"
+                ? "Review required"
+                : "Blocked",
+            tone: "yellow",
+          };
     return { key: "ready", label: "Ready to merge", tone: "green" };
   }
   // This branch state belongs to the instance as a whole. It cannot safely be
@@ -113,6 +137,12 @@ export function deriveHeadline(
   // PR status relevant here: shared checkouts do not create per-session PRs.
   if (sharedCheckout)
     return { key: "clean", label: "Up to date", tone: "muted" };
+  if (prUnavailable === "rate-limited")
+    return {
+      key: "rate-limited",
+      label: "GitHub rate limited",
+      tone: "muted",
+    };
   if (prUnavailable)
     return {
       key: "unavailable",

@@ -1,3 +1,6 @@
+import type { DotTone } from "../ui/status";
+import type { Place } from "./new-layout-place";
+import type { SettingsSectionKey } from "./settings-sections";
 import React from "react";
 import type { UnreadChat } from "./unread-chats";
 import type { UnifiedSession, Workspace } from "./types";
@@ -47,6 +50,15 @@ export interface Props {
   databasesActive: boolean;
   /** True while the Analytics surface is open. */
   analyticsActive: boolean;
+  /** True while the ChartMogul page is open. */
+  chartmogulActive: boolean;
+  /** True while the PostHog page is open. */
+  mcpAnalyticsActive: boolean;
+  meetingsActive: boolean;
+  /** True while the Roadmap page is open. */
+  roadmapActive: boolean;
+  /** True while Library's home is open. */
+  libraryHomeActive?: boolean;
   /**
    * Show the row for the session that hasn't started yet: with nothing in the
    * list, the sidebar still has one entry, and the main panel is its input.
@@ -54,8 +66,6 @@ export interface Props {
    * the panel does, instead of flashing while the first list request is out.
    */
   showDraftRow?: boolean;
-  /** Rendered beside Settings in the desktop account footer (the Update nudge). */
-  footerAccessory?: React.ReactNode;
   /** True while the main panel is showing that input. */
   draftRowActive?: boolean;
   /** Rename a project folder. */
@@ -69,8 +79,21 @@ export interface Props {
   ) => void | Promise<void>;
   /** True while the archived view is open — highlights the Archived row. */
   archivedActive: boolean;
+  /** The Needs you page is open. */
+  needsYouActive?: boolean;
   /** True while the catch-up deck is open — highlights its entry. */
   catchUpActive: boolean;
+  /** The new layout's place, which decides what this column lists. Absent in
+   *  the default layout, where it lists everything. */
+  place?: Place;
+  /** The Settings section open as a Library page (Automations, Goals,
+   *  Security, Repositories, Skills, Memory): Library marks its row. */
+  toolPage?: SettingsSectionKey;
+  /** The Slack conversation open in the Channels place. */
+  channelId?: string;
+  /** The Plain ticket open on the Support page, which the Support place's
+   *  sidebar marks. */
+  supportThreadId?: string;
   /** Report unread destinations, including collapsed groups and sibling tabs. */
   onUnreadChatsChange?: (chats: UnreadChat[]) => void;
   /**
@@ -109,7 +132,9 @@ export interface Props {
 }
 
 export interface SidebarHandle {
-  archiveSelected: () => void;
+  /** Archive this session and open what follows it in the sidebar. False when
+   *  the sidebar does not list it, so the caller archives it another way. */
+  archiveSession: (id: string) => boolean;
 }
 
 export interface PersonalBandPinnedEntry {
@@ -171,12 +196,34 @@ export const MINE_STATUS_META: Array<{
   key: MineStatus;
   label: string;
   dotColor: string;
+  /** The same colour as a `Dot` tone (ui/status). */
+  tone: DotTone;
 }> = [
-  { key: "needsinput", label: "Needs input", dotColor: "var(--blue)" },
-  { key: "inprogress", label: "In progress", dotColor: "var(--yellow)" },
-  { key: "review", label: "Ready to merge", dotColor: "var(--green)" },
-  { key: "pending", label: "Backlog", dotColor: "var(--text-faint)" },
-  { key: "merged", label: "Done", dotColor: "var(--purple)" },
+  {
+    key: "needsinput",
+    label: "Needs input",
+    dotColor: "var(--blue)",
+    tone: "blue",
+  },
+  {
+    key: "inprogress",
+    label: "In progress",
+    dotColor: "var(--yellow)",
+    tone: "yellow",
+  },
+  {
+    key: "review",
+    label: "Ready to merge",
+    dotColor: "var(--green)",
+    tone: "green",
+  },
+  {
+    key: "pending",
+    label: "Backlog",
+    dotColor: "var(--text-faint)",
+    tone: "faint",
+  },
+  { key: "merged", label: "Done", dotColor: "var(--purple)", tone: "purple" },
 ];
 
 // ── Workspace rows ───────────────────────────────────────────────────────────

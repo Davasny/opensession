@@ -1,12 +1,14 @@
+import * as stylex from "@stylexjs/stylex";
+import { popup } from "../../ui/popup-styles";
 import {
   setCoordinatorMode,
   useIsCoordinating,
 } from "../../lib/coordinator-mode";
 import { errorMessage } from "../../lib/error-message";
-import { composerMenuIcon, composerMenuItem } from "../../lib/composer-classes";
+
 import type { UnifiedSession } from "../../lib/types";
 import { useWorkspaceRecord } from "../../lib/workspace-records";
-import { Menu, MENU_ICON } from "../../ui/menu";
+import { Menu, MENU_ICON, MenuLabel } from "../../ui/menu";
 import { toast } from "../../ui/toast";
 import { ComposerPressButton } from "../composer/ComposerControls";
 import { IconDelegate, IconGear } from "../icons";
@@ -46,7 +48,7 @@ export function CoordinatorMenuItems({
     <>
       <ComposerPressButton
         type="button"
-        className={composerMenuItem}
+        {...stylex.props(popup.item, popup.plainItem)}
         aria-pressed={on}
         title={
           on
@@ -58,27 +60,27 @@ export function CoordinatorMenuItems({
           toggleCoordinatorMode(session.id, on);
         }}
       >
-        <span className={composerMenuIcon}>
-          <IconDelegate size={22} />
+        <span {...stylex.props(popup.itemGlyph)}>
+          <IconDelegate size={20} />
         </span>
-        <span className="grow whitespace-nowrap">
+        <MenuLabel>
           {on ? "Turn off coordinator mode" : "Turn on coordinator mode"}
-        </span>
+        </MenuLabel>
       </ComposerPressButton>
       {workspace && (
         <ComposerPressButton
           type="button"
-          className={composerMenuItem}
+          {...stylex.props(popup.item, popup.plainItem)}
           title="Name, goal, project and who it is shared with"
           onPress={() => {
             close();
             openWorkspaceSettings(workspace.id);
           }}
         >
-          <span className={composerMenuIcon}>
-            <IconGear size={22} />
+          <span {...stylex.props(popup.itemGlyph)}>
+            <IconGear size={20} />
           </span>
-          <span className="grow whitespace-nowrap">Workspace settings…</span>
+          <MenuLabel>Workspace settings…</MenuLabel>
         </ComposerPressButton>
       )}
     </>
@@ -105,9 +107,9 @@ export function CoordinatorOverflowItems({
         }}
       >
         <IconDelegate size={20} className={MENU_ICON} />
-        <span className="grow">
+        <MenuLabel>
           {on ? "Turn off coordinator mode" : "Turn on coordinator mode"}
-        </span>
+        </MenuLabel>
       </Menu.Item>
       {workspace && (
         <Menu.Item
@@ -117,7 +119,7 @@ export function CoordinatorOverflowItems({
           }}
         >
           <IconGear size={20} className={MENU_ICON} />
-          <span className="grow">Workspace settings…</span>
+          <MenuLabel>Workspace settings…</MenuLabel>
         </Menu.Item>
       )}
     </>

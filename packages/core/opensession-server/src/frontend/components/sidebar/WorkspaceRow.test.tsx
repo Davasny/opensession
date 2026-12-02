@@ -1,11 +1,8 @@
 import { expect, test } from "bun:test";
 import React, { type ReactElement, type ReactNode } from "react";
-import {
-  SIDEBAR_SWIPE_ACTION_UNSNOOZE,
-  SIDEBAR_SWIPE_ROW,
-  SIDEBAR_WS_ROW,
-} from "../../lib/sidebar-classes";
+import { SIDEBAR_SWIPE_ROW } from "../../lib/sidebar-classes";
 import type { WsRow } from "../../lib/sidebar-types";
+import { classString, type Styles } from "../../ui/sx";
 
 Object.assign(globalThis, {
   window: {
@@ -38,6 +35,7 @@ interface ClickEvent {
 interface TreeProps {
   children?: ReactNode;
   className?: string;
+  xstyle?: Styles;
   onClick?: (event: ClickEvent) => void;
   "data-sidebar-item-key"?: string;
   "data-swipe-action"?: string;
@@ -139,7 +137,10 @@ test("renders workspace row state and wires row and swipe actions", () => {
   );
 
   expect(tree.props.className).toBe(SIDEBAR_SWIPE_ROW);
-  expect(rowButton?.props.className).toContain(SIDEBAR_WS_ROW);
+  // A rail row: StyleX names the class `<file>__<styles>.<key>` under test.
+  expect(classString(rowButton?.props.xstyle)).toContain(
+    "sidebarStyles.rowRail",
+  );
   expect(rowButton?.props["data-unread"]).toBe(true);
   expect(
     elements.some((element) => element.type === WorkspaceDraftIndicator),
@@ -239,7 +240,10 @@ test("a snoozed row's leading swipe wakes it instead of pinning", () => {
   );
 
   expect(pinAction).toBeUndefined();
-  expect(wakeAction?.props.className).toContain(SIDEBAR_SWIPE_ACTION_UNSNOOZE);
+  // StyleX names a class `<file>__<styles>.<key>` under test.
+  expect(classString(wakeAction?.props.xstyle)).toContain(
+    "sidebarStyles.swipeUnsnooze",
+  );
   wakeAction?.props.onClick?.({ stopPropagation: () => {} });
   expect({ closedSwipe, pinned, unsnoozed }).toEqual({
     closedSwipe: 1,

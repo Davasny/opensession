@@ -1,37 +1,48 @@
+import * as stylex from "@stylexjs/stylex";
 import React from "react";
 import {
   SIDEBAR_AUTOMATION_RUNS,
-  SIDEBAR_BAND_CHEVRON,
-  SIDEBAR_BAND_CHEVRON_COLLAPSED,
-  SIDEBAR_BAND_LABEL,
-  SIDEBAR_BAND_TOGGLE,
-  SIDEBAR_BAND_TOGGLE_INSET,
-  SIDEBAR_GROUP_CHEVRON,
-  SIDEBAR_GROUP_CHEVRON_COLLAPSED,
+  SIDEBAR_BAND_TOGGLE_STYLES,
   SIDEBAR_GROUP_COUNT,
-  SIDEBAR_GROUP_HEADER,
-  SIDEBAR_GROUP_HEADER_INSET,
   SIDEBAR_GROUP_NAME,
-  SIDEBAR_HEADER_ROW,
   SIDEBAR_INDEPENDENT_SCROLL,
-  SIDEBAR_INDEPENDENT_SECTION,
   SIDEBAR_RAIL,
-  SIDEBAR_STICKY_BAND,
-  SIDEBAR_STICKY_BAND_ROW,
-  SIDEBAR_STUCK_BACKING,
+  sidebarBandChevron,
+  sidebarBandHeading,
+  sidebarChevron,
+  sidebarStyles,
 } from "../../lib/sidebar-classes";
 import type { SidebarPersonSessions } from "../../lib/sidebar-people";
 import type { UnifiedSession } from "../../lib/types";
-import { cn } from "../../ui/cn";
 import { UserAvatar } from "../UserAvatar";
 import { IconChevronDown } from "../icons";
+import { ListRow } from "../../ui/list-row";
+import { EmptyState } from "../../ui/state";
+import { space } from "../../ui/tokens.stylex";
+import { SidebarHeaderButton } from "./SidebarRowButton";
+
+const styles = stylex.create({
+  empty: {
+    marginInline: space.s16,
+    marginBlock: space.s32,
+    paddingTop: space.s0,
+    paddingBottom: space.s0,
+  },
+});
 
 /**
  * Teammates with a running or just-finished session. Each member is an
  * independent, open-by-default disclosure so a busy teammate can be folded
  * without hiding everybody else.
+ *
+ * With nobody to list it renders nothing, unless `emptyHint` asks it to say
+ * so: in the Team place the band is the list, so an empty one is news.
  */
 export function PeopleBand({
+  title = "Team",
+  groupKeyPrefix = "person:",
+  tightEnd = false,
+  emptyHint,
   groups,
   open,
   isGroupOpen,
@@ -39,6 +50,14 @@ export function PeopleBand({
   onToggleGroup,
   renderSession,
 }: {
+  title?: string;
+  /** Where each person's open state is kept. Team's repo bands list the same
+   *  person once per repo, so each repo gives its people their own keys. */
+  groupKeyPrefix?: string;
+  /** Another band of the same list follows (Team's repo bands), so this one
+   *  closes with the short gap rather than the end of a section. */
+  tightEnd?: boolean;
+  emptyHint?: string;
   groups: SidebarPersonSessions[];
   open: boolean;
   isGroupOpen: (key: string) => boolean;
@@ -46,27 +65,30 @@ export function PeopleBand({
   onToggleGroup: (key: string) => void;
   renderSession: (session: UnifiedSession) => React.ReactNode;
 }) {
-  if (groups.length === 0) return null;
+  if (groups.length === 0)
+    return emptyHint ? (
+      // The same empty state Sessions shows with nothing to list.
+      // Longhands, so they outrank the state's own padding block.
+      <EmptyState xstyle={styles.empty}>{emptyHint}</EmptyState>
+    ) : null;
 
   return (
-    <div className={cn(SIDEBAR_INDEPENDENT_SECTION, "mt-2 pb-7")}>
-      <div
-        className={cn(
-          SIDEBAR_BAND_LABEL,
-          "py-0 pl-0 pr-2 desktop:pr-0",
-          SIDEBAR_STICKY_BAND,
-          SIDEBAR_STICKY_BAND_ROW,
-          SIDEBAR_STUCK_BACKING,
-        )}
-        data-sticky-head
-      >
-        <button
-          className={cn(SIDEBAR_BAND_TOGGLE, SIDEBAR_BAND_TOGGLE_INSET)}
+    <div
+      {...stylex.props(
+        sidebarStyles.independentSection,
+        sidebarStyles.bandTop,
+        tightEnd ? sidebarStyles.bandEndTight : sidebarStyles.bandEnd,
+      )}
+    >
+      <div className={sidebarBandHeading()} data-sticky-head>
+        <ListRow
+          variant="bare"
+          xstyle={SIDEBAR_BAND_TOGGLE_STYLES}
           onClick={onToggleBand}
-          title={open ? "Collapse team" : "Expand team"}
+          title={open ? `Collapse ${title}` : `Expand ${title}`}
           aria-expanded={open}
         >
-          <span className="min-w-0 truncate">Team</span>
+          <span {...stylex.props(sidebarStyles.truncate)}>{title}</span>
           <span className={SIDEBAR_GROUP_COUNT}>
             {groups.reduce(
               (count, group) => count + group.activeSessions.length,
@@ -74,29 +96,21 @@ export function PeopleBand({
             )}
           </span>
           <IconChevronDown
-            className={cn(
-              SIDEBAR_BAND_CHEVRON,
-              "group-hover/band:visible group-hover/band:text-dim",
-              !open && SIDEBAR_BAND_CHEVRON_COLLAPSED,
-            )}
-            size={18}
+            className={sidebarBandChevron({ collapsed: !open, brighten: true })}
+            size={20}
             style={{ transform: open ? "none" : "rotate(-90deg)" }}
           />
-        </button>
+        </ListRow>
       </div>
       {open && (
         <div className={SIDEBAR_INDEPENDENT_SCROLL}>
           {groups.map((group) => {
-            const groupKey = `person:${group.key}`;
+            const groupKey = `${groupKeyPrefix}${group.key}`;
             const personOpen = isGroupOpen(groupKey);
             return (
               <React.Fragment key={group.key}>
-                <button
-                  className={cn(
-                    SIDEBAR_GROUP_HEADER,
-                    SIDEBAR_GROUP_HEADER_INSET,
-                    SIDEBAR_HEADER_ROW,
-                  )}
+                <SidebarHeaderButton
+                  header={{ kind: "item" }}
                   onClick={(event) => {
                     const header = event.currentTarget;
                     onToggleGroup(groupKey);
@@ -115,20 +129,22 @@ export function PeopleBand({
                     <UserAvatar name={group.label} size={20} />
                   </span>
                   <span className={SIDEBAR_GROUP_NAME}>{group.label}</span>
-                  <span className={cn(SIDEBAR_GROUP_COUNT, "shrink-0")}>
+                  <span
+                    {...stylex.props(
+                      sidebarStyles.count,
+                      sidebarStyles.shrink0,
+                    )}
+                  >
                     {group.activeSessions.length}
                   </span>
                   <IconChevronDown
-                    className={cn(
-                      SIDEBAR_GROUP_CHEVRON,
-                      !personOpen && SIDEBAR_GROUP_CHEVRON_COLLAPSED,
-                    )}
+                    className={sidebarChevron(!personOpen)}
                     size={22}
                     style={{
                       transform: personOpen ? "none" : "rotate(-90deg)",
                     }}
                   />
-                </button>
+                </SidebarHeaderButton>
                 {personOpen && (
                   <div className={SIDEBAR_AUTOMATION_RUNS}>
                     {group.activeSessions.map(renderSession)}

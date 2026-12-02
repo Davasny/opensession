@@ -200,6 +200,24 @@ export const INTERNAL_MCP_CAPABILITIES = {
     guidance:
       "Publish the run's finished HTML report into the durable Reports view.",
   },
+  "opensession-chartmogul": {
+    summary:
+      "Read the company's subscription revenue from ChartMogul: metrics, MRR movements, customers and plans.",
+    guidance:
+      "Answer revenue, churn and customer questions from ChartMogul: chartmogul_metrics for trends, chartmogul_activities for who moved, chartmogul_customer for one account.",
+  },
+  "opensession-mcp-analytics": {
+    summary:
+      "Query the instance's PostHog project with HogQL and save charts to the PostHog page for the team.",
+    guidance:
+      "Query MCP tool calls in PostHog with mcp_analytics_query; save a chart worth keeping with mcp_analytics_save_chart.",
+  },
+  "opensession-roadmap": {
+    summary:
+      "The company roadmap: direction, initiatives on Now, Next and Later, and ideas with the customer and team evidence behind them.",
+    guidance:
+      "Read get_roadmap before judging what matters or proposing product work. File customer wishes and product ideas you come across with suggest_idea (quote the ask, say who and link it; pass idea_id when it already exists). Link work on an initiative with link_work and post progress with post_initiative_update.",
+  },
   "opensession-databases": {
     summary:
       "Create, fill and query named SQLite databases kept by Open Session, browsed in the Databases view.",
@@ -216,6 +234,12 @@ export const INTERNAL_MCP_CAPABILITIES = {
       "Read this instance's own disk, memory, load, process fleets and agent status.",
     guidance:
       "Inspect this instance's disk, memory, load, process fleets, and agent status.",
+  },
+  "opensession-usage": {
+    summary:
+      "Read used and remaining percent of every Claude, Codex and SuperGrok subscription this run may use.",
+    guidance:
+      "Before big work, check subscription headroom with `read_subscription_usage`: remaining percent per limit, resets, usable accounts.",
   },
   "opensession-audit": {
     summary: "Read one day's rolled-up audit digest.",
@@ -265,6 +289,10 @@ export function sessionsGuidance(toolNames?: readonly string[]): string {
     );
   else if (has.has("task_status"))
     parts.push("Follow tasks this session started with `task_status`.");
+  if (has.has("request_review"))
+    parts.push(
+      "In a Code session, have a change reviewed before it ships with `request_review` instead of writing a review brief for `spawn_task`.",
+    );
   if (has.has("suggest_task"))
     parts.push(
       "`suggest_task` is only for a drive-by finding: self-contained work unrelated to the current request that this session will not pick up. Follow-ups go in your reply as a plain suggestion.",

@@ -1,11 +1,39 @@
 import * as React from "react";
 import { IconChevronDown } from "../components/icons";
+import * as stylex from "@stylexjs/stylex";
+import type {
+  CompiledStyles,
+  StyleXArray,
+  StyleXStyles,
+} from "@stylexjs/stylex";
+import { mergeProps } from "@base-ui/react/merge-props";
 import { cn } from "./cn";
+import { ControlScale } from "./control-scale";
+import { paneScale } from "../lib/shell.stylex";
+import {
+  blur,
+  color,
+  controlHeight,
+  corner,
+  focus,
+  leading,
+  glassRow,
+  material,
+  media,
+  motion,
+  opacity,
+  radius,
+  shadow,
+  space,
+  text,
+  weight,
+} from "./tokens.stylex";
 
 /**
- * Button primitive — the shared optics for text, icon+label, and icon-only
- * buttons. New buttons go through this; legacy `.btn-*` classes in legacy.css
- * migrate here opportunistically when touched (strangler pattern).
+ * Button primitive: the shared optics for text, icon+label, and icon-only
+ * buttons. The first primitive authored in StyleX against the closed scales in
+ * `tokens.stylex.ts` (see docs/design-system.md): callers place it with
+ * `xstyle`, and pick its look with `variant` and `size`.
  *
  * The icon/spacing rules are ported from a mature button system
  * (webapp Button.res + ButtonWithIcon.res — the product these iconic-pro
@@ -19,8 +47,8 @@ import { cn } from "./cn";
  *  - dim the leading icon relative to the label (opacity-50 on
  *    neutral weights, a lighter tint on the primary) — the label stays the
  *    dominant read, the icon is support;
- *  - icon-only buttons go square with symmetric padding and the icon
- *    dead-centered, UNdimmed — there the icon *is* the label;
+ *  - icon-only buttons go square with symmetric padding, a squircle corner
+ *    and the icon dead-centered, UNdimmed — there the icon *is* the label;
  *  - press feedback is a whole-button scale tick (active:scale-97).
  *
  * `caret` is the mirror of `icon` for menu triggers: one trailing chevron,
@@ -47,190 +75,695 @@ type Variant =
   | "primary"
   | "soft"
   | "ghost"
+  | "quiet"
   | "overlay"
+  | "media"
+  | "glass"
   | "success"
   | "danger"
   | "warning"
   | "danger-strong"
-  | "success-strong";
-type Size = "sm" | "md" | "lg";
+  | "success-strong"
+  | "merged-strong"
+  | "tile"
+  | "tile-bubble";
+type Size = "inline" | "xs" | "sm" | "md" | "lg" | "xl" | "fab";
 
-const sizes: Record<Size, string> = {
-  // Heights bracket the app's existing chrome: 32px matches the viewer
-  // header buttons, 26px the chip/inline tier.
+/** Every Button's own element, as a condition: weights a strip's scale
+ *  (ui/control-scale) over a class string a host primitive adds. */
+const SCALED = ":is(button, a)";
+
+/** A `tile` that is the place you are in, under Glass. Weighted as an
+ *  ancestor rule, so the plate holds under the pointer. */
+const GLASS_CURRENT = ":is(html[data-material=glass] [aria-current=page])";
+/** A `tile-bubble` lit or under the pointer, short of keyboard focus. */
+const BUBBLE_BARE =
+  ":is(html [data-minibar] *):is([aria-current=page], :hover):not(:focus-visible)";
+
+/** `color-mix` ink at a fixed strength over whatever surface is behind it. */
+const ink = (c: string, pct: number) =>
+  `color-mix(in oklab, ${c} ${pct}%, transparent)`;
+
+const styles = stylex.create({
+  base: {
+    // A Button a primitive hides with the `hidden` attribute (a
+    // questionnaire's inactive Previous/Next) must not paint: the display
+    // rule here would otherwise beat the UA's `[hidden]` rule.
+    display: { default: "inline-flex", ":is([hidden])": "none" },
+    alignItems: "center",
+    justifyContent: "center",
+    borderStyle: "solid",
+    borderWidth: 1,
+    // A gloss starts at the border edge, not inside it. From the padding
+    // edge it tiles into the transparent 1px border, so the gradient's dark
+    // foot painted a seam along the top and its lit head one along the
+    // bottom of every filled plate.
+    backgroundOrigin: "border-box",
+    whiteSpace: "nowrap",
+    userSelect: "none",
+    // Inert on a <button>, load-bearing under `render`: an <a> underlines
+    // its text by default, so a button that navigates would arrive looking
+    // like body copy.
+    textDecoration: "none",
+    fontWeight: weight.medium,
+    // The scale, last, moves on the press curve; the colours on the ease.
+    transitionProperty: "color, background-color, border-color, filter, scale",
+    transitionTimingFunction: `${motion.ease}, ${motion.ease}, ${motion.ease}, ${motion.ease}, ${material.pressEase}`,
+    transitionDuration: `${motion.micro}, ${motion.micro}, ${motion.micro}, ${motion.micro}, ${material.pressDuration}`,
+    scale: { default: null, ":active": material.pressScale },
+    // One keyboard focus treatment for every variant, with the forced-colors
+    // fallback, instead of each engine's default outline.
+    outline: { default: null, ":focus-visible": focus.ring },
+    outlineOffset: { default: null, ":focus-visible": focus.offset },
+    outlineColor: {
+      default: null,
+      [media.forcedColors]: { default: null, ":focus-visible": "Highlight" },
+    },
+    pointerEvents: { default: null, ":disabled": "none" },
+    // aria-disabled keeps a control focusable (a busy refresh, a held
+    // destination that vanished) but reads as disabled all the same.
+    opacity: {
+      default: null,
+      ":is(:disabled, [aria-disabled=true])": opacity.disabled,
+    },
+  },
+
+  // Heights bracket the app's chrome: 32 matches the viewer header buttons,
+  // 26 the chip/inline tier.
   //
-  // One radius across every size: `rounded-control`, the corner the rest of
-  // the chrome already uses (legacy.css authors it as `calc(10px*var(--rf))`
-  // on .btn-viewer-pin / .btn-panel-toggle / .btn-viewer-newsession). The
-  // `rounded-xs`/`rounded-sm` this used to ship read visibly squarer than the
-  // buttons it sat beside — enough that call sites kept patching it back out
-  // by hand. Holding one corner across the scale is also what makes the three
-  // sizes read as one family: it goes pill on the short sizes, exactly as the
-  // ~26px chrome buttons already do, and stays a soft rect on lg.
+  // A labelled button is a pill at every size and variant. It matches the
+  // new-session Create and the tabs. A true pill also opts out of base.css's
+  // squircle (a squircle at 50% is a lobed blob). An icon-only button is a
+  // squircle instead (`iconOnlyCorner`), like the minibar tiles, except a
+  // FAB and a `glass` disc, which stay true circles.
   //
-  // There used to be an `xs` between nothing and `sm`, 24px against 26px with
-  // the same padding, type and corner. Two names for one control: the 2px
-  // never told anyone anything, and choosing between them was a coin toss.
-  sm: "min-h-[26px] px-2.5 text-xs rounded-control",
-  md: "min-h-8 px-3 text-sm rounded-control",
-  lg: "min-h-9 px-3.5 text-base rounded-control",
-};
+  // Padding sits half a step wider than it did as a rect: a pill's ends eat
+  // into the label's air.
+  //
+  // At phone width every size is a 44px touch target: a finger does not get
+  // smaller with the label. Call sites used to patch `phone:min-h-11` on one
+  // button at a time, and the ones that forgot shipped 26px targets.
+  //
+  // One line box for every size (`leading.label`). The label is trimmed to
+  // its cap band (`styles.label`), so it only shows on an element child or a
+  // wrap.
+  // A figure you can open, set in a line of meta text (the phone session
+  // bar's cost): the line's size, no padding and no height of its own, at
+  // every width. The line around it is the target.
+  inline: {
+    minHeight: space.s0,
+    lineHeight: leading.label,
+    paddingInline: space.s0,
+    fontSize: text.meta,
+    borderRadius: radius.sm,
+  },
+  // A glyph control nested inside another control: a tab's close, a
+  // chip's remove. Its host is a 26 to 32px row, so on a phone it takes 26
+  // rather than a 44 that would grow the host; the host is the target.
+  xs: {
+    minHeight: {
+      default: controlHeight.xs,
+      [media.phone]: controlHeight.sm,
+    },
+    lineHeight: leading.label,
+    paddingInline: space.s8,
+    fontSize: text.meta,
+    borderRadius: radius.pill,
+  },
+  sm: {
+    minHeight: {
+      default: controlHeight.sm,
+      [media.phone]: controlHeight.touch,
+    },
+    lineHeight: leading.label,
+    paddingInline: space.s12,
+    fontSize: text.label,
+    borderRadius: radius.pill,
+  },
+  md: {
+    minHeight: {
+      default: controlHeight.md,
+      [media.phone]: controlHeight.touch,
+    },
+    lineHeight: leading.label,
+    paddingInline: space.s14,
+    fontSize: text.label,
+    borderRadius: radius.pill,
+  },
+  lg: {
+    minHeight: {
+      default: controlHeight.lg,
+      [media.phone]: controlHeight.touch,
+    },
+    lineHeight: leading.label,
+    paddingInline: space.s16,
+    fontSize: text.body,
+    borderRadius: radius.pill,
+  },
+  xl: {
+    minHeight: {
+      default: controlHeight.xl,
+      [media.phone]: controlHeight.touch,
+    },
+    lineHeight: leading.label,
+    paddingInline: space.s16,
+    fontSize: text.body,
+    borderRadius: radius.pill,
+  },
 
-// Leading icon + label: shave 4px off the icon side, which is the glyph's own
-// whitespace minus the label's side bearing (see doc block).
-const iconLeadPad: Record<Size, string> = {
-  sm: "pl-1.5",
-  md: "pl-2",
-  lg: "pl-2.5",
-};
+  // A floating action button: icon-only, a true circle, 44px on desktop and
+  // the 56px thumb target on a phone. It floats over the page, so it lifts a
+  // tier past a resting control (`fabLift`, applied after the variant).
+  fab: {
+    minHeight: {
+      default: controlHeight.touch,
+      [media.phone]: controlHeight.fab,
+    },
+    lineHeight: leading.label,
+    paddingInline: space.s16,
+    fontSize: text.label,
+    borderRadius: radius.pill,
+  },
+  fabLift: {
+    boxShadow: { default: shadow.xs, [media.phone]: shadow.md },
+  },
+  // A strip of chrome's own size for every control in it (ui/control-scale),
+  // merged last so it holds over the size and the caller's placement.
+  // The new layout's window row: a 30px square.
+  // Each is weighted like an element-qualified rule (`SCALED`, which every
+  // Button matches), so it also holds over a host primitive's own class
+  // string (a floating top-bar control).
+  scaleWindow: {
+    width: { default: null, [SCALED]: paneScale.chromeControl },
+    height: { default: null, [SCALED]: paneScale.chromeControl },
+    minHeight: { default: null, [SCALED]: paneScale.chromeControl },
+    paddingBlock: { default: null, [SCALED]: space.s0 },
+    paddingInlineStart: { default: null, [SCALED]: space.s0 },
+    paddingInlineEnd: { default: null, [SCALED]: space.s0 },
+  },
+  // The session header on a desktop: 30px tall, an icon-only one square.
+  scaleHeader: {
+    height: { default: null, [SCALED]: paneScale.chromeControl },
+    minHeight: { default: null, [SCALED]: paneScale.chromeControl },
+  },
+  scaleHeaderSquare: {
+    width: { default: null, [SCALED]: paneScale.chromeControl },
+  },
+  // The session header's actions on a phone: a 44px touch target at the
+  // label size, and the foreground ink in the installed app.
+  scaleHeaderPhone: {
+    minHeight: { default: null, [SCALED]: controlHeight.touch },
+    paddingBlock: { default: null, [SCALED]: space.s8 },
+    paddingInlineStart: { default: null, [SCALED]: space.s12 },
+    paddingInlineEnd: { default: null, [SCALED]: space.s12 },
+    fontSize: { default: null, [SCALED]: text.label },
+  },
+  scaleStandalone: { color: { default: null, [SCALED]: color.fg } },
+  // `press={false}`: no scale tick, for a button sitting inside a plate that
+  // does not shrink with it (a glass pill around a ghost).
+  noPress: { scale: { default: null, ":active": null } },
 
-// Trailing caret + label: the same 4px shave, on the caret's side.
-const caretTrailPad: Record<Size, string> = {
-  sm: "pr-1.5",
-  md: "pr-2",
-  lg: "pr-2.5",
-};
+  // The air between glyph and label (see the doc block for the measurement).
+  // `busy`: disabled while its action is in hand, at full colour (a shimmer
+  // or spinner says so). Drops the disabled opacity, keeps everything else.
+  busy: { opacity: null },
+  // `collapseLabel`: in a narrow strip the label goes and the button squares
+  // up around its icon. Each size restates its own resting padding (the
+  // icon side's shave and the plain side), since a style merged later
+  // replaces a property at every width.
+  collapsedLabel: { display: { default: null, [media.narrowStrip]: "none" } },
+  collapse_xs: {
+    paddingInlineStart: { default: space.s6, [media.narrowStrip]: space.s2 },
+    paddingInlineEnd: { default: space.s8, [media.narrowStrip]: space.s2 },
+  },
+  collapse_sm: {
+    paddingInlineStart: { default: space.s8, [media.narrowStrip]: space.s2 },
+    paddingInlineEnd: { default: space.s12, [media.narrowStrip]: space.s2 },
+  },
+  collapse_md: {
+    paddingInlineStart: { default: space.s10, [media.narrowStrip]: space.s6 },
+    paddingInlineEnd: { default: space.s14, [media.narrowStrip]: space.s6 },
+  },
+  collapse_lg: {
+    paddingInlineStart: { default: space.s12, [media.narrowStrip]: space.s8 },
+    paddingInlineEnd: { default: space.s16, [media.narrowStrip]: space.s8 },
+  },
+  leadGap: { gap: space.s6 },
+  plainGap: { gap: space.s4 },
 
-// The air between glyph and label. One gap utility only: a second one on the
-// same element resolves by Tailwind's output order rather than by the order
-// they are written, so the two cases pick a value instead of layering.
-const LEAD_GAP = "gap-1.5";
-const PLAIN_GAP = "gap-1";
+  // Leading icon + label: shave 4px off the icon side, which is the glyph's
+  // own whitespace minus the label's side bearing.
+  iconLead_inline: {},
+  iconLead_xs: { paddingInlineStart: space.s6 },
+  iconLead_sm: { paddingInlineStart: space.s8 },
+  iconLead_md: { paddingInlineStart: space.s10 },
+  iconLead_lg: { paddingInlineStart: space.s12 },
+  iconLead_xl: { paddingInlineStart: space.s12 },
+  iconLead_fab: { paddingInlineStart: space.s12 },
+  // Trailing caret + label: the same 4px shave, on the caret's side.
+  caretTrail_inline: {},
+  caretTrail_xs: { paddingInlineEnd: space.s6 },
+  caretTrail_sm: { paddingInlineEnd: space.s8 },
+  caretTrail_md: { paddingInlineEnd: space.s10 },
+  caretTrail_lg: { paddingInlineEnd: space.s12 },
+  caretTrail_xl: { paddingInlineEnd: space.s12 },
+  caretTrail_fab: { paddingInlineEnd: space.s12 },
+  // Icon-only on desktop: a squircle, not a circle. The control radius, like
+  // the minibar tiles, so every small icon button shares one shape. Phones
+  // keep the circle, the platform's toolbar shape.
+  iconOnlyCorner: {
+    borderRadius: { default: radius.pill, [media.desktop]: radius.control },
+    ["cornerShape"]: { default: null, [media.desktop]: corner.squircle },
+  },
+  // Icon-only: a square hit target, symmetric. It never shrinks: a row
+  // short of room squeezed a circle into an oval.
+  iconOnly_inline: { flexShrink: 0, paddingInline: space.s0 },
+  iconOnly_xs: {
+    flexShrink: 0,
+    width: { default: controlHeight.xs, [media.phone]: controlHeight.sm },
+    paddingInline: space.s0,
+  },
+  iconOnly_sm: {
+    flexShrink: 0,
+    width: { default: controlHeight.sm, [media.phone]: controlHeight.touch },
+    paddingInline: space.s0,
+  },
+  iconOnly_md: {
+    flexShrink: 0,
+    width: { default: controlHeight.md, [media.phone]: controlHeight.touch },
+    paddingInline: space.s0,
+  },
+  iconOnly_lg: {
+    flexShrink: 0,
+    width: { default: controlHeight.lg, [media.phone]: controlHeight.touch },
+    paddingInline: space.s0,
+  },
+  iconOnly_xl: {
+    flexShrink: 0,
+    width: { default: controlHeight.xl, [media.phone]: controlHeight.touch },
+    paddingInline: space.s0,
+  },
+  // A FAB stays a circle at every width: it was never a toolbar squircle.
+  iconOnly_fab: {
+    flexShrink: 0,
+    width: { default: controlHeight.touch, [media.phone]: controlHeight.fab },
+    paddingInline: space.s0,
+  },
 
-// The caret keys off the label, not the 20px icon step: an iconic-pro glyph at
-// 14 draws an arrow about as tall as the cap height of a 12px label, which is
-// the proportion a dropdown affordance wants. Bigger and it competes with the
-// text it qualifies.
-const caretSize: Record<Size, number> = { sm: 14, md: 16, lg: 18 };
+  // ── Variants ──
+  //
+  // Which one, in one line each. The question a variant answers is what the
+  // button is FOR on its surface, not how loud you want it:
+  //
+  // - `primary`: the answer. One per surface, and only where there is one.
+  // - `default`: a control standing alone on the page (a header action, a
+  //   toolbar, a card's single button). Raised, so it reads as a thing to
+  //   press against a surface that is otherwise flat.
+  // - `soft`: everything in a row that is not the answer, or any neutral
+  //   button sitting ON a panel or card. A grey plate, no edge.
+  // - `ghost`: a control that is mostly reporting state (a filter, an icon
+  //   in a row). Quiet until you reach for it.
+  // - `quiet`: a ghost in the faint ink, for actions that are always on the
+  //   page beside content (a message's copy, react, comment and more) and
+  //   should read past until reached for.
+  // - `overlay`: an inverse ghost floating over a dark media scrim.
+  // - `media`: a video's transport (play, sound, full screen) over the
+  //   picture itself. Full white at rest: a moving, bright picture under a
+  //   thin scrim swallows the overlay's 60% ink.
+  // - `glass`: a frosted disc over a picture or a scrim (the lightbox's
+  //   close, arrows and tools), where a solid plate would hide what is
+  //   behind it and a ghost would vanish into it.
+  // - the tones: `danger`, `success` and `warning` are tinted plates that
+  //   propose; `danger-strong` and `success-strong` are solid ones that
+  //   commit, and `merged-strong` is the solid purple of a merged pull
+  //   request, for the one action its band offers (Archive).
+  //
+  // Hover rules sit behind `(hover: hover)` so a tap on a phone does not
+  // leave a stuck wash. The lit state, the hover wash held on, is shared by
+  // Base UI's open state (`data-popup-open`, a menu trigger whose menu is
+  // open), a toggle that is on (`aria-pressed`), a filter trigger whose
+  // menu is narrowing what you see (`data-on`), and a place you are in
+  // (`aria-current="page"`, the minibar's tiles), so none of them repaints.
 
-// Icon-only: square hit target, symmetric.
-const iconOnlyPad: Record<Size, string> = {
-  sm: "w-[26px] px-0",
-  md: "w-8 px-0",
-  lg: "w-9 px-0",
-};
+  // Paper in light, graphite in dark: the hairline and the cast shadow are
+  // what say "raised", so the fill does not have to.
+  default: {
+    backgroundColor: material.controlFill,
+    borderColor: {
+      default: material.controlEdge,
+      ":hover": { default: null, [media.hover]: material.controlEdgeHover },
+    },
+    color: {
+      default: color.dim,
+      ":hover": { default: null, [media.hover]: color.fg },
+    },
+    backgroundImage: {
+      default: material.controlGloss,
+      ":hover": {
+        default: null,
+        [media.hover]: `${material.controlHover}, ${material.controlGloss}`,
+      },
+    },
+    boxShadow: material.controlShadow,
+  },
+  // Solid ink, for the one dominant action on a surface. The label is
+  // `onAccent`, not white: on an ink fill white-on-white is what dark mode
+  // would get. The hover takes `accentHover`, which picks its own direction
+  // per accent.
+  primary: {
+    backgroundColor: {
+      default: color.accent,
+      ":hover": { default: null, [media.hover]: color.accentHover },
+    },
+    borderColor: color.transparent,
+    color: color.onAccent,
+    backgroundImage: material.plateGloss,
+    boxShadow: `${material.plateRim}, ${shadow.xs}, ${material.accentGlow}`,
+  },
+  // A plate with no hairline: the quiet neutral button. The step is
+  // RELATIVE (ink over whatever is behind it), so it holds its shape on a
+  // panel, a card, or the sidebar's translucent material.
+  soft: {
+    backgroundColor: {
+      default: ink(color.fg, 8),
+      ":hover": { default: null, [media.hover]: ink(color.fg, 13) },
+      ":is([data-popup-open], [aria-pressed=true], [data-on], [aria-current=page])":
+        ink(color.fg, 13),
+    },
+    borderColor: color.transparent,
+    color: {
+      default: color.dim,
+      ":hover": { default: null, [media.hover]: color.fg },
+      ":is([data-popup-open], [aria-pressed=true], [data-on], [aria-current=page])":
+        color.fg,
+    },
+  },
+  ghost: {
+    backgroundColor: {
+      default: null,
+      ":hover": { default: null, [media.hover]: color.hover },
+      ":is([data-popup-open], [aria-pressed=true], [data-on], [aria-current=page])":
+        color.hover,
+    },
+    borderColor: color.transparent,
+    color: {
+      default: color.dim,
+      ":hover": { default: null, [media.hover]: color.fg },
+      ":is([data-popup-open], [aria-pressed=true], [data-on], [aria-current=page])":
+        color.fg,
+    },
+  },
+  // - `tile`: a place in the minibar (components/shell/Minibar). A ghost
+  //   whose lit state, the place you are in, stands up as a raised plate
+  //   under Glass, like the sidebar's selected row. `tile-bubble` is a tile
+  //   whose glyph is its own plate (a bubble): no wash or plate behind it
+  //   when it is lit or under the pointer, except for keyboard focus.
+  tile: {
+    backgroundColor: {
+      default: null,
+      ":hover": { default: null, [media.hover]: color.hover },
+      ":is([data-popup-open], [aria-pressed=true], [data-on], [aria-current=page])":
+        color.hover,
+      [GLASS_CURRENT]: glassRow.plate,
+    },
+    backgroundImage: { default: null, [GLASS_CURRENT]: glassRow.gloss },
+    boxShadow: { default: null, [GLASS_CURRENT]: glassRow.shadow },
+    borderColor: color.transparent,
+    color: {
+      default: color.dim,
+      ":hover": { default: null, [media.hover]: color.fg },
+      ":is([data-popup-open], [aria-pressed=true], [data-on], [aria-current=page])":
+        color.fg,
+    },
+  },
+  tileBubble: {
+    backgroundColor: {
+      default: null,
+      ":hover": { default: null, [media.hover]: color.hover },
+      ":is([data-popup-open], [aria-pressed=true], [data-on], [aria-current=page])":
+        color.hover,
+      [GLASS_CURRENT]: glassRow.plate,
+      [BUBBLE_BARE]: color.transparent,
+    },
+    backgroundImage: {
+      default: null,
+      [GLASS_CURRENT]: glassRow.gloss,
+      [BUBBLE_BARE]: "none",
+    },
+    backgroundOrigin: { default: "border-box", [BUBBLE_BARE]: "padding-box" },
+    boxShadow: {
+      default: null,
+      [GLASS_CURRENT]: glassRow.shadow,
+      [BUBBLE_BARE]: "none",
+    },
+    borderColor: color.transparent,
+    color: {
+      default: color.dim,
+      ":hover": { default: null, [media.hover]: color.fg },
+      ":is([data-popup-open], [aria-pressed=true], [data-on], [aria-current=page])":
+        color.fg,
+    },
+  },
+  quiet: {
+    backgroundColor: {
+      default: null,
+      ":hover": { default: null, [media.hover]: color.hover },
+      ":is([data-popup-open], [aria-pressed=true], [data-on], [aria-current=page])":
+        color.hover,
+    },
+    borderColor: color.transparent,
+    color: {
+      default: color.faint,
+      ":hover": { default: null, [media.hover]: color.dim },
+      ":is([data-popup-open], [aria-pressed=true], [data-on], [aria-current=page])":
+        color.dim,
+    },
+  },
+  overlay: {
+    backgroundColor: {
+      default: color.transparent,
+      ":hover": { default: null, [media.hover]: ink(color.onScrim, 15) },
+      ":is([data-popup-open], [aria-pressed=true], [data-on], [aria-current=page])":
+        ink(color.onScrim, 15),
+    },
+    borderColor: color.transparent,
+    color: {
+      default: ink(color.onScrim, 60),
+      ":hover": { default: null, [media.hover]: color.onScrim },
+      ":is([data-popup-open], [aria-pressed=true], [data-on], [aria-current=page])":
+        color.onScrim,
+    },
+  },
+  media: {
+    backgroundColor: {
+      default: color.transparent,
+      ":hover": { default: null, [media.hover]: ink(color.onScrim, 15) },
+      ":is([data-popup-open], [aria-pressed=true], [data-on], [aria-current=page])":
+        ink(color.onScrim, 15),
+    },
+    borderColor: color.transparent,
+    color: color.onScrim,
+  },
+  // Frosted page colour over whatever is behind it. The hover lays the
+  // standard wash on top of the glass rather than replacing it, and the lit
+  // state firms the glass up.
+  glass: {
+    backgroundColor: {
+      default: ink(color.page, 60),
+      ":is([data-popup-open], [aria-pressed=true], [data-on], [aria-current=page])":
+        ink(color.page, 85),
+    },
+    backgroundImage: {
+      default: null,
+      ":hover": {
+        default: null,
+        [media.hover]: `linear-gradient(${color.hover}, ${color.hover})`,
+      },
+    },
+    borderColor: {
+      default: ink(color.fg, 10),
+      ":is([aria-pressed=true])": ink(color.fg, 30),
+    },
+    color: color.fg,
+    backdropFilter: blur.glassControl,
+    boxShadow: shadow.sm,
+  },
+  // The tones: a tinted plate that PROPOSES, a solid one that COMMITS. The
+  // tint is the `-soft` token, so it layers over any surface; the hover
+  // doubles it rather than adding an edge. Yellow has no strong half: it
+  // qualifies an action, and nothing in the app commits in yellow.
+  success: {
+    backgroundColor: {
+      default: color.greenSoft,
+      ":hover": { default: null, [media.hover]: ink(color.green, 22) },
+    },
+    borderColor: color.transparent,
+    color: color.green,
+  },
+  danger: {
+    backgroundColor: {
+      default: color.redSoft,
+      ":hover": { default: null, [media.hover]: ink(color.red, 22) },
+    },
+    borderColor: color.transparent,
+    color: color.red,
+  },
+  warning: {
+    backgroundColor: {
+      default: color.yellowSoft,
+      ":hover": { default: null, [media.hover]: ink(color.yellow, 22) },
+    },
+    borderColor: color.transparent,
+    color: color.yellow,
+  },
+  dangerStrong: {
+    backgroundColor: color.red,
+    borderColor: color.transparent,
+    color: color.onScrim,
+    backgroundImage: material.plateGloss,
+    boxShadow: `${material.plateRim}, ${shadow.xs}, ${material.redGlow}`,
+    filter: {
+      default: null,
+      ":hover": { default: null, [media.hover]: "brightness(110%)" },
+    },
+  },
+  successStrong: {
+    backgroundColor: color.green,
+    borderColor: color.transparent,
+    color: color.onScrim,
+    backgroundImage: material.plateGloss,
+    boxShadow: `${material.plateRim}, ${shadow.xs}`,
+    filter: {
+      default: null,
+      ":hover": { default: null, [media.hover]: "brightness(110%)" },
+    },
+  },
+  mergedStrong: {
+    backgroundColor: color.purple,
+    borderColor: color.transparent,
+    color: color.onScrim,
+    backgroundImage: material.plateGloss,
+    boxShadow: `${material.plateRim}, ${shadow.xs}`,
+    filter: {
+      default: null,
+      ":hover": { default: null, [media.hover]: "brightness(110%)" },
+    },
+  },
 
-// Solid ink: the heaviest weight, for the one dominant action on a surface (a
-// page header's CTA, a panel's single call to action). It was once a second
-// variant named `ink`, because the brand accent was red and, at that size, it
-// shouted. The accent is ink now, so the two names described one plate; the
-// older one is gone.
-//
-// The label is `text-on-accent` rather than a literal white: on an ink fill,
-// white-on-white is what you get in dark mode. And `brightness-110` (what
-// `primary` used to hover with) is invisible on a near-white or near-black
-// fill, so the hover takes `--accent-hover`, which picks its own direction:
-// toward the page while the accent is ink, deeper into the hue once it isn't.
-//
-// `plate-sheen` (styles/tailwind.css) is the top-down shading that keeps this
-// from reading as a flat printed rectangle. It is a white-then-black overlay,
-// so it costs the variant nothing per palette and survives the ink accent at
-// both ends of the light/dark range.
-const INK =
-  "bg-accent border-transparent text-on-accent plate-sheen smooth-shadow-xs hover:bg-accent-hover";
+  // ── Inner parts ──
+  glyph: { display: "inline-flex", flexShrink: 0, alignItems: "center" },
+  glyphMuted: { opacity: opacity.glyphMuted },
+  glyphOnTone: { opacity: opacity.glyphOnTone },
+  caret: { flexShrink: 0, opacity: opacity.glyphMuted },
+  // A text label is centred on its CAP BAND, not its line box: the line box
+  // carries the font's descender space, which put the ink ~1.75px high.
+  // `text-box` trims to cap height and baseline, right in every font.
+  label: { textBox: "trim-both cap alphabetic" },
+});
+
+const sizeStyle = {
+  inline: styles.inline,
+  xs: styles.xs,
+  sm: styles.sm,
+  md: styles.md,
+  lg: styles.lg,
+  xl: styles.xl,
+  fab: styles.fab,
+} as const;
+const iconLeadPad = {
+  inline: styles.iconLead_inline,
+  xs: styles.iconLead_xs,
+  sm: styles.iconLead_sm,
+  md: styles.iconLead_md,
+  lg: styles.iconLead_lg,
+  xl: styles.iconLead_xl,
+  fab: styles.iconLead_fab,
+} as const;
+const caretTrailPad = {
+  inline: styles.caretTrail_inline,
+  xs: styles.caretTrail_xs,
+  sm: styles.caretTrail_sm,
+  md: styles.caretTrail_md,
+  lg: styles.caretTrail_lg,
+  xl: styles.caretTrail_xl,
+  fab: styles.caretTrail_fab,
+} as const;
+const collapsePad = {
+  xs: styles.collapse_xs,
+  sm: styles.collapse_sm,
+  md: styles.collapse_md,
+  lg: styles.collapse_lg,
+} as const;
+const iconOnlyPad = {
+  inline: styles.iconOnly_inline,
+  xs: styles.iconOnly_xs,
+  sm: styles.iconOnly_sm,
+  md: styles.iconOnly_md,
+  lg: styles.iconOnly_lg,
+  xl: styles.iconOnly_xl,
+  fab: styles.iconOnly_fab,
+} as const;
+const variantStyle = {
+  default: styles.default,
+  primary: styles.primary,
+  soft: styles.soft,
+  ghost: styles.ghost,
+  quiet: styles.quiet,
+  overlay: styles.overlay,
+  media: styles.media,
+  glass: styles.glass,
+  success: styles.success,
+  danger: styles.danger,
+  warning: styles.warning,
+  "danger-strong": styles.dangerStrong,
+  "success-strong": styles.successStrong,
+  "merged-strong": styles.mergedStrong,
+  tile: styles.tile,
+  "tile-bubble": styles.tileBubble,
+} as const;
+
+// The caret keys off the label, not the 20px icon step: an iconic-pro glyph
+// at 14 draws an arrow about as tall as the cap height of a 12px label.
+// Leading-icon dimming: full-strength plates (primary, tones) take the
+// lighter dim, neutral weights the stronger one. Icon-only stays undimmed.
+const dimsOnTone = new Set<Variant>([
+  "primary",
+  "success",
+  "danger",
+  "warning",
+  "danger-strong",
+  "success-strong",
+  "merged-strong",
+]);
 
 /**
- * Which one, in one line each. The question a variant answers is what the
- * button is FOR on its surface, not how loud you want it:
- *
- * - `primary` — the answer. One per surface, and only where there is one.
- * - `default` — a control standing alone on the page: a header action, a
- *   toolbar, a card's single button. Raised, so it reads as a thing to press
- *   against a surface that is otherwise flat.
- * - `soft` — everything in a row that is not the answer: the Cancel beside a
- *   form's primary, two or more peers with no answer among them, or any
- *   neutral button sitting ON a panel or card. A grey plate, no edge. Raised
- *   plates in a row read as cards inside a card, and a hairline around each
- *   one draws a box about a label nobody is being asked to read.
- * - `ghost` — a control that is mostly reporting state (a filter, an icon in
- *   a row). Quiet until you reach for it.
- * - `overlay` — an inverse ghost floating over a dark media scrim.
- * - the tones — `danger`, `success` and `warning` are tinted plates that
- *   propose; `danger-strong` and `success-strong` are solid ones that commit.
- *   Two weights, no outline, so a Delete beside a Cancel is a red plate in a
- *   row of plates rather than a boxed label shouting over the quiet half.
+ * What a caller may change about a Button: where it sits, never what it looks
+ * like. Size, colour, padding and corner come from `size` and `variant`; a
+ * surface that needs something else needs a new variant, agreed once, rather
+ * than a local override that the next screen copies.
  */
-const variants: Record<Variant, string> = {
-  // The raised control look of the newest chrome (viewer Share button).
-  // Paper in light (`bg-button`), graphite in dark: the hairline and the cast
-  // shadow are what say "raised", so the fill does not have to — see the
-  // --button-surface note in base.css.
-  default:
-    "bg-button border-line text-dim smooth-shadow-xs hover:text-fg hover:border-line-strong",
-  primary: INK,
-  // A plate with no hairline: the quiet neutral button, and the one to reach
-  // for whenever a row holds more than one action (Cancel beside Save, a
-  // card's Run now · Edit · Delete). `default` cannot simply drop its border,
-  // because its fill is paper in light and the border plus shadow are what
-  // say raised — a row of them reads as plates inside a plate. `soft` steps
-  // the fill instead, so it still reads as a pressable thing at a quieter
-  // weight, and the hover goes one more step rather than adding an edge.
-  //
-  // The step is RELATIVE — ink over whatever is behind it, the same trick as
-  // --hover — not a fixed surface value. It used to be `bg-control`, which is
-  // tuned against the page: on a panel, where most of these rows actually
-  // live, #ebebeb on #f0f0f0 all but disappeared in light. 8% ink lands on
-  // that same #ebebeb over the white page, so nothing moved where the old
-  // value was right, and it holds its shape on a panel, a card, or the
-  // sidebar's translucent material.
-  soft: "bg-fg/8 border-transparent text-dim hover:bg-fg/13 hover:text-fg data-[popup-open]:bg-fg/13 data-[popup-open]:text-fg",
-  // No plate at all until you reach for it. A ghost is the right weight for a
-  // control that is *reporting state* as much as inviting a press — a filter
-  // that says "In all workspaces" is mostly a label — so the row stays quiet
-  // and the wash arrives on hover. `data-popup-open` is Base UI's: when the
-  // ghost is a menu trigger it has to stay lit while its own menu is open, or
-  // the thing you just clicked disappears out from under the popup.
-  ghost:
-    "border-transparent text-dim hover:bg-hover hover:text-fg data-[popup-open]:bg-hover data-[popup-open]:text-fg",
-  // Media previews float directly on a dark scrim rather than an app surface.
-  // Keep their safe action clusters as quiet inverse ghosts until hover; the
-  // shared variant lets lightboxes use Button's spacing, focus, and anchor
-  // rendering instead of rebuilding those fundamentals around raw controls.
-  overlay:
-    "border-transparent bg-transparent text-white/60 hover:bg-white/15 hover:text-white",
-  // The tones come in two weights and no third: a tinted plate that PROPOSES
-  // the action, and a solid one that COMMITS it. Both are fills, like every
-  // variant above — a tone used to be an outline, which put a red box around
-  // a Delete sitting next to a grey Cancel and made the quiet half of a
-  // confirm the loudest thing in the row.
-  //
-  // The tint is the `-soft` token, a 10-14% wash of the tone itself, so it
-  // layers over a panel, a card or the page without knowing which it is —
-  // the same relative step `soft` takes. The hover doubles it rather than
-  // adding an edge.
-  //
-  // Green is the second-most reached-for colour in the app after the accent
-  // (approve a review, merge, mark read), so it earns a pair of its own.
-  success: "bg-green-soft border-transparent text-green hover:bg-green/22",
-  danger: "bg-red-soft border-transparent text-red hover:bg-red/22",
-  // Yellow has no strong half: it qualifies an action ("delete the session,
-  // keep the worktree"), and nothing in the app commits in yellow.
-  warning: "bg-yellow-soft border-transparent text-yellow hover:bg-yellow/22",
-  // Solid red plate — the button that actually does the irreversible thing
-  // (a modal's confirm, the second click of a two-click close). Shares
-  // `primary`'s shape, so the two swap cleanly in a footer.
-  "danger-strong":
-    "bg-red border-transparent text-white plate-sheen smooth-shadow-xs hover:brightness-110",
-  // Solid green plate, for the affirmative action a surface wants read first
-  // — the deck's Skip, a workspace's Approve — where the tint would let a
-  // destructive neighbour dominate the row.
-  "success-strong":
-    "bg-green border-transparent text-white plate-sheen smooth-shadow-xs hover:brightness-110",
-};
-
-// Leading-icon dimming per variant (icon-only stays full strength).
-const iconDim: Record<Variant, string> = {
-  default: "opacity-60",
-  primary: "opacity-80",
-  soft: "opacity-60",
-  ghost: "opacity-60",
-  overlay: "opacity-60",
-  success: "opacity-80",
-  danger: "opacity-80",
-  warning: "opacity-80",
-  "danger-strong": "opacity-80",
-  "success-strong": "opacity-80",
-};
+export type ButtonLayoutStyles = StyleXStyles<{
+  margin?: string | number | null;
+  marginBlock?: string | number | null;
+  marginInline?: string | number | null;
+  marginTop?: string | number | null;
+  marginBottom?: string | number | null;
+  marginInlineStart?: string | number | null;
+  marginInlineEnd?: string | number | null;
+  flex?: string | number | null;
+  flexGrow?: string | number | null;
+  flexShrink?: string | number | null;
+  flexBasis?: string | number | null;
+  alignSelf?: string | number | null;
+  justifySelf?: string | number | null;
+  order?: string | number | null;
+  gridArea?: string | number | null;
+  gridColumn?: string | number | null;
+  gridRow?: string | number | null;
+  width?: string | number | null;
+  maxWidth?: string | number | null;
+  minWidth?: string | number | null;
+}>;
 
 type ButtonRenderProps = React.ComponentPropsWithoutRef<"button"> & {
   ref?: React.ForwardedRef<HTMLButtonElement>;
@@ -282,6 +815,42 @@ export type ButtonProps = React.ComponentPropsWithoutRef<"button"> & {
    * should not be followed has no href.
    */
   render?: React.ReactElement<ButtonRenderProps>;
+  /**
+   * `false` drops the press scale, for a button inside a plate that does
+   * not shrink with it (a ghost in a glass pill). Defaults to on.
+   */
+  press?: boolean;
+  /**
+   * Disabled and `aria-busy` while its action runs, without the disabled
+   * dimming: the control stays in full colour because the work is in hand,
+   * not unavailable.
+   */
+  busy?: boolean;
+  /**
+   * Inside a size container (`containerType: inline-size`) narrower than
+   * `media.narrowStrip`, hide the label and square up around the icon. The
+   * label stays the accessible name. Needs an `icon` and no caret or
+   * trailing glyph; sizes xs to lg.
+   */
+  collapseLabel?: boolean;
+  /**
+   * Layout-only StyleX overrides (margin, flex, grid placement, width). The
+   * type rejects anything that would change how the button looks; reach for
+   * `variant` and `size` for that.
+   */
+  xstyle?: ButtonLayoutStyles;
+  /**
+   * A primitive's own look on top of the variant, for a control in `ui/`
+   * that IS a button with a twist (the overlay action's white plate and
+   * reveal). Not for feature code: `bun scripts/ui-audit.ts` fails any use
+   * outside `ui/` (`button-skin`), where the answer is a variant here.
+   */
+  skin?: StyleXArray<CompiledStyles | null | undefined | boolean>;
+  /**
+   * @deprecated for anything but layout. Kept while call sites migrate to
+   * `xstyle`; `bun scripts/ui-audit.ts` counts the visual overrides.
+   */
+  className?: string;
 };
 
 export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
@@ -294,14 +863,22 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
       caret,
       trailing,
       render,
+      press = true,
+      busy = false,
+      collapseLabel = false,
+      xstyle,
+      skin,
       className,
       children,
       ...rest
     },
     ref,
   ) {
+    const scale = React.useContext(ControlScale);
     const hasLabel = children != null && children !== false && children !== "";
     const iconOnly = icon != null && !hasLabel;
+    // The phone header's touch size is for its buttons; a link keeps its own.
+    const isButton = render == null || render.type === "button";
     // A text label is centered on its CAP BAND, not on its line box. The
     // line box carries the font's descender space, so flex centering puts
     // the ink about 1.75px high — measured on the sm button: 6.5px of air
@@ -314,8 +891,27 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
     const hasPlainLabel =
       children != null &&
       (children.constructor === String || children.constructor === Number);
-    const label = hasPlainLabel ? (
-      <span className="[text-box:trim-both_cap_alphabetic]">{children}</span>
+    const collapses =
+      collapseLabel &&
+      icon != null &&
+      hasLabel &&
+      !caret &&
+      trailing == null &&
+      size in collapsePad;
+    // A hidden label leaves the accessibility tree, so a plain one is also
+    // the button's name.
+    const collapsedName =
+      collapses && hasPlainLabel && rest["aria-label"] == null
+        ? { "aria-label": String(children) }
+        : null;
+    const label = collapses ? (
+      <span
+        {...stylex.props(hasPlainLabel && styles.label, styles.collapsedLabel)}
+      >
+        {children}
+      </span>
+    ) : hasPlainLabel ? (
+      <span {...stylex.props(styles.label)}>{children}</span>
     ) : (
       children
     );
@@ -323,9 +919,13 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
       <>
         {icon != null && (
           <span
-            className={cn(
-              "inline-flex shrink-0 items-center",
-              !iconOnly && iconTone === "muted" && iconDim[variant],
+            {...stylex.props(
+              styles.glyph,
+              !iconOnly &&
+                iconTone === "muted" &&
+                (dimsOnTone.has(variant)
+                  ? styles.glyphOnTone
+                  : styles.glyphMuted),
             )}
           >
             {icon}
@@ -333,56 +933,87 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
         )}
         {label}
         {trailing != null && (
-          <span className="inline-flex shrink-0 items-center">{trailing}</span>
+          <span {...stylex.props(styles.glyph)}>{trailing}</span>
         )}
         {caret && (
           <IconChevronDown
-            className="shrink-0 opacity-55"
-            size={caretSize[size]}
+            className={stylex.props(styles.caret).className}
+            size={20}
           />
         )}
       </>
     );
-    const optics = cn(
-      // `no-underline` is inert on a <button> and load-bearing under
-      // `render`: an <a> underlines its text by default, so without it a
-      // button that navigates arrives looking like body copy.
-      "inline-flex items-center justify-center border whitespace-nowrap select-none no-underline",
-      icon != null && hasLabel ? LEAD_GAP : PLAIN_GAP,
-      // Text utilities carry different stock line heights even though this
-      // button scale pins its own heights. A single tight line box gives
-      // labels the same optical centre as fixed-size icons and chevrons.
-      "leading-none",
-      "font-medium transition-[color,background-color,border-color,filter,scale] active:scale-[0.96]",
-      // One keyboard focus treatment for every variant. Without it a
-      // Button falls back to the browser's default outline, which
-      // differs per engine and sits tight against the corner; the
-      // shared utility also carries the forced-colors fallback.
-      "focus-ring",
-      "disabled:pointer-events-none disabled:opacity-40",
-      sizes[size],
-      variants[variant],
+    const optics = stylex.props(
+      styles.base,
+      icon != null && hasLabel ? styles.leadGap : styles.plainGap,
+      sizeStyle[size],
+      variantStyle[variant],
       icon != null && hasLabel && iconLeadPad[size],
       (caret || trailing != null) && hasLabel && caretTrailPad[size],
       iconOnly && iconOnlyPad[size],
-      className,
+      // A FAB and a glass disc stay circles at every width.
+      iconOnly &&
+        size !== "fab" &&
+        variant !== "glass" &&
+        styles.iconOnlyCorner,
+      size === "fab" && styles.fabLift,
+      !press && styles.noPress,
+      // SAFETY: `collapses` is only true when `size in collapsePad`.
+      collapses && collapsePad[size as keyof typeof collapsePad],
+      busy && styles.busy,
+      skin,
+      xstyle,
+      scale === "window" && styles.scaleWindow,
+      scale === "header" && [
+        styles.scaleHeader,
+        iconOnly && styles.scaleHeaderSquare,
+      ],
+      (scale === "headerPhone" || scale === "headerStandalone") &&
+        isButton && [
+          styles.scaleHeaderPhone,
+          scale === "headerStandalone" && styles.scaleStandalone,
+        ],
     );
+    // A caller's `className` (a hook name) lands last. Styling goes through
+    // `xstyle`, which can only move the button, not restyle it.
+    const merged = (own?: string) => cn(optics.className, className, own);
+    const style =
+      optics.style || rest.style
+        ? { ...optics.style, ...rest.style }
+        : undefined;
 
     if (render) {
       // The caller's element is the more specific of the two, so its own
       // className lands last and wins the merge. `type="button"` is not
       // forced on: it means nothing on an anchor.
+      //
+      // Event handlers are chained, not overwritten. A trigger that renders
+      // this Button (a Tooltip, a ContextMenu) hands it its own onClick and
+      // pointer handlers, and a plain spread would drop the element's: the
+      // header's preview globe lost the click that opens the Browser tab and
+      // fell through to its href.
       const own = render.props;
       return React.cloneElement(render, {
-        ...rest,
+        ...mergeProps(own, rest),
+        ...(busy ? { "aria-busy": true, "aria-disabled": true } : null),
+        ...collapsedName,
         ref,
-        className: cn(optics, own.className),
+        className: merged(own.className),
+        style: own.style ? { ...style, ...own.style } : style,
         children: content,
       });
     }
 
     return (
-      <button type="button" ref={ref} className={optics} {...rest}>
+      <button
+        type="button"
+        ref={ref}
+        {...rest}
+        {...(busy ? { disabled: true, "aria-busy": true } : null)}
+        {...collapsedName}
+        className={merged()}
+        style={style}
+      >
         {content}
       </button>
     );

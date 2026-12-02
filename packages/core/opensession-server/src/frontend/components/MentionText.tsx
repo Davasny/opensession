@@ -1,14 +1,29 @@
+import * as stylex from "@stylexjs/stylex";
 import React from "react";
 import { parseMentions } from "../lib/mention-text";
+import { CHIP, personFaceClass } from "../lib/markdown-chip-classes";
 import { usePeople } from "../lib/people";
 import { githubLoginFor } from "./UserAvatar";
+import { color, geometry, media, tint } from "../ui/tokens.stylex";
+
+const styles = stylex.create({
+  link: {
+    color: color.accentInk,
+    textDecorationLine: "underline",
+    textDecorationColor: {
+      default: tint.accent40,
+      ":hover": { default: tint.accent40, [media.hover]: color.accent },
+    },
+    textUnderlineOffset: geometry.underlineOffset,
+  },
+});
 
 /**
  * Plain human text with @-mentions rendered as the person they name. Team
  * notes are plain text, not markdown, so they can't go through the renderer
  * that mints these chips for prompts and answers (markdown.ts) — this is the
- * same chip for the plain-text surface. It deliberately reuses the
- * `person-chip` classes from base.css so the two paths cannot drift apart, and
+ * same chip for the plain-text surface. It deliberately reuses the chip's
+ * classes (lib/markdown-chip-classes.ts) so the two paths cannot drift apart, and
  * the click is handled by the same document-level listener in App.tsx.
  *
  * Only names on the roster become chips (lib/mention-text.ts); an unmatched
@@ -29,7 +44,7 @@ export function MentionText({ text }: { text: string }) {
               href={token.text}
               target="_blank"
               rel="noreferrer"
-              className="text-accent underline decoration-accent/40 underline-offset-2 hover:decoration-accent"
+              {...stylex.props(styles.link)}
             >
               {token.text}
             </a>
@@ -41,20 +56,20 @@ export function MentionText({ text }: { text: string }) {
               key={i}
               role="button"
               tabIndex={0}
-              className="person-chip"
+              className={CHIP.person}
               data-person={token.name}
               title={`Show ${token.name}'s sidebar`}
             >
               {login ? (
                 <img
-                  className="person-chip-face"
+                  className={`person-chip-face ${personFaceClass("image")}`}
                   src={`https://github.com/${login}.png?size=36`}
                   alt=""
                   loading="lazy"
                 />
               ) : (
                 <span
-                  className="person-chip-face person-chip-initial"
+                  className={`person-chip-face person-chip-initial ${personFaceClass("initial")}`}
                   aria-hidden="true"
                 >
                   {token.name.slice(0, 1).toUpperCase()}

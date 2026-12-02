@@ -1,13 +1,9 @@
 import type { RefObject } from "react";
 import { useEffect, useEffectEvent, useRef } from "react";
 import type { CommandMenuHandle } from "../components/CommandMenuHost";
-import {
-  deskPanelOwnsFocus,
-  focusDeskPanel,
-  openDeskPanel,
-} from "../lib/desk-panel";
 import { absoluteLink, copyToClipboard } from "../lib/share-link";
 import { matchesShortcut } from "../lib/shortcuts";
+import { onOpenShortcutSheet } from "../lib/shortcut-sheet";
 
 interface UseAppGlobalHotkeysOptions {
   commandMenuRef: RefObject<CommandMenuHandle | null>;
@@ -16,10 +12,8 @@ interface UseAppGlobalHotkeysOptions {
   closePalette: () => void;
   toggleSidebarCollapsed: () => void;
   showToast: (message: string) => void;
-  setDeskOverlay: React.Dispatch<
-    React.SetStateAction<{ open: boolean; origin: "center" | "bottom-right" }>
-  >;
   setShortcutsOpen: React.Dispatch<React.SetStateAction<boolean>>;
+  openNeedsYou: () => void;
 }
 
 export function useAppGlobalHotkeys({
@@ -29,13 +23,19 @@ export function useAppGlobalHotkeys({
   closePalette,
   toggleSidebarCollapsed,
   showToast,
-  setDeskOverlay,
   setShortcutsOpen,
+  openNeedsYou,
 }: UseAppGlobalHotkeysOptions) {
   // The link ⌘⇧C copies: the open session/workspace, or the open PR preview.
   // Assigned during render (below, once currentSession is known); null when
   // the current view has nothing linkable.
   const copyLinkPathRef = useRef<string | null>(null);
+
+  // The organization menu's "Keyboard shortcuts" opens the same sheet as ⌘/.
+  useEffect(
+    () => onOpenShortcutSheet(() => setShortcutsOpen(true)),
+    [setShortcutsOpen],
+  );
 
   // ⌘K toggles the command palette; ⌘S starts a session in a new workspace;
   // ⌘⇧C copies a link to the open session/PR.
@@ -48,6 +48,7 @@ export function useAppGlobalHotkeys({
   const hotkeyClosePalette = useEffectEvent(() => closePalette());
   const hotkeyToggleSidebar = useEffectEvent(() => toggleSidebarCollapsed());
   const hotkeyToast = useEffectEvent((message: string) => showToast(message));
+  const hotkeyOpenDesk = useEffectEvent(() => openNeedsYou());
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (matchesShortcut(e, "command-menu")) {
@@ -55,26 +56,18 @@ export function useAppGlobalHotkeys({
         commandMenuRef.current?.toggle();
         return;
       }
-      if (matchesShortcut(e, "desk")) {
-        // Summon the Desk, jump back into it, or dismiss it. On desktop the
-        // Desk is a floating panel that stays open while you work elsewhere,
-        // so an open Desk you are not in gets the caret rather than closing
-        // under you; a second press from inside it is the dismiss. A
-        // keyboard summon grows from the center because there is no spatial
-        // trigger to connect it to.
-        e.preventDefault();
-        const panel = openDeskPanel();
-        if (!panel) setDeskOverlay({ open: true, origin: "center" });
-        else if (deskPanelOwnsFocus(panel))
-          setDeskOverlay((desk) => ({ ...desk, open: false }));
-        else focusDeskPanel(panel);
-        return;
-      }
       if (matchesShortcut(e, "shortcuts-help")) {
         // The one chord whose job is to say what the other chords are, so
         // it opens over whatever is on screen and closes the same way.
         e.preventDefault();
         setShortcutsOpen((o) => !o);
+        return;
+      }
+      if (matchesShortcut(e, "desk")) {
+        // The Desk is the first row of the sessions list; this opens it
+        // from anywhere, the way the row does.
+        e.preventDefault();
+        hotkeyOpenDesk();
         return;
       }
       if (matchesShortcut(e, "sidebar-toggle")) {
@@ -112,7 +105,7 @@ export function useAppGlobalHotkeys({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [paletteOpenRef, commandMenuRef, setDeskOverlay, setShortcutsOpen]);
+  }, [paletteOpenRef, commandMenuRef, setShortcutsOpen]);
 
   return copyLinkPathRef;
 }

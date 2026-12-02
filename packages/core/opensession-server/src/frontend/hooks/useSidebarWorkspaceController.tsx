@@ -1,3 +1,4 @@
+import * as stylex from "@stylexjs/stylex";
 import React, {
   useEffect,
   useEffectEvent,
@@ -7,14 +8,14 @@ import React, {
 } from "react";
 import { RowCardPopup } from "../components/SidebarRowCards";
 import { WsCardBody, WsMobileSheet } from "../components/sidebar/HoverCards";
+import { WsDetails } from "../components/sidebar/WsDetails";
 import { WorkspaceRow } from "../components/sidebar/WorkspaceRow";
 import { blockingOverlayOpen } from "../lib/blocking-overlay";
 import { setHide } from "../lib/hides";
 import type { NavigationActions } from "../lib/navigation";
+import { AIM_REST_MS, aimsAtRect, type AimPoint } from "../lib/hover-aim";
 import { pointerCanHover } from "../lib/pointer";
 import { markRead, markUnread } from "../lib/reads";
-import { sessionHasPr } from "../lib/session-prs";
-import { sessionHasWorkspace } from "../lib/session-workspace";
 import { absoluteLink, copyToClipboard, sessionPath } from "../lib/share-link";
 import { matchesShortcut } from "../lib/shortcuts";
 import { getLane } from "../lib/lanes";
@@ -37,11 +38,11 @@ import {
   swipeCommitOffset,
 } from "../lib/sidebar-swipe";
 import type { Props, SidebarHandle, WsRow } from "../lib/sidebar-types";
+import { reviewAskerFor, rowIsOwnWork } from "../lib/review-queue";
 import { pickUnreadWorkspaceSession } from "../lib/sidebar-unread-session";
 import { workspaceMainSession } from "../lib/sidebar-workspaces";
 import { SNOOZE_SOMEDAY, clearSnooze, setSnooze } from "../lib/snoozes";
 import type { UnifiedSession, Workspace } from "../lib/types";
-import { useConfirm } from "../ui/confirm";
 import { Popover } from "../ui/popover";
 import { useShortcutKeys } from "./useShortcutBindings";
 import type { ActiveRowLift } from "./useActiveRowDrag";
@@ -51,6 +52,12 @@ import {
   setRowColor,
   useRowColors,
 } from "../lib/row-colors";
+import { space } from "../ui/tokens.stylex";
+
+// Stretched over the hover card's 12px padding (see the wrapper below).
+const styles = stylex.create({
+  cardBleed: { margin: `calc(-1 * ${space.s12})`, padding: space.s12 },
+});
 
 interface WorkspaceControllerIdentity {
   currentUser: string;
@@ -134,7 +141,7 @@ interface WorkspaceControllerActions {
   onSetStatus: Props["onSetStatus"];
   onUnreadChatsChange: Props["onUnreadChatsChange"];
   onToast: Props["onToast"];
-  confirm: ReturnType<typeof useConfirm>[0];
+  confirmDeleteWorkspace: (workspace: Workspace) => void;
 }
 
 interface WorkspaceControllerOptions {
@@ -203,7 +210,7 @@ export function useSidebarWorkspaceController({
     onSetStatus,
     onUnreadChatsChange,
     onToast,
-    confirm,
+    confirmDeleteWorkspace,
   },
 }: WorkspaceControllerOptions) {
   // A draft workspace row (the composer sitting there prefilled, no session
@@ -278,29 +285,26 @@ export function useSidebarWorkspaceController({
 
   // Archive just the open session and pick what becomes active. A workspace
   // with another tab stays on that workspace. When its last tab goes away, the
-  // rendered list decides what opens next.
-  function archiveOpenSessionWithNext() {
+  // rendered list decides what opens next. Returns false when the sidebar
+  // knows no such session, so nothing was archived.
+  function archiveOpenSessionWithNext(id = selectedId): boolean {
     const row = wsRowOrder.find((candidate) =>
-      candidate.sessions.some((session) => session.id === selectedId),
+      candidate.sessions.some((session) => session.id === id),
     );
     if (!row) {
       // The open session can be hidden by the current person/repo/search lens.
       // Archiving the active session must not depend on it being rendered.
-      const session = sessions.find((s) => s.id === selectedId && !s.archived);
-      if (session)
-        onArchive(session, openNextSidebarItem(`session:${session.id}`));
-      return;
+      const session = sessions.find((s) => s.id === id && !s.archived);
+      if (!session) return false;
+      onArchive(session, openNextSidebarItem(`session:${session.id}`));
+      return true;
     }
-    const session = row.sessions.find(
-      (candidate) => candidate.id === selectedId,
-    );
-    if (!session) return;
-    const siblings = row.sessions.filter(
-      (candidate) => candidate.id !== selectedId,
-    );
+    const session = row.sessions.find((candidate) => candidate.id === id);
+    if (!session) return false;
+    const siblings = row.sessions.filter((candidate) => candidate.id !== id);
     if (siblings.length > 0) {
       const sessionIdx = row.sessions.findIndex(
-        (candidate) => candidate.id === selectedId,
+        (candidate) => candidate.id === id,
       );
       const sibling =
         siblings[Math.min(sessionIdx, siblings.length - 1)] ?? null;
@@ -313,13 +317,14 @@ export function useSidebarWorkspaceController({
             }
           : null,
       );
-      return;
+      return true;
     }
     onArchive(session, openNextSidebarItem(`workspace:${row.key}`));
+    return true;
   }
 
   React.useImperativeHandle(ref, () => ({
-    archiveSelected: archiveOpenSessionWithNext,
+    archiveSession: archiveOpenSessionWithNext,
   }));
 
   const reportedUnreadChats = useRef<string | null>(null);
@@ -365,16 +370,59 @@ export function useSidebarWorkspaceController({
     source: HTMLButtonElement;
   } | null>(null);
 
+  // The safe triangle (lib/hover-aim.ts). The card sits beside its row and
+  // runs well below it, so the way there crosses the rows underneath; each of
+  // them used to take the card on the way. Where the pointer left the card's
+  // row, and the card itself, say whether it is still heading for the card.
+  const wsCardRef = useRef<HTMLDivElement | null>(null);
+  const wsAimFrom = useRef<AimPoint | null>(null);
+  const wsAimStop = useRef<(() => void) | null>(null);
+
   const cancelWsHoverTimers = () => {
     if (wsHoverOpenT.current) clearTimeout(wsHoverOpenT.current);
     if (wsHoverCloseT.current) clearTimeout(wsHoverCloseT.current);
     wsHoverOpenT.current = null;
     wsHoverCloseT.current = null;
+    wsAimStop.current?.();
   };
-  function wsRowHoverEnter(row: WsRow, el: HTMLElement) {
+  function wsAimingAtCard(point: AimPoint) {
+    const card = wsCardRef.current;
+    const from = wsAimFrom.current;
+    return (
+      !!card && !!from && aimsAtRect(from, point, card.getBoundingClientRect())
+    );
+  }
+  /** The pointer crossed into another row on its way to the card: keep the
+   *  card while it keeps heading there, and hand it to this row once the
+   *  pointer strays out of the triangle or comes to rest. */
+  function holdWsCardWhileAiming(row: WsRow, el: HTMLElement) {
+    const swap = () => {
+      cancelWsHoverTimers();
+      setWsHover({ row, el });
+    };
+    const rest = () => {
+      if (wsHoverOpenT.current) clearTimeout(wsHoverOpenT.current);
+      wsHoverOpenT.current = setTimeout(swap, AIM_REST_MS);
+    };
+    const onMove = (event: MouseEvent) => {
+      if (wsAimingAtCard({ x: event.clientX, y: event.clientY })) rest();
+      else swap();
+    };
+    window.addEventListener("mousemove", onMove);
+    wsAimStop.current = () => {
+      window.removeEventListener("mousemove", onMove);
+      wsAimStop.current = null;
+    };
+    rest();
+  }
+  function wsRowHoverEnter(row: WsRow, el: HTMLElement, point: AimPoint) {
     if (rowRenameEditing(row) || !pointerCanHover()) return;
     cancelWsHoverTimers();
     if (wsHover) {
+      if (wsHover.el !== el && wsAimingAtCard(point)) {
+        holdWsCardWhileAiming(row, el);
+        return;
+      }
       setWsHover({ row, el });
       return;
     }
@@ -385,6 +433,7 @@ export function useSidebarWorkspaceController({
   function scheduleWsHoverClose() {
     if (wsHoverOpenT.current) clearTimeout(wsHoverOpenT.current);
     wsHoverOpenT.current = null;
+    wsAimStop.current?.();
     if (wsHoverCloseT.current) clearTimeout(wsHoverCloseT.current);
     wsHoverCloseT.current = setTimeout(() => setWsHover(null), 140);
   }
@@ -636,35 +685,38 @@ export function useSidebarWorkspaceController({
   }
   // A bold row points to unread activity, so that tab wins over the row's lane
   // or remembered tab. Rows with no unread activity keep their normal routing.
-  function openWsRow(row: WsRow, review: boolean) {
+  // A row opens its session even under Needs review: the chat carries the
+  // report, the proof and the Merge button, which is what a reviewer who
+  // merges needs. Review is a tab away once the workspace is open. A row
+  // asking you for a review also forgets the pane its workspace last showed,
+  // or a PR whose Review you once opened would land there again.
+  function openWsRow(row: WsRow) {
     const mainSession = workspaceMainSession(row);
     const unreadSession = pickUnreadWorkspaceSession(
       row.sessions,
       selectedId,
       reads,
     );
+    const chatSession = unreadSession ?? mainSession;
+    if (
+      chatSession &&
+      !rowIsOwnWork(row, currentUser) &&
+      reviewAskerFor(row, currentUser)
+    ) {
+      navigation.openSessionChat(chatSession.id);
+      return;
+    }
     if (unreadSession) {
       if (row.workspace)
         navigation.openWorkspace(row.workspace.id, unreadSession.id);
       else openSidebarSession(unreadSession);
       return;
     }
-    // Only open Review when there is something to inspect: a PR, or a branch or
-    // worktree that can produce a diff. Otherwise use the normal workspace path.
-    const reviewable =
-      row.workspace?.prNumber !== undefined ||
-      row.sessions.some((s) => sessionHasPr(s) || sessionHasWorkspace(s));
-    if (review && reviewable && mainSession)
-      navigation.openSessionReview(mainSession);
-    else if (row.workspace) navigation.openWorkspace(row.workspace.id);
+    if (row.workspace) navigation.openWorkspace(row.workspace.id);
     // Pre-migration grouped rows have no workspace record to restore through.
     else if (mainSession) openSidebarSession(mainSession);
   }
-  function wsRowTouchEnd(
-    row: WsRow,
-    e: React.TouchEvent<HTMLButtonElement>,
-    review = false,
-  ) {
+  function wsRowTouchEnd(row: WsRow, e: React.TouchEvent<HTMLButtonElement>) {
     const hadOrigin = wsPressOrigin.current !== null;
     const wasSwiping = wsSwiping.current;
     const lift = endActiveLift();
@@ -742,7 +794,7 @@ export function useSidebarWorkspaceController({
         wsSwipeOffset.current = 0;
         return;
       }
-      openWsRow(row, review);
+      openWsRow(row);
     } else if (wsLongPressed.current) {
       // Release after a long-press: the workspace sheet is already up (or
       // opens now, for a lifted row that never moved) — swallow any ghost
@@ -753,7 +805,7 @@ export function useSidebarWorkspaceController({
     }
   }
 
-  function renderWsRowImpl(row: WsRow, inbox: boolean, review = false) {
+  function renderWsRowImpl(row: WsRow, inbox: boolean) {
     const active = rowOwnsSelection(row);
     const editing = rowRenameEditing(row);
     const rowPin = workspacePinState(row);
@@ -777,127 +829,136 @@ export function useSidebarWorkspaceController({
       : null;
 
     return (
-      <WorkspaceRow
-        key={row.key}
-        row={row}
-        presentation={{
-          inbox,
-          active,
-          isPhone,
-          isDraft: isDraftWsRow(row),
-          hasSectionHeading: !rowIsScratch(row),
-          groupsByRepo,
-          repoName: wsRowRepo(row),
-          runStartSeenMs: runStartSeen.get(row.key) ?? null,
-          snoozed: rowIsSnoozed(row),
-          snoozeIso: activeSnoozeKeys.has(row.key)
-            ? (snoozes[row.key] ?? null)
-            : null,
-          timePreference: wsTimePref,
-          shipsDirectlyToMain: rowShipsDirectlyToMain(row),
-          pinned: rowPin.pinned,
-          tint: rowTintHex(rowColorKey(rowColors, row.key)),
-        }}
-        context={{
-          editing: editingState,
-          currentUser,
-          mePersonKey,
-          teamViewing,
-        }}
-        swipe={{
-          offset: swipeOffset,
-          action: swipeAction,
-          dragging: wsDraggingKey === row.key,
-          dragSide: wsDraggingKey === row.key ? wsDragSide : null,
-        }}
-        shortcuts={{
-          pinShortcutKeys: pinShortcutKeys ?? undefined,
-          archiveShortcutKeys: archiveShortcutKeys ?? undefined,
-        }}
-        events={{
-          onActivate: (event) => {
-            // Touch taps open from touchend (their ghost click is
-            // preventDefault'd), so this is the mouse/desktop path. Still
-            // swallow a click that ends a long-press, belt-and-suspenders.
-            if (wsLongPressed.current) {
-              wsLongPressed.current = false;
-              event.preventDefault();
-              return;
-            }
-            if (editing) return;
-            // Keyboard activation has no mousedown. Give it the same
-            // immediate selection feedback before the route render.
-            previewSidebarSelection(
-              sidebarScrollRef.current,
-              event.currentTarget,
-            );
-            openWsRow(row, review);
-          },
-          onMouseEnter: (event) => wsRowHoverEnter(row, event.currentTarget),
-          onMouseLeave: scheduleWsHoverClose,
-          onMouseDown: (event) => {
-            closeWsHover();
-            if (event.button === 0 && !editing)
+      <React.Fragment key={row.key}>
+        <WorkspaceRow
+          row={row}
+          presentation={{
+            inbox,
+            active,
+            isPhone,
+            isDraft: isDraftWsRow(row),
+            hasSectionHeading: !rowIsScratch(row),
+            groupsByRepo,
+            repoName: wsRowRepo(row),
+            runStartSeenMs: runStartSeen.get(row.key) ?? null,
+            snoozed: rowIsSnoozed(row),
+            snoozeIso: activeSnoozeKeys.has(row.key)
+              ? (snoozes[row.key] ?? null)
+              : null,
+            timePreference: wsTimePref,
+            shipsDirectlyToMain: rowShipsDirectlyToMain(row),
+            pinned: rowPin.pinned,
+            tint: rowTintHex(rowColorKey(rowColors, row.key)),
+          }}
+          context={{
+            editing: editingState,
+            currentUser,
+            mePersonKey,
+            teamViewing,
+          }}
+          swipe={{
+            offset: swipeOffset,
+            action: swipeAction,
+            dragging: wsDraggingKey === row.key,
+            dragSide: wsDraggingKey === row.key ? wsDragSide : null,
+          }}
+          shortcuts={{
+            pinShortcutKeys: pinShortcutKeys ?? undefined,
+            archiveShortcutKeys: archiveShortcutKeys ?? undefined,
+          }}
+          events={{
+            onActivate: (event) => {
+              // Touch taps open from touchend (their ghost click is
+              // preventDefault'd), so this is the mouse/desktop path. Still
+              // swallow a click that ends a long-press, belt-and-suspenders.
+              if (wsLongPressed.current) {
+                wsLongPressed.current = false;
+                event.preventDefault();
+                return;
+              }
+              if (editing) return;
+              // Keyboard activation has no mousedown. Give it the same
+              // immediate selection feedback before the route render.
               previewSidebarSelection(
                 sidebarScrollRef.current,
                 event.currentTarget,
               );
-          },
-          onTouchStart: (event) => wsRowTouchStart(row, event),
-          onTouchMove: (event) => wsRowTouchMove(row, event),
-          onTouchEnd: (event) => wsRowTouchEnd(row, event, review),
-          onTouchCancel: (event) => {
-            clearWsPress();
-            endActiveLift();
-            wsLiftSheet.current = null;
-            wsSwipeOrigin.current = null;
-            wsSwiping.current = false;
-            setWsDraggingKey(null);
-            setWsDragSide(null);
-            event.currentTarget.style.removeProperty("--swipe-x");
-            event.currentTarget.parentElement?.style.removeProperty(
-              "--swipe-action-w",
-            );
-          },
-          onContextMenu: (event) => {
-            event.preventDefault();
-            // The sidebar background carries a menu of its own, so this
-            // row has to claim the event rather than let both open.
-            event.stopPropagation();
-            if (wsLongPressed.current || wsPressOrigin.current) return;
-            closeWsHover();
-            setWorkspaceMenu({
-              id: row.workspace ? row.workspace.id : row.key,
-              x: event.clientX,
-              y: event.clientY,
-              source: event.currentTarget,
-            });
-          },
-        }}
-        actions={{
-          onCloseSwipe: () => setWsSwipe(null),
-          onTogglePin: rowPin.toggle,
-          onToggleSnooze: () => toggleWorkspaceSnooze(row),
-          onArchive: (current) => archiveWorkspaceWithNext(row, current),
-          onDeleteDraft: () => deleteDraftWsRow(row),
-          onConfirmDeleteDraft: confirmDeleteDraft,
-          onOpenMention: (target) => {
-            if (wsLongPressed.current) return;
-            if (row.workspace)
-              navigation.openWorkspace(row.workspace.id, target);
-            else navigation.openSession(target);
-          },
-          onStartWorkspaceRename: () => {
-            if (!row.workspace) return;
-            setWorkspaceDraft(row.workspace.name);
-            setEditingWorkspaceId(row.workspace.id);
-          },
-          onStartSessionRename: () => {
-            if (row.sessions[0]) startSessionRename(row.sessions[0]);
-          },
-          onKeepInSidebar: () => onSetStatus(row.sessions, "mine"),
-        }}
-      />
+              openWsRow(row);
+            },
+            onMouseEnter: (event) =>
+              wsRowHoverEnter(row, event.currentTarget, {
+                x: event.clientX,
+                y: event.clientY,
+              }),
+            onMouseLeave: (event) => {
+              if (wsHover?.el === event.currentTarget)
+                wsAimFrom.current = { x: event.clientX, y: event.clientY };
+              scheduleWsHoverClose();
+            },
+            onMouseDown: (event) => {
+              closeWsHover();
+              if (event.button === 0 && !editing)
+                previewSidebarSelection(
+                  sidebarScrollRef.current,
+                  event.currentTarget,
+                );
+            },
+            onTouchStart: (event) => wsRowTouchStart(row, event),
+            onTouchMove: (event) => wsRowTouchMove(row, event),
+            onTouchEnd: (event) => wsRowTouchEnd(row, event),
+            onTouchCancel: (event) => {
+              clearWsPress();
+              endActiveLift();
+              wsLiftSheet.current = null;
+              wsSwipeOrigin.current = null;
+              wsSwiping.current = false;
+              setWsDraggingKey(null);
+              setWsDragSide(null);
+              event.currentTarget.style.removeProperty("--swipe-x");
+              event.currentTarget.parentElement?.style.removeProperty(
+                "--swipe-action-w",
+              );
+            },
+            onContextMenu: (event) => {
+              event.preventDefault();
+              // The sidebar background carries a menu of its own, so this
+              // row has to claim the event rather than let both open.
+              event.stopPropagation();
+              if (wsLongPressed.current || wsPressOrigin.current) return;
+              closeWsHover();
+              setWorkspaceMenu({
+                id: row.workspace ? row.workspace.id : row.key,
+                x: event.clientX,
+                y: event.clientY,
+                source: event.currentTarget,
+              });
+            },
+          }}
+          actions={{
+            onCloseSwipe: () => setWsSwipe(null),
+            onTogglePin: rowPin.toggle,
+            onToggleSnooze: () => toggleWorkspaceSnooze(row),
+            onArchive: (current) => archiveWorkspaceWithNext(row, current),
+            onDeleteDraft: () => deleteDraftWsRow(row),
+            onConfirmDeleteDraft: confirmDeleteDraft,
+            onOpenMention: (target) => {
+              if (wsLongPressed.current) return;
+              if (row.workspace)
+                navigation.openWorkspace(row.workspace.id, target);
+              else navigation.openSession(target);
+            },
+            onStartWorkspaceRename: () => {
+              if (!row.workspace) return;
+              setWorkspaceDraft(row.workspace.name);
+              setEditingWorkspaceId(row.workspace.id);
+            },
+            onStartSessionRename: () => {
+              if (row.sessions[0]) startSessionRename(row.sessions[0]);
+            },
+            onKeepInSidebar: () => onSetStatus(row.sessions, "mine"),
+          }}
+        />
+      </React.Fragment>
     );
   }
   // One sidebar row per workspace: status dot (most urgent session), name, session
@@ -909,20 +970,11 @@ export function useSidebarWorkspaceController({
     return renderWsRowImpl(row, false);
   }
 
-  // The "Needs review" band's rows: identical in every way except that a click
-  // opens the workspace's Review tab (see openWsRow).
-  function renderReviewWsRow(row: WsRow) {
-    return renderWsRowImpl(row, false, true);
-  }
-
   // `inbox` renders the Inbox-mode variant of the same row — a repo tile in
   // front of the title, idle timestamp on every row — with identical behavior
   // (click, swipe, context menu, pin, archive).
   // Separate impl rather than an optional param because `.map(renderWsRow)`
   // callers would pass the array index into it.
-  //
-  // `review` marks a row under the "Needs review" band, whose click opens the
-  // Review tab instead of the session.
 
   const workspaceOverlays = (
     <>
@@ -937,7 +989,14 @@ export function useSidebarWorkspaceController({
       >
         {wsHover && (
           <RowCardPopup anchor={wsHover.el}>
+            {/* Stretched over the card's 12px padding, so the pointer is
+                over the card as soon as it reaches the edge. React's
+                enter and leave (not native ones) on purpose: they count the
+                card's own portalled menus, like the repo switcher, as
+                inside it. */}
             <div
+              ref={wsCardRef}
+              {...stylex.props(styles.cardBleed)}
               onMouseEnter={cancelWsHoverTimers}
               onMouseLeave={scheduleWsHoverClose}
             >
@@ -952,6 +1011,7 @@ export function useSidebarWorkspaceController({
                   closeWsHover();
                   openSidebarSession(session);
                 }}
+                details={<WsDetails row={wsHover.row} onClose={closeWsHover} />}
               />
             </div>
           </RowCardPopup>
@@ -1040,14 +1100,7 @@ export function useSidebarWorkspaceController({
                         );
                         return;
                       }
-                      confirm({
-                        title: `Delete workspace "${ws.name}"?`,
-                        description:
-                          "All sessions in this workspace will be permanently deleted.",
-                        confirmLabel: "Delete",
-                        destructive: true,
-                        onConfirm: () => onDeleteWorkspace(ws.id),
-                      });
+                      confirmDeleteWorkspace(ws);
                     }
                   : null
               }
@@ -1062,7 +1115,6 @@ export function useSidebarWorkspaceController({
     hideRow,
     isDraftWsRow,
     newSessionKeys,
-    renderReviewWsRow,
     renderWsRow,
     renderWsRowImpl,
     rowIsSnoozed,

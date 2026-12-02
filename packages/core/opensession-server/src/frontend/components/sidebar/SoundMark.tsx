@@ -1,3 +1,4 @@
+import * as stylex from "@stylexjs/stylex";
 import { useSyncExternalStore } from "react";
 import {
   audibleFrameScopes,
@@ -9,12 +10,33 @@ import type { UnifiedSession, Workspace } from "../../lib/types";
 import { Tooltip } from "../../ui/tooltip";
 import { IconSpeaker } from "../icons";
 
+import { color, corner, media, radius, space } from "../../ui/tokens.stylex";
+
+const styles = stylex.create({
+  mark: {
+    marginLeft: space.s4,
+    display: "flex",
+    flexShrink: 0,
+    cursor: "pointer",
+    alignItems: "center",
+    borderRadius: radius.md,
+    ["cornerShape"]: corner.squircle,
+    color: {
+      default: color.dim,
+      ":hover": { default: null, [media.hover]: color.fg },
+    },
+  },
+});
+
 /** Every scope a row's Browser and Portal pages can be kept under. */
 export function rowFrameScopes(row: {
   sessions: readonly UnifiedSession[];
   workspace?: Workspace | null;
 }): Set<string> {
-  const scopes = new Set(row.sessions.map(viewTabScope));
+  // Side panel pages are kept per session.
+  const scopes = new Set(
+    row.sessions.flatMap((session) => [viewTabScope(session), session.id]),
+  );
   if (row.workspace) scopes.add(row.workspace.id);
   return scopes;
 }
@@ -47,7 +69,7 @@ export function SoundMark({
       <span
         role="button"
         tabIndex={0}
-        className="ml-1 flex shrink-0 cursor-pointer items-center rounded-md text-dim hover:text-fg"
+        {...stylex.props(styles.mark)}
         aria-label="Pause sound"
         data-ws-sound=""
         onClick={pause}

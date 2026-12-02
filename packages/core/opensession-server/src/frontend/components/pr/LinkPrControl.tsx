@@ -1,4 +1,7 @@
 import { useState } from "react";
+import * as stylex from "@stylexjs/stylex";
+import { color, space, text, weight } from "../../ui/tokens.stylex";
+import { prScale } from "../../lib/prs.stylex";
 import { IconLink } from "../icons";
 import { linkPrApi } from "../../lib/api";
 import { errorMessage } from "../../lib/error-message";
@@ -14,11 +17,9 @@ import type { LinkedPrEntry } from "../PrPanel";
  */
 export function LinkPrControl({
   sessionId,
-  variant,
   onLinked,
 }: {
   sessionId: string;
-  variant: "tab" | "action";
   onLinked: (all: LinkedPrEntry[], linked: LinkedPrEntry) => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -46,8 +47,6 @@ export function LinkPrControl({
       });
   }
 
-  const tab = variant === "tab";
-
   return (
     <Popover.Root
       open={open}
@@ -58,17 +57,11 @@ export function LinkPrControl({
       <Popover.Trigger
         render={
           <Button
-            variant={tab ? "ghost" : "soft"}
-            size="sm"
-            className={
-              tab
-                ? "px-2.5 text-xs text-faint phone:min-h-11"
-                : "phone:min-h-11"
-            }
-            icon={tab ? undefined : <IconLink size={20} />}
+            variant="soft"
+            icon={<IconLink size={20} />}
             title="Link another PR to this session"
           >
-            {tab ? "+" : "Link PR…"}
+            Link PR…
           </Button>
         }
       />
@@ -76,10 +69,10 @@ export function LinkPrControl({
         side="bottom"
         align="start"
         initialFocus
-        className="w-[min(380px,calc(100vw-16px))] p-4"
+        xstyle={styles.popup}
       >
         <form
-          className="flex flex-col gap-4"
+          {...stylex.props(styles.form)}
           aria-label="Link pull request"
           onSubmit={(event) => {
             event.preventDefault();
@@ -87,30 +80,24 @@ export function LinkPrControl({
           }}
         >
           <div>
-            <div className="text-label font-semibold text-fg">
-              Link pull request
-            </div>
-            <div className="mt-1 text-meta text-dim">
+            <div {...stylex.props(styles.title)}>Link pull request</div>
+            <div {...stylex.props(styles.hint)}>
               Paste a GitHub pull request URL.
             </div>
           </div>
           <Field label="Pull request URL">
             <Input
               autoFocus
-              className="phone:min-h-11 phone:text-input-phone"
+
               placeholder="https://github.com/org/repo/pull/123"
               value={val}
               onChange={(event) => setVal(event.target.value)}
             />
           </Field>
-          <div className="flex justify-end gap-2.5">
+          <div {...stylex.props(styles.actions)}>
             <Popover.Close
               render={
-                <Button
-                  variant="soft"
-                  className="phone:min-h-11"
-                  disabled={busy}
-                >
+                <Button variant="ghost" disabled={busy}>
                   Cancel
                 </Button>
               }
@@ -118,7 +105,6 @@ export function LinkPrControl({
             <Button
               type="submit"
               variant="primary"
-              className="phone:min-h-11"
               disabled={busy || !val.trim()}
             >
               {busy ? "Linking…" : "Link PR"}
@@ -129,3 +115,16 @@ export function LinkPrControl({
     </Popover.Root>
   );
 }
+
+const styles = stylex.create({
+  popup: { width: prScale.linkPopup, padding: space.s16 },
+  form: { display: "flex", flexDirection: "column", gap: space.s16 },
+  title: { fontSize: text.label, fontWeight: weight.strong, color: color.fg },
+  hint: {
+    marginTop: space.s4,
+    fontSize: text.meta,
+    fontWeight: weight.regular,
+    color: color.dim,
+  },
+  actions: { display: "flex", justifyContent: "flex-end", gap: space.s10 },
+});

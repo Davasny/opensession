@@ -1,40 +1,142 @@
+import * as stylex from "@stylexjs/stylex";
 import { useIsPhone } from "../../hooks/useIsPhone";
 import { useNavigation } from "../../hooks/useNavigation";
-import { useMessageCommentsSession } from "../../lib/message-comments";
-import { openThreadPane, useThreadPaneLevel } from "../../lib/thread-view";
-import { useSessionRecord } from "../../lib/session-records";
+import { openThreadTab } from "../../lib/thread-tabs";
+import type { UnifiedSession } from "../../lib/types";
 import {
-  THREAD_STATE_LABEL,
+  useGoalSessionRecord,
+  useSessionRecord,
+} from "../../lib/session-records";
+import {
   threadState,
   threadStatusLine,
+  type ThreadState,
 } from "../../lib/session-threads";
-import { cn } from "../../ui/cn";
+import { focusStyles } from "../../ui/focus-styles";
 import {
   MessageActionButtons,
   MessageThreadSummary,
 } from "../comments/MessageActions";
 import { ListRow } from "../../ui/list-row";
-import { THREAD_DOT } from "./thread-classes";
-import { useThreadGist } from "./ThreadRow";
+import { IconRobot, IconTarget } from "../icons";
+import { THREAD_DOT, threadStyles } from "./thread-classes";
+import { Dot } from "../../ui/status";
 import { useThreadActivity } from "./useThreadActivity";
+import {
+  color,
+  corner,
+  leading,
+  radius,
+  space,
+  text,
+  weight,
+} from "../../ui/tokens.stylex";
+import { threadMark } from "../../lib/viewer.stylex";
+
+const styles = stylex.create({
+  cards: {
+    marginTop: space.s4,
+    display: "flex",
+    flexDirection: "column",
+    borderRadius: radius.xl,
+    ["cornerShape"]: corner.squircle,
+    backgroundColor: color.panel,
+    padding: space.s4,
+  },
+  card: { display: "flex", flexDirection: "column", gap: space.s4 },
+  cardLine: { display: "flex", alignItems: "center", gap: space.s2 },
+  actions: {
+    display: "flex",
+    flexShrink: 0,
+    alignItems: "center",
+    gap: space.s2,
+  },
+  /** The card's row: centred on its two lines, in the transcript's sans
+   *  even where the turn around it is set otherwise. */
+  row: {
+    alignItems: "center",
+    gap: space.s12,
+    borderRadius: radius.lg,
+    paddingBlock: space.s6,
+    paddingLeft: space.s8,
+    fontFamily: threadMark.sans,
+  },
+  /** A robot (a target for a goal) on a round tile. */
+  mark: {
+    position: "relative",
+    display: "flex",
+    width: threadMark.tile,
+    height: threadMark.tile,
+    flexShrink: 0,
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: radius.pill,
+    backgroundColor: color.page,
+    color: color.dim,
+  },
+  /** The state dot on the tile's corner, cut out of the card's fill. */
+  markDot: {
+    position: "absolute",
+    right: 0,
+    bottom: 0,
+    boxShadow: threadMark.dotCutout,
+  },
+  text: {
+    display: "flex",
+    minWidth: 0,
+    flex: 1,
+    flexDirection: "column",
+  },
+  title: {
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+    fontSize: text.label,
+    fontWeight: weight.medium,
+    lineHeight: leading.box20,
+    color: color.fg,
+  },
+  status: {
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+    fontSize: text.meta,
+    lineHeight: leading.box16,
+    color: color.faint,
+  },
+  blocked: { color: color.blue },
+});
 
 /** A thread the turn started, and the prompt it was started on. */
 export interface SpawnedThread {
   /** The tool call's entry id, stable across re-renders. */
   id: string;
-  threadId: string;
+  /** Null for a goal, whose session is found by `goalId`. */
+  threadId: string | null;
+  /** A goal the turn started: its session only exists from its first
+   *  wake. */
+  goalId?: string;
+  /** What it was asked to do, or a goal's name. */
   prompt: string;
 }
 
+/** The session a card stands for: the thread itself, or the one a goal
+ *  drives once it has woken. */
+function useCardSession(spawned: SpawnedThread) {
+  const goalSession = useGoalSessionRecord(spawned.goalId ?? null);
+  const thread = useSessionRecord(spawned.threadId);
+  return spawned.goalId ? goalSession : thread;
+}
+
 /**
- * The threads a turn started, as live cards under the turn: where each one
- * stands now, updated in place as it works, ships, or stops on a question.
- * Like a suggested task, the card is addressed to the reader, so it stays
- * when the turn's steps fold away.
+ * The threads a turn started, as cards under the turn: an agent mark, what
+ * it was asked to do, and one line on where it stands (its current step
+ * while it works). Not a second copy of its report: the turn's reply says
+ * what it found.
  */
 export function ThreadCards({ threads }: { threads: SpawnedThread[] }) {
   return (
-    <div className="mt-1 flex flex-col gap-1.5 pl-[7px] pr-1">
+    <div {...stylex.props(styles.cards)}>
       {threads.map((thread) => (
         <ThreadCard key={thread.id} spawned={thread} />
       ))}
@@ -43,19 +145,20 @@ export function ThreadCards({ threads }: { threads: SpawnedThread[] }) {
 }
 
 function ThreadCard({ spawned }: { spawned: SpawnedThread }) {
-  const thread = useSessionRecord(spawned.threadId);
+  const thread = useCardSession(spawned);
   const fallbackTitle =
-    spawned.prompt.split("\n")[0]?.trim().slice(0, 80) || "Thread";
+    spawned.prompt.split("\n")[0]?.trim().slice(0, 80) ||
+    (spawned.goalId ? "Goal" : "Thread");
   const message = {
     entryId: spawned.id,
     author: "Agent",
     text: `Thread: ${thread?.title || fallbackTitle}`,
   };
   return (
-    <div className="flex flex-col gap-1">
-      <div className="group/card flex items-start gap-1">
+    <div {...stylex.props(styles.card)}>
+      <div {...stylex.props(styles.cardLine)}>
         <ThreadCardBody spawned={spawned} fallbackTitle={fallbackTitle} />
-        <div className="flex shrink-0 flex-col gap-0.5 pt-1 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:transition-opacity [@media(hover:hover)]:group-hover/card:opacity-100 [@media(hover:hover)]:group-focus-within/card:opacity-100">
+        <div {...stylex.props(styles.actions)}>
           <MessageActionButtons message={message} />
         </div>
       </div>
@@ -72,82 +175,123 @@ function ThreadCardBody({
   fallbackTitle: string;
 }) {
   const navigation = useNavigation();
-  const thread = useSessionRecord(spawned.threadId);
-  // The conversation the card is in: its Threads tab opens the thread.
-  const hostId = useMessageCommentsSession();
-  // Inside a thread already open beside the conversation: one level deeper.
-  const level = useThreadPaneLevel();
+  const thread = useCardSession(spawned);
   const phone = useIsPhone();
+  const working = thread ? threadState(thread) === "working" : false;
+  const activity = useThreadActivity(thread?.id ?? "", working);
+  const goal = !!spawned.goalId;
   return (
     <ListRow
-      variant="card"
+      variant="bare"
+      className={
+        stylex.props(threadStyles.row, styles.row, focusStyles.ringInset)
+          .className
+      }
+      aria-label={`Open ${goal ? "goal" : "thread"}: ${thread?.title || fallbackTitle}${thread ? `, ${cardStatus(thread)}` : ""}`}
+      // A goal's session only exists from its first wake.
+      disabled={!thread && goal}
       onClick={() => {
-        // Beside the conversation on desktop; a phone has no room for two,
-        // and a conversation with no panel on screen opens the thread itself.
-        const opened = level
-          ? openThreadPane(level.rootId, spawned.threadId, level.threadId)
-          : !!hostId && !phone && openThreadPane(hostId, spawned.threadId);
-        if (!opened) navigation.openSession(spawned.threadId);
+        const id = thread?.id ?? spawned.threadId;
+        if (!id) return;
+        // A tab of its own beside the conversation on desktop; a phone
+        // opens the thread as its own page.
+        if (!phone) openThreadTab(id);
+        navigation.openSession(id);
       }}
     >
       {thread ? (
-        <LiveThread thread={thread} />
+        <ThreadCardSummary thread={thread} activity={activity} />
       ) : (
         <>
-          <span
-            aria-hidden="true"
-            className="mt-[7px] size-2 shrink-0 rounded-full bg-line-strong"
+          <AgentMark state={null} goal={goal} />
+          <ThreadCardText
+            title={fallbackTitle}
+            status={goal ? "Goal, starting" : "Thread"}
           />
-          <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-            <span className="truncate text-label font-medium text-fg">
-              {fallbackTitle}
-            </span>
-            <span className="text-meta text-dim">Thread</span>
-          </span>
         </>
       )}
     </ListRow>
   );
 }
 
-function LiveThread({
-  thread,
+/** A robot (a target for a goal) on a round tile, with the thread's state
+ *  dot on its corner. */
+function AgentMark({
+  state,
+  goal = false,
 }: {
-  thread: NonNullable<ReturnType<typeof useSessionRecord>>;
+  state: ThreadState | null;
+  goal?: boolean;
 }) {
-  const state = threadState(thread);
-  const gist = useThreadGist(thread, state);
-  const line = threadStatusLine(thread);
-  const activity = useThreadActivity(thread.id, state === "working");
   return (
-    <>
-      <span
-        aria-hidden="true"
-        className={cn(
-          "mt-[7px] size-2 shrink-0 rounded-full",
-          THREAD_DOT[state],
-          state === "working" && "motion-safe:animate-pulse",
-        )}
+    <span aria-hidden="true" {...stylex.props(styles.mark)}>
+      {goal ? <IconTarget size={20} /> : <IconRobot size={20} />}
+      <Dot
+        tone={state ? THREAD_DOT[state] : "line"}
+        size="badge"
+        className={
+          stylex.props(
+            styles.markDot,
+            state === "working" && threadStyles.dotWorking,
+          ).className
+        }
       />
-      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <span className="truncate text-label font-medium text-fg">
-          {thread.title}
-        </span>
-        <span className="line-clamp-2 text-meta text-dim">
-          <span className="font-medium">{THREAD_STATE_LABEL[state]}</span>
-          {line !== THREAD_STATE_LABEL[state] && ` · ${line}`}
-          {gist && <span className="text-faint"> · {gist}</span>}
-        </span>
+    </span>
+  );
+}
+
+function ThreadCardText({
+  title,
+  status,
+  activity,
+  blocked = false,
+}: {
+  title: string;
+  status: string;
+  activity?: string | null;
+  blocked?: boolean;
+}) {
+  return (
+    <span {...stylex.props(styles.text)}>
+      <span {...stylex.props(styles.title)}>{title}</span>
+      <span {...stylex.props(styles.status)}>
+        <span {...stylex.props(blocked && styles.blocked)}>{status}</span>
         {activity && (
-          <span
-            className="truncate text-meta text-faint"
-            aria-live="polite"
-            title={activity}
-          >
-            {activity}
+          <span aria-live="polite" title={activity}>
+            {" "}
+            · {activity}
           </span>
         )}
       </span>
+    </span>
+  );
+}
+
+export function ThreadCardSummary({
+  thread,
+  activity,
+}: {
+  thread: UnifiedSession;
+  /** The step a working thread is on now ("Editing checkout.ts"). */
+  activity?: string | null;
+}) {
+  const state = threadState(thread);
+  return (
+    <>
+      <AgentMark state={state} goal={!!thread.goalId} />
+      <ThreadCardText
+        title={thread.title}
+        status={cardStatus(thread)}
+        activity={state === "working" ? activity : null}
+        blocked={state === "blocked"}
+      />
     </>
   );
+}
+
+/** A goal between rounds is waiting for its next wake, not idle. */
+function cardStatus(thread: UnifiedSession): string {
+  if (thread.goalId && threadState(thread) === "idle")
+    return "Goal, between rounds";
+  return threadStatusLine(thread);
 }

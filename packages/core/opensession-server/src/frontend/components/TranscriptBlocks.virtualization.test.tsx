@@ -115,8 +115,8 @@ describe("TranscriptBlocks indexed ranges", () => {
         ?.split(" ");
       // Margin collapsed against the previous answer only while this prompt
       // shared its range. Padding keeps the same 4px gap in both shapes.
-      expect(classes).toContain("pt-1");
-      expect(classes).not.toContain("mt-1");
+      expect(classes).toContain("msg-classes__msgStyles.ownTurn");
+      expect(classes).not.toContain("msg-classes__msgStyles.rowStep");
     },
   );
 
@@ -253,7 +253,7 @@ describe("TranscriptBlocks indexed ranges", () => {
       );
       expect(html).toContain(">Working</span>");
       expect(html).not.toContain(">Worked</span>");
-      expect(html).toContain("animate-spin");
+      expect(html).toContain('data-text-shimmer=""');
       setTurnPrefs(null);
     });
 
@@ -277,8 +277,8 @@ describe("TranscriptBlocks indexed ranges", () => {
           ]}
         />,
       );
-      expect(html).toContain(">Worked</span>");
-      expect(html).not.toContain("animate-spin");
+      expect(html).toContain(">Worked for 3s</span>");
+      expect(html).not.toContain("spinner__styles");
       // A call with no result reads as "–".
       expect(html).not.toContain(">–</span>");
       setTurnPrefs(null);
@@ -491,8 +491,20 @@ describe("TranscriptBlocks indexed ranges", () => {
       );
       expect(html).toContain(">Working</span>");
       expect(html).not.toContain(">Worked</span>");
-      expect(html).toContain("3 steps");
+      expect(html).not.toContain("ran 3 commands");
       expect(html).toContain('data-eid="indexed-6#turn"');
+
+      setTurnPrefs("open");
+      const expanded = renderToStaticMarkup(
+        <TranscriptBlocks
+          live
+          transcriptIndex={scenario.index}
+          entries={scenario.entries}
+        />,
+      );
+      expect(expanded).toContain("Ran 3 commands");
+      expect(expanded).toContain('data-eid="indexed-6#turn"');
+      setTurnPrefs(null);
     }
   });
 
@@ -555,7 +567,8 @@ describe("TranscriptBlocks indexed ranges", () => {
 
     expect(html.match(/>Working<\/span>/g)).toHaveLength(1);
     expect(html).not.toContain(">Worked</span>");
-    expect(html).toContain("2 steps");
+    expect(html.match(/data-tool-run="true"/g)).toHaveLength(1);
+    expect(html).toContain(">Read 2 files<");
     expect(html).toContain("I’ll inspect the relevant files first.");
   });
 

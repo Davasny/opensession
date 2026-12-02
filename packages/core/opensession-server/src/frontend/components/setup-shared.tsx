@@ -2,9 +2,26 @@ import { BASE_PATH } from "../lib/base";
 import React from "react";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
-import { cn } from "../ui/cn";
+import * as stylex from "@stylexjs/stylex";
+import { onboardingText } from "../lib/onboarding.stylex";
+import { focusStyles } from "../ui/focus-styles";
+import { sx } from "../ui/sx";
+import {
+  color,
+  corner,
+  font,
+  leading,
+  media,
+  motion,
+  radius,
+  space,
+  text,
+  weight,
+} from "../ui/tokens.stylex";
 import { CopyCheck, useCopy } from "../ui/copy";
-import { fieldClasses } from "../ui/input";
+import { Input } from "../ui/input";
+import { ListRow } from "../ui/list-row";
+import { StatusChip } from "../ui/settings";
 import { IconCopy } from "./icons";
 import { z } from "zod";
 
@@ -107,12 +124,16 @@ export interface SetupStatus {
   integrations: SetupIntegration[];
 }
 
+/** What a member may manage (server/roles.ts). */
+export type MemberRole = "owner" | "admin" | "member";
+
 export interface TeamMember {
   name: string;
   email?: string;
   github?: string;
   slackId?: string;
   aliases?: string[];
+  role?: MemberRole;
 }
 
 export interface BrowseRepo {
@@ -217,15 +238,7 @@ export function repoLifecycleState(repo: SetupRepo): ChipState {
 }
 
 export function StateChip({ tone, label }: { tone: ChipTone; label: string }) {
-  return (
-    <span className="flex shrink-0 items-center gap-1.5 whitespace-nowrap text-label text-dim">
-      <span
-        className="h-1.5 w-1.5 rounded-full"
-        style={{ background: CHIP_DOTS[tone] }}
-      />
-      {label}
-    </span>
-  );
+  return <StatusChip label={label} dot={CHIP_DOTS[tone]} />;
 }
 
 /** Inline monospace token — env var names, CLI commands, paths. Sits as a
@@ -237,16 +250,7 @@ export function Code({
   className?: string;
   children: React.ReactNode;
 }) {
-  return (
-    <code
-      className={cn(
-        "whitespace-nowrap rounded-sm bg-surface px-1.5 py-0.5 font-mono text-[0.92em] text-fg",
-        className,
-      )}
-    >
-      {children}
-    </code>
-  );
+  return <code {...sx(styles.code, className)}>{children}</code>;
 }
 
 /** Deep links into the third-party tool where a credential is created. */
@@ -259,17 +263,17 @@ export function LinkChips({
 }) {
   if (!links.length) return null;
   return (
-    <div className={cn("mt-2 flex flex-wrap gap-1.5", className)}>
+    <div {...sx(styles.links, className)}>
       {links.map((link) => (
         <a
           key={link.url}
           href={link.url}
           target="_blank"
           rel="noreferrer"
-          className="inline-flex items-center gap-1 rounded-sm bg-surface px-2 py-1 text-label text-dim transition-colors hover:bg-active hover:text-fg"
+          {...stylex.props(styles.link)}
         >
           {link.label}
-          <span aria-hidden className="text-faint">
+          <span aria-hidden {...stylex.props(styles.faint)}>
             ↗
           </span>
         </a>
@@ -282,16 +286,11 @@ export function LinkChips({
  *  had grown their own version of this list, at different sizes and gaps. */
 export function SetupSteps({ steps }: { steps: React.ReactNode[] }) {
   return (
-    <ol className="m-0 flex list-none flex-col gap-2.5 p-0">
+    <ol {...stylex.props(styles.steps)}>
       {steps.map((step, index) => (
-        <li
-          key={index}
-          className="flex items-start gap-2.5 text-supporting leading-relaxed text-dim"
-        >
-          <span className="mt-px flex size-[18px] shrink-0 items-center justify-center rounded-full bg-surface text-[10px] font-semibold tabular-nums text-faint">
-            {index + 1}
-          </span>
-          <span className="min-w-0 flex-1">{step}</span>
+        <li key={index} {...stylex.props(styles.step)}>
+          <span {...stylex.props(styles.stepNumber)}>{index + 1}</span>
+          <span {...stylex.props(styles.stepBody)}>{step}</span>
         </li>
       ))}
     </ol>
@@ -308,8 +307,8 @@ export function GuideBlock({
 }) {
   return (
     <section>
-      <h3 className="m-0 text-label font-semibold text-faint">{title}</h3>
-      <div className="mt-2">{children}</div>
+      <h3 {...stylex.props(styles.guideTitle)}>{title}</h3>
+      <div {...stylex.props(styles.guideBody)}>{children}</div>
     </section>
   );
 }
@@ -325,19 +324,18 @@ export interface SetupScopeGroup {
 function ScopeChip({ value }: { value: string }) {
   const { copied, copy } = useCopy();
   return (
-    <button
-      type="button"
+    <ListRow
+      variant="bare"
       title="Copy"
       onClick={() => copy(value)}
-      className={cn(
-        "focus-ring rounded-sm px-1.5 py-0.5 font-mono text-meta transition-colors",
-        copied
-          ? "bg-green-soft text-green"
-          : "bg-surface text-fg hover:bg-active",
+      {...stylex.props(
+        styles.scope,
+        focusStyles.ring,
+        copied && styles.scopeCopied,
       )}
     >
       {value}
-    </button>
+    </ListRow>
   );
 }
 
@@ -352,11 +350,11 @@ export function ScopeGroups({ groups }: { groups: SetupScopeGroup[] }) {
   const all = groups.flatMap((group) => group.items);
   const { copied, copy } = useCopy();
   return (
-    <div className="flex flex-col gap-2.5">
+    <div {...stylex.props(styles.scopeGroups)}>
       {groups.map((group) => (
         <div key={group.label}>
-          <div className="mb-1 text-meta text-faint">{group.label}</div>
-          <div className="flex flex-wrap gap-1">
+          <div {...stylex.props(styles.scopeLabel)}>{group.label}</div>
+          <div {...stylex.props(styles.scopeRow)}>
             {group.items.map((item) => (
               <ScopeChip key={item} value={item} />
             ))}
@@ -365,12 +363,12 @@ export function ScopeGroups({ groups }: { groups: SetupScopeGroup[] }) {
       ))}
       <Button
         size="sm"
-        className="self-start"
+        xstyle={styles.alignStart}
         onClick={() =>
           copy(all.join(", "), { toast: `Copied ${all.length} scopes` })
         }
       >
-        <CopyCheck copied={copied} size={14} idle={<IconCopy size={14} />} />
+        <CopyCheck copied={copied} size={14} idle={<IconCopy size={20} />} />
         {copied ? "Copied" : `Copy all ${all.length}`}
       </Button>
     </div>
@@ -419,45 +417,44 @@ export function SecretField({
   onToggleClear: () => void;
 }) {
   return (
-    <div className="flex min-w-0 flex-col gap-1">
-      <div className="flex min-w-0 items-center gap-2">
-        <span className="min-w-0 flex-1 truncate">
+    <div {...stylex.props(styles.secret)}>
+      <div {...stylex.props(styles.secretHead)}>
+        <span {...stylex.props(styles.secretLabel)}>
           {/* A plain name takes the app's field-label treatment; a `label`
 					    node (an env var in a mono well) carries its own. */}
-          {label ?? (
-            <span className="text-label font-medium text-dim">{name}</span>
-          )}
+          {label ?? <span {...stylex.props(styles.secretName)}>{name}</span>}
         </span>
         {cleared ? (
-          <span className="shrink-0 text-meta font-medium text-red">
+          <span {...stylex.props(styles.state, styles.stateClears)}>
             Clears on save
           </span>
         ) : present ? (
-          <span className="shrink-0 text-meta text-green">Saved</span>
+          <span {...stylex.props(styles.state, styles.stateSaved)}>Saved</span>
         ) : required ? (
           <Badge tone="warning">Required</Badge>
         ) : (
-          <span className="shrink-0 text-meta text-faint">Optional</span>
+          <span {...stylex.props(styles.state, styles.faint)}>Optional</span>
         )}
         {present && (
-          <button
-            type="button"
-            className="focus-ring shrink-0 rounded-sm text-meta font-medium text-faint underline underline-offset-2 transition-colors hover:text-fg"
+          <Button
+            variant="ghost"
+            size="sm"
+            xstyle={styles.clearButton}
             onClick={onToggleClear}
           >
             {cleared ? "Keep" : "Clear"}
-          </button>
+          </Button>
         )}
       </div>
       {description && (
-        <div className="text-supporting text-faint">{description}</div>
+        <div {...stylex.props(styles.secretDescription)}>{description}</div>
       )}
-      <input
+      <Input
         type={type}
         // Mono for the value you paste, but not for the placeholder: every
         // placeholder here is a sentence, and a sentence set in mono reads
         // as a literal string to type rather than as a hint.
-        className={fieldClasses("md", "mt-0.5 font-mono placeholder:font-sans")}
+        className={stylex.props(styles.secretInput).className}
         value={value}
         disabled={disabled}
         onChange={(event) => onChange(event.target.value)}
@@ -483,21 +480,193 @@ export function SecretField({
 export function CopyableCode({ value }: { value: string }) {
   const { copied, copy } = useCopy();
   return (
-    <button
-      type="button"
-      className="inline-flex max-w-full items-center gap-1.5 rounded-control bg-surface py-0.5 pl-1.5 pr-1 text-left font-mono text-[0.92em] text-fg transition-colors hover:bg-active"
+    <ListRow
+      variant="bare"
+      {...stylex.props(styles.copyable, focusStyles.ring)}
       onClick={() => copy(value, { toast: "Copied" })}
       title="Copy"
     >
-      <span className="min-w-0 break-all [overflow-wrap:anywhere] whitespace-normal">
-        {value}
-      </span>
+      <span {...stylex.props(styles.copyableValue)}>{value}</span>
       <CopyCheck
         copied={copied}
         size={14}
-        className="shrink-0 text-faint"
-        idle={<IconCopy size={14} />}
+        className={stylex.props(styles.copyGlyph).className}
+        idle={<IconCopy size={20} />}
       />
-    </button>
+    </ListRow>
   );
 }
+
+const hoverActive = {
+  default: color.page,
+  ":hover": { default: null, [media.hover]: color.active },
+};
+const colorTransition = {
+  transitionProperty:
+    "color, background-color, border-color, outline-color, text-decoration-color, fill, stroke",
+  transitionTimingFunction: motion.ease,
+  transitionDuration: motion.micro,
+};
+
+const styles = stylex.create({
+  /** Inline mono token: a well on the raised card surface. */
+  code: {
+    whiteSpace: "nowrap",
+    borderRadius: radius.sm,
+    ["cornerShape"]: corner.squircle,
+    backgroundColor: color.page,
+    paddingInline: space.s6,
+    paddingBlock: space.s2,
+    fontFamily: font.mono,
+    fontSize: onboardingText.code,
+    color: color.fg,
+  },
+  links: {
+    marginTop: space.s8,
+    display: "flex",
+    flexWrap: "wrap",
+    gap: space.s6,
+  },
+  link: {
+    display: "inline-flex",
+    alignItems: "center",
+    gap: space.s4,
+    borderRadius: radius.sm,
+    ["cornerShape"]: corner.squircle,
+    backgroundColor: hoverActive,
+    paddingInline: space.s8,
+    paddingBlock: space.s4,
+    fontSize: text.label,
+    color: {
+      default: color.dim,
+      ":hover": { default: null, [media.hover]: color.fg },
+    },
+    ...colorTransition,
+  },
+  faint: { color: color.faint },
+  steps: {
+    margin: 0,
+    display: "flex",
+    listStyleType: "none",
+    flexDirection: "column",
+    gap: space.s10,
+    padding: 0,
+  },
+  step: {
+    display: "flex",
+    alignItems: "flex-start",
+    gap: space.s10,
+    fontSize: text.label,
+    fontWeight: weight.regular,
+    lineHeight: leading.relaxed,
+    color: color.dim,
+  },
+  /** The step's number: an 18px disc, nudged a hairline down to sit on the
+   *  first line. */
+  stepNumber: {
+    marginTop: onboardingText.numberNudge,
+    display: "flex",
+    width: onboardingText.number,
+    height: onboardingText.number,
+    flexShrink: 0,
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: radius.pill,
+    backgroundColor: color.page,
+    fontSize: text.meta,
+    fontWeight: weight.strong,
+    color: color.faint,
+    fontVariantNumeric: "tabular-nums",
+  },
+  stepBody: { minWidth: 0, flex: 1 },
+  guideTitle: {
+    margin: 0,
+    fontSize: text.label,
+    fontWeight: weight.strong,
+    color: color.faint,
+  },
+  guideBody: { marginTop: space.s8 },
+  scope: {
+    borderRadius: radius.sm,
+    ["cornerShape"]: corner.squircle,
+    paddingInline: space.s6,
+    paddingBlock: space.s2,
+    fontFamily: font.mono,
+    fontSize: text.meta,
+    backgroundColor: hoverActive,
+    color: color.fg,
+    ...colorTransition,
+  },
+  scopeCopied: { backgroundColor: color.greenSoft, color: color.green },
+  scopeGroups: { display: "flex", flexDirection: "column", gap: space.s10 },
+  scopeLabel: {
+    marginBottom: space.s4,
+    fontSize: text.meta,
+    fontWeight: weight.regular,
+    color: color.faint,
+  },
+  scopeRow: { display: "flex", flexWrap: "wrap", gap: space.s4 },
+  alignStart: { alignSelf: "flex-start" },
+  secret: {
+    display: "flex",
+    minWidth: 0,
+    flexDirection: "column",
+    gap: space.s4,
+  },
+  secretHead: {
+    display: "flex",
+    minWidth: 0,
+    alignItems: "center",
+    gap: space.s8,
+  },
+  secretLabel: {
+    minWidth: 0,
+    flex: 1,
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+  },
+  secretName: {
+    fontSize: text.label,
+    fontWeight: weight.medium,
+    color: color.dim,
+  },
+  state: { flexShrink: 0, fontSize: text.meta, fontWeight: weight.regular },
+  stateClears: { fontWeight: weight.medium, color: color.red },
+  stateSaved: { color: color.green },
+  clearButton: { marginBlock: onboardingText.bleed, flexShrink: 0 },
+  secretDescription: {
+    fontSize: text.label,
+    fontWeight: weight.regular,
+    color: color.faint,
+  },
+  /** Mono for the pasted value, not for the placeholder sentence. */
+  secretInput: {
+    marginTop: space.s2,
+    fontFamily: { default: font.mono, "::placeholder": onboardingText.sans },
+  },
+  copyable: {
+    display: "inline-flex",
+    maxWidth: "100%",
+    alignItems: "center",
+    gap: space.s6,
+    borderRadius: radius.control,
+    ["cornerShape"]: corner.squircle,
+    backgroundColor: hoverActive,
+    paddingBlock: space.s2,
+    paddingRight: space.s4,
+    paddingLeft: space.s6,
+    textAlign: "left",
+    fontFamily: font.mono,
+    fontSize: onboardingText.code,
+    color: color.fg,
+    ...colorTransition,
+  },
+  copyableValue: {
+    minWidth: 0,
+    overflowWrap: "anywhere",
+    wordBreak: "break-all",
+    whiteSpace: "normal",
+  },
+  copyGlyph: { flexShrink: 0, color: color.faint },
+});

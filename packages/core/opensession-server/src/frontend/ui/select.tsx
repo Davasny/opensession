@@ -1,15 +1,14 @@
 import * as React from "react";
+import { ControlScaleReset } from "./control-scale-scope";
 import { Select as BaseSelect } from "@base-ui/react/select";
 import { IconCheck, IconChevronDown } from "../components/icons";
+import * as stylex from "@stylexjs/stylex";
 import { cn } from "./cn";
+import { field } from "./field-styles";
 import { selectTriggerClasses } from "./select-classes";
-import {
-  FLOATING_OVERLAY_LAYER,
-  POPUP_HOOK,
-  popupItemClasses,
-  popupScrollClasses,
-  popupSurfaceClasses,
-} from "./popup-classes";
+import { POPUP_HOOK } from "./popup-classes";
+import { popup } from "./popup-styles";
+import { sx, type Styles } from "./sx";
 import { restoreSelectFocusAfterClose } from "./select-focus";
 
 /**
@@ -87,6 +86,9 @@ type TriggerProps = Omit<
   "className"
 > & {
   className?: string;
+  /** StyleX merged last in the primitive's own stylex.props call, so it wins
+   *  by argument order. Never pass StyleX through `className`. */
+  xstyle?: Styles;
   size?: Size;
   /** Shown when nothing is selected. */
   placeholder?: React.ReactNode;
@@ -111,6 +113,7 @@ type TriggerProps = Omit<
 function Trigger(triggerProps: TriggerProps) {
   const {
     className,
+    xstyle,
     size = "md",
     placeholder,
     sizeTo,
@@ -118,37 +121,45 @@ function Trigger(triggerProps: TriggerProps) {
     children,
     ...props
   } = triggerProps;
+  // A trigger rendered as another control (`render={<Button … />}`, a
+  // select that reads as a ghost button inside a row) is that control: it
+  // draws none of the field's chrome, only the value.
+  if (props.render)
+    return (
+      <BaseSelect.Trigger {...props}>
+        {children ?? <BaseSelect.Value placeholder={placeholder} />}
+      </BaseSelect.Trigger>
+    );
   // Presence, not truthiness: an icon-bearing list keeps the slot for the
   // values that have no glyph, so the labels stay on one x.
   const iconSlot = "icon" in triggerProps;
-  const label = iconSlot ? "col-start-2" : "col-start-1";
+  const label = [
+    field.triggerLabel,
+    iconSlot ? field.triggerLabelAfterIcon : null,
+  ];
   return (
     <BaseSelect.Trigger
       {...props}
-      className={selectTriggerClasses(size, iconSlot, className)}
+      className={selectTriggerClasses(size, iconSlot, className, xstyle)}
     >
-      {iconSlot && (
-        <span className="col-start-1 row-start-1 flex size-4 shrink-0 items-center justify-center text-dim">
-          {icon}
-        </span>
-      )}
-      <span className={cn("row-start-1 truncate", label)}>
+      {iconSlot && <span {...stylex.props(field.triggerIcon)}>{icon}</span>}
+      <span {...stylex.props(label)}>
         {children ?? <BaseSelect.Value placeholder={placeholder} />}
       </span>
       {sizeTo?.map((text, index) => (
         <span
           key={index}
           aria-hidden
-          className={cn("invisible row-start-1 truncate", label)}
+          {...stylex.props(label, field.triggerSizer)}
         >
           {text}
         </span>
       ))}
       <IconChevronDown
-        size={16}
-        className={cn(
-          "row-start-1 shrink-0 text-faint",
-          iconSlot ? "col-start-3" : "col-start-2",
+        size={20}
+        {...stylex.props(
+          field.triggerChevron,
+          iconSlot ? field.triggerChevronAfterIcon : null,
         )}
       />
     </BaseSelect.Trigger>
@@ -170,35 +181,35 @@ function Popup({
 }) {
   const restoreFocusRef = React.useContext(SelectFocusContext);
   return (
-    <BaseSelect.Portal>
-      <BaseSelect.Positioner
-        side={side}
-        align={align}
-        sideOffset={sideOffset}
-        collisionPadding={8}
-        // Base UI's default overlays the popup on its trigger so the
-        // selected row lands under the cursor. That mode skips the
-        // positioning transition and turns itself off on touch, which
-        // would give this one popup two open behaviours and no
-        // animation. Anchor it below the trigger like every menu.
-        alignItemWithTrigger={false}
-        className={cn(FLOATING_OVERLAY_LAYER, "outline-none")}
-      >
-        <BaseSelect.Popup
-          finalFocus={() => restoreFocusRef?.current ?? true}
-          className={cn(
-            POPUP_HOOK,
-            popupSurfaceClasses,
-            "min-w-[var(--anchor-width)]",
-            className,
-          )}
+    <ControlScaleReset>
+      <BaseSelect.Portal>
+        <BaseSelect.Positioner
+          side={side}
+          align={align}
+          sideOffset={sideOffset}
+          collisionPadding={8}
+          // Base UI's default overlays the popup on its trigger so the
+          // selected row lands under the cursor. That mode skips the
+          // positioning transition and turns itself off on touch, which
+          // would give this one popup two open behaviours and no
+          // animation. Anchor it below the trigger like every menu.
+          alignItemWithTrigger={false}
+          {...stylex.props(popup.positioner)}
         >
-          <BaseSelect.List className={popupScrollClasses}>
-            {children}
-          </BaseSelect.List>
-        </BaseSelect.Popup>
-      </BaseSelect.Positioner>
-    </BaseSelect.Portal>
+          <BaseSelect.Popup
+            finalFocus={() => restoreFocusRef?.current ?? true}
+            {...sx(
+              [popup.surface, popup.anchorWidth],
+              cn(POPUP_HOOK, className),
+            )}
+          >
+            <BaseSelect.List {...stylex.props(popup.scroll)}>
+              {children}
+            </BaseSelect.List>
+          </BaseSelect.Popup>
+        </BaseSelect.Positioner>
+      </BaseSelect.Portal>
+    </ControlScaleReset>
   );
 }
 
@@ -218,19 +229,11 @@ function Item(itemProps: ItemProps) {
   return (
     <BaseSelect.Item
       {...props}
-      className={cn(
-        popupItemClasses,
-        "justify-between gap-3 data-[disabled]:cursor-default data-[disabled]:opacity-40",
-        className,
-      )}
+      {...sx([popup.item, popup.selectItem], className)}
     >
-      <span className="flex min-w-0 items-center gap-2">
-        {iconSlot && (
-          <span className="flex size-4 shrink-0 items-center justify-center text-dim">
-            {icon}
-          </span>
-        )}
-        <BaseSelect.ItemText className="min-w-0 truncate">
+      <span {...stylex.props(popup.itemLead)}>
+        {iconSlot && <span {...stylex.props(popup.itemIcon)}>{icon}</span>}
+        <BaseSelect.ItemText {...stylex.props(popup.truncate)}>
           {children}
         </BaseSelect.ItemText>
       </span>
@@ -238,9 +241,9 @@ function Item(itemProps: ItemProps) {
 			    `Check` reserves it: an indicator that only takes space while
 			    selected makes the picked row wider than the rest, so the popup
 			    is a different width depending on what is selected. */}
-      <span className="flex size-[17px] shrink-0 items-center justify-center text-accent">
+      <span {...stylex.props(popup.tickSlot)}>
         <BaseSelect.ItemIndicator>
-          <IconCheck size={17} />
+          <IconCheck size={20} />
         </BaseSelect.ItemIndicator>
       </span>
     </BaseSelect.Item>
@@ -256,20 +259,13 @@ function GroupLabel({
   return (
     <BaseSelect.GroupLabel
       {...props}
-      className={cn(
-        "px-2 pb-1 pt-1.5 text-meta font-semibold tracking-[-0.01em] text-faint",
-        className,
-      )}
+      {...sx([popup.groupLabel, popup.groupLabelSpaced], className)}
     />
   );
 }
 
 function Separator({ className }: { className?: string }) {
-  return (
-    <BaseSelect.Separator
-      className={cn("-mx-1.5 my-1.5 h-px bg-line", className)}
-    />
-  );
+  return <BaseSelect.Separator {...sx(popup.separator, className)} />;
 }
 
 export const Select = {

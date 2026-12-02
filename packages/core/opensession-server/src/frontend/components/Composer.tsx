@@ -1,3 +1,5 @@
+import * as stylex from "@stylexjs/stylex";
+import { popup } from "../ui/popup-styles";
 import React, {
   useEffect,
   useEffectEvent,
@@ -10,6 +12,7 @@ import {
   useShortcutLabel,
 } from "../hooks/useShortcutBindings";
 import { splitAttachments, imageFilesFromPaste } from "../lib/images";
+import { pickFiles } from "../lib/file-picker";
 import {
   appendImageAttachmentComment,
   deleteImageAttachmentComment,
@@ -71,24 +74,9 @@ import {
   IconCall,
   IconVoice,
 } from "./icons";
-import {
-  composerBox,
-  composerBoxExpanded,
-  composerBoxMinimized,
-  composerMenuWidth,
-  composerSend,
-  composerSendDefault,
-  composerSendMinimizedFill,
-  composerSendQueue,
-  composerSendSteer,
-  composerSendStop,
-  composerTextarea,
-  composerTextareaPadding,
-  composerTextareaPaddingMinimized,
-  composerToolbar,
-  composerToolbarMinimized,
-  composerToolbarScrollDivider,
-} from "../lib/composer-classes";
+import { composerBoxStyles } from "../lib/composer-classes";
+import { composerBox as boxGeometry } from "../lib/composer.stylex";
+import { a11y } from "../ui/visually-hidden";
 import { noAutofill } from "../lib/composer-autofill";
 import {
   isBareTab,
@@ -97,12 +85,30 @@ import {
   type TapPoint,
 } from "../lib/composer-prediction";
 import { useComposerAutocomplete } from "../hooks/useComposerAutocomplete";
-import { paletteIconBtn, paletteIconBtnRound } from "../lib/palette-classes";
-import { askSurface, noteSurface } from "../lib/tinted-surface";
-import { cn } from "../ui/cn";
+import { noteSurface } from "../lib/tinted-surface";
+import {
+  color,
+  corner,
+  font,
+  geometry,
+  layer,
+  leading,
+  media,
+  motion as motionTokens,
+  radius,
+  space,
+  stroke,
+  text,
+  tint,
+  weight,
+} from "../ui/tokens.stylex";
+import { sendDisc } from "../ui/send-disc";
+import { composer } from "../ui/composer-styles";
 import { Tooltip } from "../ui/tooltip";
 import { Button } from "../ui/button";
-import { ContextMenu, Menu, MENU_ICON } from "../ui/menu";
+import { Textarea } from "../ui/input";
+import { Dot } from "../ui/status";
+import { ContextMenu, Menu, MENU_ICON, MenuLabel } from "../ui/menu";
 import {
   effectiveSendKey,
   insideOpenFence,
@@ -119,13 +125,10 @@ import {
   setBusySendPref,
   type BusySendPref,
 } from "../lib/busy-send-pref";
-import { getVimModePref, onVimModeChanged } from "../lib/vim-pref";
-import { useVimMode } from "../hooks/useVimMode";
 import { useIsPhone } from "../hooks/useIsPhone";
 import { motion, AnimatePresence } from "motion/react";
 
-/** How long the first Escape of a run stays armed waiting for the second. */
-const ESC_STOP_WINDOW_MS = 1500;
+import { ESC_STOP_WINDOW_MS } from "../lib/esc-stop-confirm";
 import { composerMorph } from "../ui/motion";
 import { shortModelLabel } from "./ModelEffortSelect";
 import type {
@@ -141,6 +144,200 @@ import {
   type ComposerMenu,
 } from "./composer/ComposerControls";
 import { ModelRow } from "./composer/ModelRow";
+import { UsageBar } from "./composer/UsageBar";
+
+const pulse = stylex.keyframes({ "50%": { opacity: 0.5 } });
+
+/** The composer standing in a viewer's input band
+ *  (`data-lightbox-composer-host`) while a media viewer is open. */
+const LIGHTBOX_LIFT =
+  ":is(html[data-lightbox-composer] [data-lightbox-composer-host] > *)";
+
+const styles = stylex.create({
+  /** The composer column: the session column plus the box's own inset. */
+  column: {
+    marginInline: "auto",
+    width: "100%",
+    maxWidth: geometry.sessionColumnPadded,
+    // An open media viewer keeps the session input (with its queue flaps)
+    // above its scrim (lib/media-lightbox-gallery LIGHTBOX_COMPOSER_SELECTOR).
+    position: { default: null, [LIGHTBOX_LIFT]: "relative" },
+    zIndex: { default: null, [LIGHTBOX_LIFT]: layer.lightboxComposer },
+  },
+  /** Flaps folded out from behind the box, stacked as one panel (the seam
+   *  between two of them is squared in ui/composer-flap). */
+  flaps: { display: "flex", flexDirection: "column" },
+  disabled: { opacity: boxGeometry.dimmed },
+  /** The chips over the field: Ask, Team note, a quote, pasted text. */
+  chips: {
+    display: "flex",
+    flexWrap: "wrap",
+    alignItems: "flex-start",
+    columnGap: space.s4,
+  },
+  fieldWrap: { position: "relative" },
+  /** In the resting pill the field sits between "+" and send. */
+  fieldWrapMinimized: { order: 2, minWidth: 0, flex: "1 1 auto" },
+  /** A mirror behind the field: the code tint, the completion, the guess.
+   *  It takes the field's own metrics (composer.field), so every glyph lands
+   *  where the textarea puts it. */
+  mirror: {
+    pointerEvents: "none",
+    position: "absolute",
+    inset: 0,
+    zIndex: 0,
+    overflow: "hidden",
+    overflowWrap: "break-word",
+    whiteSpace: "pre-wrap",
+    userSelect: "none",
+  },
+  /** A pill's wash reaches past its own box (base.css), so one at either end
+   *  of a line would be cut off by the mirror. The padding pushes the clip
+   *  edge out; the matching negative margin takes it back out of the content
+   *  origin, and the width asks for the 12px back, since a negative margin
+   *  does not grow an over-constrained absolute box. Without that the mirror
+   *  wrapped a word early and painted text off the caret's line. */
+  mirrorBleed: {
+    marginInline: `calc(-1 * ${space.s6})`,
+    width: `calc(100% + ${space.s12})`,
+    paddingInline: space.s6,
+  },
+  mirrorInk: { color: color.fg },
+  transparent: { color: color.transparent },
+  faint: { color: color.faint },
+  /** The guess: two lines on a phone, three on a desktop. */
+  prediction: {
+    pointerEvents: "none",
+    position: "absolute",
+    insetInline: 0,
+    top: 0,
+    zIndex: 0,
+    overflowWrap: "break-word",
+    color: color.faint,
+    userSelect: "none",
+    display: "-webkit-box",
+    overflow: "hidden",
+    WebkitBoxOrient: "vertical",
+    WebkitLineClamp: { default: 3, [media.phone]: 2 },
+  },
+  /** The Tab key cap behind a guess. */
+  tabKey: {
+    marginLeft: space.s6,
+    display: "inline-block",
+    borderRadius: radius.sm,
+    ["cornerShape"]: corner.squircle,
+    borderStyle: "solid",
+    borderWidth: stroke.hairline,
+    borderColor: color.line,
+    paddingInline: space.s6,
+    verticalAlign: "middle",
+    fontSize: text.meta,
+    lineHeight: leading.box16,
+    fontWeight: weight.medium,
+    color: color.faint,
+    fontFamily: "inherit",
+  },
+  /** The draft's own ink and placeholder. A neutral grey placeholder on a
+   *  tinted surface reads cool and dirty against it, and it loses contrast
+   *  on the note fill too. Warming the ink toward the surface fixes both;
+   *  lightening it, the intuitive move, makes it dimmer as well as still
+   *  cool. */
+  textarea: {
+    color: color.fg,
+    "::placeholder": { color: color.faint },
+  },
+  textareaNote: { "::placeholder": { color: boxGeometry.placeholderNote } },
+  /** With the mirror painting the styled draft, the field's own glyphs go
+   *  transparent and only the caret stays visible. */
+  textareaMirrored: {
+    position: "relative",
+    zIndex: 1,
+    overflowWrap: "break-word",
+    color: color.transparent,
+    caretColor: color.fg,
+  },
+  /** The spare width before the mic: it holds the phone's "Double tap" hint
+   *  and hides it where the row has too little left. */
+  spacer: {
+    containerType: "inline-size",
+    display: "flex",
+    minWidth: 0,
+    flexShrink: 0,
+    flexGrow: 1,
+    flexBasis: space.s0,
+    alignItems: "center",
+    justifyContent: "flex-end",
+  },
+  doubleTap: {
+    pointerEvents: "none",
+    fontSize: text.meta,
+    fontWeight: weight.medium,
+    whiteSpace: "nowrap",
+    color: color.faint,
+    display: { default: null, [boxGeometry.hintRoom]: "none" },
+  },
+  /** The "+" is a 40px target around a 22px glyph, so aligning its box with
+   *  the composer's padding parks the ink 10px further in than the text
+   *  above it. Pulled back out so the glyph sits about where the send circle
+   *  does. The resting pill insets everything by 4px already. */
+  addPull: { marginLeft: `calc(-1 * ${space.s6})` },
+  callEnd: {
+    display: "inline-flex",
+    flexShrink: 0,
+    alignItems: "center",
+    gap: space.s4,
+  },
+  disc: { position: "relative", display: "inline-flex", flexShrink: 0 },
+  discStretch: { alignItems: "stretch" },
+  /** The resting pill's order: "+", the field, the mic, stop, send. */
+  order4: { order: 4 },
+  order5: { order: 5 },
+  /** Acknowledged: the press registered, the engine is winding down. Not
+   *  `disabled`: pressing again re-sends the cancel. */
+  stopping: { opacity: boxGeometry.dimmed },
+  escArmed: { boxShadow: `0 0 0 ${stroke.double} ${tint.red40}` },
+  /** The send button's right-click menu takes the wider menu floor. */
+  menuWide: { minWidth: boxGeometry.menuWide },
+  escHint: {
+    marginTop: space.s6,
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: space.s6,
+    textAlign: "center",
+    fontSize: text.meta,
+    fontWeight: weight.medium,
+    color: color.red,
+  },
+  pulse: {
+    animationName: pulse,
+    animationDuration: motionTokens.breath,
+    animationTimingFunction: motionTokens.breathEase,
+    animationIterationCount: "infinite",
+  },
+  escKey: {
+    borderRadius: radius.xs,
+    ["cornerShape"]: corner.squircle,
+    borderStyle: "solid",
+    borderWidth: stroke.hairline,
+    borderColor: tint.red34,
+    backgroundColor: tint.red10,
+    paddingInline: space.s4,
+    paddingBlock: stroke.hairline,
+    fontFamily: font.mono,
+    fontSize: text.meta,
+    lineHeight: leading.none,
+    color: color.red,
+  },
+  hint: {
+    marginTop: space.s6,
+    textAlign: "center",
+    fontSize: text.meta,
+    color: color.faint,
+    display: { default: null, [media.phone]: "none" },
+  },
+});
+import { useUsageBarPref } from "../lib/usage-bar-pref";
 import { VoiceAudioOptions } from "./composer/VoiceAudioSettings";
 import type { VoiceInputControl } from "./VoiceInput";
 import { VoiceControl } from "./composer/VoiceControl";
@@ -164,10 +361,8 @@ interface Props {
   actions: ComposerActions;
   /** Content visually attached to the composer above the draft field. */
   attached?: React.ReactNode;
-  /** A compact tab attached to the top-right edge, above any full-width flaps. */
-  attachedAction?: React.ReactNode;
   /** Extra row for the "+" menu, below the built-in ones. Same shape as
-   * `sendMenu`: render a `composerMenuItem` button and call `close()` when it
+   * `sendMenu`: render a menu row button (popup.item + popup.plainItem) and call `close()` when it
    * is picked. */
   menuExtra?: (context: { close: () => void }) => React.ReactNode;
   /** Optional action rendered inside the "+" menu, such as scheduling. */
@@ -211,6 +406,7 @@ export function Composer({
     busy,
     stopping,
     stopRequest,
+    escStopRequest,
     models,
     defaultModel,
     model,
@@ -264,12 +460,10 @@ export function Composer({
   },
   menuExtra,
   attached,
-  attachedAction,
   sendMenu,
 }: Props) {
   const internalRef = useRef<HTMLTextAreaElement>(null);
   const textareaRef = externalRef ?? internalRef;
-  const fileInputRef = useRef<HTMLInputElement>(null);
   const toolbarRef = useRef<HTMLDivElement>(null);
   const voiceControlRef = useRef<VoiceInputControl>(null);
   // Uncontrolled mode (no `value` prop): the draft lives here so keystrokes
@@ -328,9 +522,6 @@ export function Composer({
       window.removeEventListener("blur", clearModifier);
     };
   }, []);
-  // Vim mode preference (Settings → Preferences, default off).
-  const [vimEnabled, setVimEnabled] = useState(getVimModePref);
-  useEffect(() => onVimModeChanged(() => setVimEnabled(getVimModePref())), []);
   const isControlled = value !== undefined;
   const text = isControlled ? value : innerValue;
   const setText = isControlled ? (onChange ?? (() => {})) : setInnerValue;
@@ -491,6 +682,68 @@ export function Composer({
   const canAttachFiles = !noteMode && !!onFilesChange;
   const canAttach = canAttachImages || canAttachFiles;
 
+  async function addFiles(picked: FileList | File[]) {
+    if (!canAttach) return;
+    if (onAddAttachments) {
+      await onAddAttachments(picked);
+      return;
+    }
+    const selected = Array.from(picked);
+    const noteImageTypes = new Set([
+      "image/png",
+      "image/jpeg",
+      "image/gif",
+      "image/webp",
+    ]);
+    const allowed = (file: File) =>
+      file.type.startsWith("image/") &&
+      (!noteMode || noteImageTypes.has(file.type));
+    const disallowed = canAttachFiles
+      ? []
+      : selected.filter((file) => !allowed(file));
+    const accepted = canAttachFiles ? selected : selected.filter(allowed);
+    const results = await localUploads.upload(
+      accepted,
+      (file, signal, onProgress) =>
+        splitAttachments([file], signal, onProgress),
+    );
+    const newImgs = results.flatMap((result) => result.images);
+    const newFls = results.flatMap((result) => result.files);
+    // Images ride the vision channel; other files need a dedicated file channel
+    // (if the parent only wired images, non-image files are simply ignored).
+    if (newImgs.length) onImagesChange?.([...imgs, ...newImgs]);
+    if (newFls.length && canAttachFiles) onFilesChange?.([...fls, ...newFls]);
+    // Fail loudly rather than dropping oversized/failed uploads silently.
+    const failures = [
+      ...results.flatMap((result) => result.rejected),
+      ...disallowed.map((file) =>
+        noteMode
+          ? `${file.name} (notes accept PNG, JPEG, GIF, or WebP images)`
+          : `${file.name} (only images are supported)`,
+      ),
+    ];
+    if (failures.length) alert(`Couldn't attach:\n${failures.join("\n")}`);
+  }
+
+  // A note takes only the image types the team feed renders; a composer
+  // without a file channel takes images only.
+  function pickAttachments() {
+    void pickFiles(
+      canAttachFiles
+        ? {}
+        : {
+            accept: noteMode
+              ? "image/png,image/jpeg,image/gif,image/webp"
+              : "image/*",
+          },
+    ).then((files) => {
+      if (files.length) void addFiles(files);
+    });
+  }
+
+  // The window-level chord reads the latest accept rules without
+  // re-subscribing.
+  const pickFromChord = useEffectEvent(() => pickAttachments());
   useEffect(() => {
     if (!attachmentShortcutActive || !canAttach) return;
     function onKeyDown(e: KeyboardEvent) {
@@ -501,7 +754,7 @@ export function Composer({
       )
         return;
       e.preventDefault();
-      fileInputRef.current?.click();
+      pickFromChord();
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
@@ -527,7 +780,7 @@ export function Composer({
   const [focused, setFocused] = useState(false);
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const [dictating, setDictating] = useState(false);
-  const hasAttached = !!attached || !!attachedAction;
+  const hasAttached = !!attached;
   // What a send would carry. The attached rows above the field (a live call's
   // status, queued messages) hold the composer open but are not a draft.
   const hasDraft =
@@ -541,6 +794,22 @@ export function Composer({
   // Dictation keeps the field in view: the transcript lands in it.
   const minimized =
     isPhone && !focused && !hasContent && !modelMenuOpen && !dictating;
+  // The usage bar rides the top of the flap stack while it is switched on and
+  // the conversation has reported usage. It is not content: it never holds the
+  // phone composer open, and the resting pill has no room for it.
+  const usageBarOn = useUsageBarPref();
+  const usageBar =
+    usageBarOn && usage && usage.turns > 0 && !minimized ? (
+      <UsageBar
+        usage={usage}
+        models={models}
+        model={model}
+        defaultModel={defaultModel}
+        accounts={accounts}
+        accountId={accountId}
+      />
+    ) : null;
+  const flaps = usageBar || attached;
   // A predicted next message stands in for the placeholder only where the
   // placeholder is the generic prompt: a team note or a quote has its own.
   const shownPrediction =
@@ -608,15 +877,11 @@ export function Composer({
       takeSuggestion(ghost);
     }
   };
-  const composerIconButtonClass = cn(
-    paletteIconBtn,
-    minimized && paletteIconBtnRound,
-    !minimized && "phone:[&_svg]:size-[22px]",
-  );
-  const addButtonClass = cn(
-    composerIconButtonClass,
-    minimized ? "ml-0" : "-ml-1.5",
-  );
+  // Placement for the "+" (a PaletteIconButton): pulled out to the box's
+  // padding, except in the resting pill.
+  const addButtonClass = minimized
+    ? undefined
+    : stylex.props(styles.addPull).className;
   const showSend = !busy || hasContent;
   const callActive = !!call?.active;
   // The empty send circle doubles as the voice chat control: it starts a
@@ -686,10 +951,22 @@ export function Composer({
   // ESC_STOP_WINDOW_MS stops the turn. The pending timer is the armed state. A
   // turn that ends on its own disarms it, so a late Escape never stops the
   // NEXT turn.
+  const [escArmed, setEscArmed] = useState(false);
   const escArmTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   function disarmEsc() {
     if (escArmTimer.current) clearTimeout(escArmTimer.current);
     escArmTimer.current = null;
+    setEscArmed(false);
+  }
+  function handleEscStopPress() {
+    if (!busy || !onStop || disabled) return;
+    if (escArmTimer.current) {
+      disarmEsc();
+      onStop();
+      return;
+    }
+    setEscArmed(true);
+    escArmTimer.current = setTimeout(disarmEsc, ESC_STOP_WINDOW_MS);
   }
   useEffect(() => () => disarmEsc(), []);
   useEffect(() => {
@@ -717,6 +994,25 @@ export function Composer({
     lastStopRequest.current = asked;
     if (busy && onStop && !disabled) requestStop();
   }, [stopRequest, busy, onStop, disabled]);
+  const lastEscStopRequest = useRef(escStopRequest ?? 0);
+  useEffect(() => {
+    const asked = escStopRequest ?? 0;
+    if (asked === lastEscStopRequest.current) return;
+    lastEscStopRequest.current = asked;
+    if (!busy || !onStop || disabled) return;
+    if (escArmTimer.current) {
+      clearTimeout(escArmTimer.current);
+      escArmTimer.current = null;
+      setEscArmed(false);
+      onStop();
+      return;
+    }
+    setEscArmed(true);
+    escArmTimer.current = setTimeout(() => {
+      escArmTimer.current = null;
+      setEscArmed(false);
+    }, ESC_STOP_WINDOW_MS);
+  }, [escStopRequest, busy, onStop, disabled]);
 
   // Which toolbar popover is open ("add" menu or "goal" editor). Closed on an
   // outside click or after an action.
@@ -753,21 +1049,12 @@ export function Composer({
   // action there and cancels mouse synthesis; mouse and pen still use click.
   function attachFilesFromMenu() {
     setMenu(null);
-    fileInputRef.current?.click();
+    pickAttachments();
   }
   function mentionFileFromMenu() {
     setMenu(null);
     startMention();
   }
-
-  // Modal editing on the draft (Settings → Preferences → Vim mode). The engine
-  // consumes keys in normal/visual modes; insert mode only claims Escape.
-  const vim = useVimMode({
-    enabled: vimEnabled,
-    textareaRef,
-    value: displayText,
-    onChange: setDisplayText,
-  });
 
   // "@"-mention file autocomplete (shared with the New-session prompt field).
   const {
@@ -792,8 +1079,8 @@ export function Composer({
               label: "Add files and folders",
               description: "Attach context to this message",
               keywords: ["upload", "attach"],
-              icon: <IconPaperclip size={16} />,
-              run: () => fileInputRef.current?.click(),
+              icon: <IconPaperclip size={20} />,
+              run: () => pickAttachments(),
             },
           ]
         : []),
@@ -804,7 +1091,7 @@ export function Composer({
               label: goal ? "Edit session goal" : "Set session goal",
               description: "Guide every prompt in this session",
               keywords: ["target", "objective"],
-              icon: <IconCrosshair size={16} />,
+              icon: <IconCrosshair size={20} />,
               run: () => setMenu("goal"),
             },
           ]
@@ -820,7 +1107,7 @@ export function Composer({
                 ? "Stop loading the pstack playbooks and skills"
                 : "Load the pstack playbooks and skills for every turn",
               keywords: ["pstack", "poteto", "playbook", "rigorous"],
-              icon: <IconChecklist size={16} />,
+              icon: <IconChecklist size={20} />,
               run: () => onPstackModeChange(!pstackMode),
             },
           ]
@@ -834,56 +1121,13 @@ export function Composer({
                 ? "Send the next message to the agent"
                 : "Only your team will see it",
               keywords: ["internal", "note"],
-              icon: <IconNote size={16} />,
+              icon: <IconNote size={20} />,
               run: () => onNoteModeChange(!noteMode),
             },
           ]
         : []),
     ],
   });
-
-  async function addFiles(picked: FileList | File[]) {
-    if (!canAttach) return;
-    if (onAddAttachments) {
-      await onAddAttachments(picked);
-      return;
-    }
-    const selected = Array.from(picked);
-    const noteImageTypes = new Set([
-      "image/png",
-      "image/jpeg",
-      "image/gif",
-      "image/webp",
-    ]);
-    const allowed = (file: File) =>
-      file.type.startsWith("image/") &&
-      (!noteMode || noteImageTypes.has(file.type));
-    const disallowed = canAttachFiles
-      ? []
-      : selected.filter((file) => !allowed(file));
-    const accepted = canAttachFiles ? selected : selected.filter(allowed);
-    const results = await localUploads.upload(
-      accepted,
-      (file, signal, onProgress) =>
-        splitAttachments([file], signal, onProgress),
-    );
-    const newImgs = results.flatMap((result) => result.images);
-    const newFls = results.flatMap((result) => result.files);
-    // Images ride the vision channel; other files need a dedicated file channel
-    // (if the parent only wired images, non-image files are simply ignored).
-    if (newImgs.length) onImagesChange?.([...imgs, ...newImgs]);
-    if (newFls.length && canAttachFiles) onFilesChange?.([...fls, ...newFls]);
-    // Fail loudly rather than dropping oversized/failed uploads silently.
-    const failures = [
-      ...results.flatMap((result) => result.rejected),
-      ...disallowed.map((file) =>
-        noteMode
-          ? `${file.name} (notes accept PNG, JPEG, GIF, or WebP images)`
-          : `${file.name} (only images are supported)`,
-      ),
-    ];
-    if (failures.length) alert(`Couldn't attach:\n${failures.join("\n")}`);
-  }
 
   function handlePaste(e: React.ClipboardEvent) {
     // A session link goes in as the id it carries, which is the same reference
@@ -994,7 +1238,7 @@ export function Composer({
   //
   // The BOTTOM does have chrome: the toolbar row sits right under the fold. A
   // fade there would dim the last line of a draft you are still writing, so it
-  // takes a hairline instead (composerToolbarScrollDivider), which says the
+  // takes a hairline instead (composer.toolbarDivider), which says the
   // text continues under the controls without touching the text itself. It is
   // drawn while content sits below the fold and stands down at the end of the
   // draft, so a field that fits keeps an undivided box.
@@ -1363,7 +1607,7 @@ export function Composer({
   function handleKeyDown(e: React.KeyboardEvent) {
     if (canAttach && matchesShortcut(e, "composer-attach")) {
       e.preventDefault();
-      fileInputRef.current?.click();
+      pickAttachments();
       return;
     }
     // An undo that has to cross a session token replays canonical state; every
@@ -1402,23 +1646,13 @@ export function Composer({
       e.preventDefault();
       return;
     }
-    // Vim mode gets the key before the send/stop logic: in insert mode it only
-    // claims Escape (drop to normal mode — a second, bare Escape in normal mode
-    // falls through here to the busy-stop below), and Enter is never consumed,
-    // so the send combos keep working in any mode.
-    if (vim.handleKeyDown(e)) return;
     // Esc twice while a run is busy interrupts the turn: the first press arms
     // it, the second within the window stops.
     if (e.key === "Escape" && busy && onStop && !disabled) {
       e.preventDefault();
       e.stopPropagation();
       if (e.repeat) return;
-      if (escArmTimer.current) {
-        disarmEsc();
-        onStop();
-        return;
-      }
-      escArmTimer.current = setTimeout(disarmEsc, ESC_STOP_WINDOW_MS);
+      handleEscStopPress();
       return;
     }
     // Inside an unclosed ``` fence, plain Enter inserts a newline instead of
@@ -1459,28 +1693,24 @@ export function Composer({
   }
 
   const effectiveModel = model || defaultModel;
-  // Ask mode paints the box itself; note mode paints the `before:` layer over
-  // it, so note wins for the message you are writing while ask keeps the
-  // session's own colour underneath.
-  const surfaceStyle: React.CSSProperties & { "--composer-note-bg": string } = {
-    "--composer-note-bg": noteSurface("var(--composer-surface)"),
+  // Note mode paints the `before:` layer, one message at a time. Ask mode
+  // leaves the box its ordinary colour: it lasts the session's whole life
+  // (a read-only thread an agent started is in it from the first message),
+  // so the green Ask chip above the field names it instead.
+  const surfaceStyle: React.CSSProperties & { "--composer-wash": string } = {
+    "--composer-wash": noteSurface("var(--composer-surface)"),
   };
-  if (askMode) {
-    surfaceStyle.backgroundColor = askSurface("var(--composer-surface)");
-  }
   return (
-    <div className="mx-auto w-full max-w-[calc(var(--session-col)+40px)]">
+    <div {...stylex.props(styles.column)}>
       {/* Queued/steered messages fold out from behind the composer box —
           a sibling flap tucked under its top edge, not a box-in-box. */}
-      {attachedAction && (
-        <div className="-mb-3.5 flex justify-end px-3">{attachedAction}</div>
-      )}
-      {/* Keep the compact action outside the full-width stack so the first
-          flap retains its top corners, even when the action is present. */}
-      {/* Stacked flaps read as one panel: only the top one keeps its rounded
+      {/* Stacked flaps read as one panel: only the top one keeps its rounded-xs
           corners, and each later one meets it with a straight seam. */}
-      {attached && (
-        <div className="flex flex-col [&>*:not(:first-child)]:rounded-t-none">
+      {flaps && (
+        // data-composer-flaps: each flap under the first squares its top
+        // (ui/composer-flap).
+        <div {...stylex.props(styles.flaps)} data-composer-flaps="">
+          {usageBar}
           {attached}
         </div>
       )}
@@ -1496,7 +1726,7 @@ export function Composer({
         // and the text slid ~20px up under the caret after the character had
         // already landed while the toolbar dipped 8px and floated back. Anything
         // in the box that isn't itself a projection node was squashed for those
-        // 300ms: the attachment rows, the note tint, the vim key bar.
+        // 300ms: the attachment rows and the note tint.
         //
         // Keyed to `minimized`, the measure is skipped entirely while you type
         // (the field just grows, as a textarea does) and taken fresh at the
@@ -1516,53 +1746,32 @@ export function Composer({
         // visible radius morph.
         //
         // Full-width flaps share a squared seam with the composer. A compact
-        // action instead tucks behind its rounded top edge with a small inset.
+        // action instead tucks behind its rounded-xs top edge with a small inset.
         initial={false}
         animate={{
-          borderTopLeftRadius: minimized
-            ? 999
-            : attached
-              ? 0
-              : composerRadius(),
-          borderTopRightRadius: minimized
-            ? 999
-            : attached
-              ? 0
-              : composerRadius(),
+          borderTopLeftRadius: minimized ? 999 : flaps ? 0 : composerRadius(),
+          borderTopRightRadius: minimized ? 999 : flaps ? 0 : composerRadius(),
           borderBottomLeftRadius: minimized ? 999 : composerRadius(),
           borderBottomRightRadius: minimized ? 999 : composerRadius(),
         }}
         transition={composerMorph}
-        // `composer` and `composer-min` stay on the markup as hooks, not as
-        // styling: `.composer.composer-min .palette-icon-btn` is styled from
-        // the stylesheet, and VoiceInput's recording overlay fills `.composer`
-        // as its positioned ancestor. (The phone keyboard gap used to read this
-        // pair too; it now keys off `--kb-inset` instead, which does not care
-        // which composer is up — see lib/session-viewer-classes.ts.)
-        className={cn(
-          "composer",
-          minimized && "composer-min",
-          composerBox,
-          minimized ? composerBoxMinimized : composerBoxExpanded,
-          "isolate before:pointer-events-none before:absolute before:inset-0 before:z-0 before:rounded-[inherit] before:[corner-shape:inherit] before:bg-[var(--composer-note-bg)] before:opacity-0 before:transition-opacity before:duration-150 before:ease-[cubic-bezier(0.32,0.72,0,1)] [&>*]:relative [&>*]:z-[1]",
-          noteMode && "before:opacity-100",
-          disabled && "opacity-60",
-        )}
+        // `composer` stays on the markup as a hook, not as styling: toasts,
+        // the huddle dock and the media viewer find the box by it.
+        className={`composer ${
+          stylex.props(
+            composerBoxStyles.box,
+            minimized
+              ? composerBoxStyles.minimized
+              : composerBoxStyles.expanded,
+            composerBoxStyles.wash,
+            noteMode && composerBoxStyles.washOn,
+            disabled && styles.disabled,
+            composerBoxStyles.material,
+          ).className ?? ""
+        }`}
         style={surfaceStyle}
       >
-        {/* Vim mode indicator — only surfaces outside insert mode, so plain
-            typing looks identical with the pref on. Sits above the input wrap's
-            scroll-fade mask. */}
-        {vimEnabled && vim.mode !== "insert" && (
-          <div className="pointer-events-none absolute right-3 top-2 z-[2] select-none rounded-sm border border-line bg-surface px-1.5 py-0.5 text-meta font-semibold tracking-wider text-dim">
-            {vim.mode === "normal"
-              ? "NORMAL"
-              : vim.mode === "visual"
-                ? "VISUAL"
-                : "V-LINE"}
-          </div>
-        )}
-        <div className="flex flex-wrap items-start gap-x-1">
+        <div {...stylex.props(styles.chips)}>
           <AnimatePresence initial={false}>
             {/* Ask mode first: it encloses everything else in the row, being
                 the session's own state rather than something attached to the
@@ -1572,7 +1781,7 @@ export function Composer({
             {!minimized && askMode && (
               <ComposerContextChip
                 key="ask-mode"
-                icon={<IconEye size={15} />}
+                icon={<IconEye size={20} />}
                 label="Ask"
                 title={
                   onAskModeExit
@@ -1596,7 +1805,7 @@ export function Composer({
             {noteMode && !minimized && (
               <ComposerContextChip
                 key="note-mode"
-                icon={<IconNote size={15} />}
+                icon={<IconNote size={20} />}
                 label="Team note"
                 title={
                   noteChord
@@ -1660,7 +1869,7 @@ export function Composer({
           disabled={disabled}
         />
         {attachingLabel(activeStaging) && (
-          <span className="sr-only" role="status">
+          <span {...stylex.props(a11y.visuallyHidden)} role="status">
             {attachingLabel(activeStaging)}
           </span>
         )}
@@ -1674,7 +1883,10 @@ export function Composer({
           layoutDependency={minimized}
           // Positioned for the code mirror below (and the scroll-fade mask the
           // auto-grow effect writes onto it).
-          className={cn("relative", minimized && "order-2 min-w-0 flex-auto")}
+          {...stylex.props(
+            styles.fieldWrap,
+            minimized && styles.fieldWrapMinimized,
+          )}
           ref={mentionInputWrapRef}
         >
           {mentionPopup}
@@ -1684,28 +1896,15 @@ export function Composer({
             // `.cmp-code` / `.cmp-fence` rules can only be reached through it.
             <div
               ref={hlRef}
-              className={cn(
-                "composer-hl",
-                composerTextarea,
-                composerTextareaPadding,
-                "pointer-events-none absolute inset-0 z-0 overflow-hidden text-fg break-words whitespace-pre-wrap select-none",
-                // A pill's wash reaches past its own box (base.css), so one at
-                // either end of a line would be cut off by this box. The
-                // padding pushes the clip edge out; the matching negative
-                // margin takes it back out of the content origin, so every
-                // glyph still lands exactly where the textarea puts it.
-                //
-                // The width is the third of those three and it was missing.
-                // `inset-0` sizes this box from its container, and a negative
-                // margin does not grow an over-constrained absolute box — so
-                // the padding came out of the CONTENT, leaving the mirror 12px
-                // narrower than the field (measured 672 against 684). It wraps
-                // a word early at that width, which put the painted text on a
-                // different line from the caret and the selection under it on
-                // any draft long enough to wrap. Asking for the 12px back
-                // makes the two agree glyph for glyph again.
-                "-mx-[6px] w-[calc(100%+12px)] px-[6px]",
-              )}
+              // `composer-hl` is the hook those rules reach through.
+              className={`composer-hl ${
+                stylex.props(
+                  composer.field,
+                  styles.mirror,
+                  styles.mirrorInk,
+                  styles.mirrorBleed,
+                ).className ?? ""
+              }`}
               aria-hidden="true"
               dangerouslySetInnerHTML={{ __html: hlHtml }}
             />
@@ -1716,18 +1915,17 @@ export function Composer({
             // exactly where the caret is and wraps where the field would.
             <div
               ref={ghostRef}
-              className={cn(
-                composerTextarea,
-                composerTextareaPadding,
-                "pointer-events-none absolute inset-0 z-0 overflow-hidden break-words whitespace-pre-wrap select-none",
-                "-mx-[6px] w-[calc(100%+12px)] px-[6px]",
+              {...stylex.props(
+                composer.field,
+                styles.mirror,
+                styles.mirrorBleed,
               )}
               aria-hidden="true"
             >
-              <span className="text-transparent">{fieldText}</span>
+              <span {...stylex.props(styles.transparent)}>{fieldText}</span>
               <span
                 ref={ghostTextRef}
-                className="text-faint"
+                {...stylex.props(styles.faint)}
                 data-composer-ghost=""
               >
                 {ghost}
@@ -1742,54 +1940,44 @@ export function Composer({
             // on desktop say what the guess is; taking it types it all in.
             <div
               ref={predictionRef}
-              className={cn(
-                composerTextarea,
-                composerTextareaPadding,
-                "pointer-events-none absolute inset-x-0 top-0 z-0 break-words text-faint select-none",
-                "line-clamp-3 phone:line-clamp-2",
-              )}
+              {...stylex.props(composer.field, styles.prediction)}
               aria-hidden="true"
             >
               {shownPrediction}
+              {/* The key that takes it sits right behind the guess, where
+                  the eye already is. A phone has no Tab key: its double tap
+                  hint stays in the toolbar. */}
+              {!isPhone && <kbd {...stylex.props(styles.tabKey)}>Tab</kbd>}
             </div>
           )}
-          <textarea
+          <Textarea
+            appearance="bare"
             ref={textareaRef}
             {...mentionInputProps}
             // `composer-textarea` stays as a class NAME hook: the sidebar swipe
             // guard (lib/sidebar-swipe.ts) and SessionViewer's global keys both
             // ask whether the caret is in a composer by looking for it.
-            className={cn(
-              "composer-textarea",
-              composerTextarea,
-              minimized
-                ? composerTextareaPaddingMinimized
-                : composerTextareaPadding,
-              // A neutral grey placeholder on a tinted surface reads cool and
-              // dirty against it, and it loses contrast too: #949494 is 3.03:1
-              // on the ordinary white composer but 2.43:1 on the note fill.
-              // Warming the ink toward the surface fixes both (2.63:1) —
-              // LIGHTENING it, the intuitive move, would have taken it to
-              // 1.82:1 and made it dimmer as well as still cool.
-              noteMode
-                ? "placeholder:text-[color-mix(in_srgb,var(--text-faint)_84%,var(--yellow))]"
-                : "placeholder:text-faint",
-              // With the mirror painting the styled draft, the field's own
-              // glyphs go transparent and only the caret stays visible.
-              hlActive
-                ? "relative z-[1] break-words text-transparent caret-[var(--text)]"
-                : "text-fg",
-            )}
+            xstyle={[
+              composer.field,
+              minimized && composer.fieldMinimized,
+              styles.textarea,
+              noteMode && styles.textareaNote,
+              hlActive && styles.textareaMirrored,
+            ]}
+            className="composer-textarea"
             // In the resting pill the full prompt would clip, so show a short
             // "Ask <model>" (ChatGPT-style) that fits the single row; the
-            // descriptive placeholder returns once it expands.
+            // descriptive placeholder returns once it expands. The pill has
+            // no room for the Ask chip, so read-only takes the model's place.
             placeholder={
               noteMode
                 ? minimized
                   ? "Team note"
                   : "Only your team will see this"
                 : minimized
-                  ? `Ask ${shortModelLabel(effectiveModel, models)}`
+                  ? askMode
+                    ? "Ask, read-only"
+                    : `Ask ${shortModelLabel(effectiveModel, models)}`
                   : quote
                     ? "Chat with selected text"
                     : shownPrediction
@@ -1873,24 +2061,23 @@ export function Composer({
               side="top"
               align="start"
               finalFocus={textareaRef}
-              className={composerMenuWidth}
             >
               <Menu.Item onClick={changePill}>
-                <IconPencil size={17} aria-hidden className={MENU_ICON} />
+                <IconPencil size={20} aria-hidden className={MENU_ICON} />
                 Change
               </Menu.Item>
               <Menu.Item onClick={removePill}>
-                <IconTrash size={17} aria-hidden className={MENU_ICON} />
+                <IconTrash size={20} aria-hidden className={MENU_ICON} />
                 Remove
               </Menu.Item>
             </Menu.Popup>
           </Menu.Root>
         </motion.div>
         <div
-          className={cn(
-            composerToolbar,
-            composerToolbarScrollDivider,
-            minimized && composerToolbarMinimized,
+          {...stylex.props(
+            composer.toolbar,
+            composer.toolbarDivider,
+            minimized && composer.toolbarMinimized,
           )}
           ref={toolbarRef}
           // Phones: a toolbar tap must not blur the textarea — the blur would
@@ -1934,10 +2121,8 @@ export function Composer({
               sendMenu={sendMenu}
               outgoingText={outgoingText}
               isSendDisabled={isSendDisabled}
-              fileInputRef={fileInputRef}
               onAttachFiles={attachFilesFromMenu}
               onMentionFile={mentionFileFromMenu}
-              onAddFiles={addFiles}
               onScheduled={() => {
                 if (!isControlled) setInnerValue("");
                 setPastedTexts([]);
@@ -1945,48 +2130,10 @@ export function Composer({
             />
           )}
 
-          {/* Ask mode used to keep a marker here, next to the "+". It says
-              itself in a chip above the field now, with the ✕ that leaves it
-              (see ComposerContextChip), which is where note mode already
-              said itself: two states that both wash the box now name
-              themselves in the same place and the same shape. */}
-          {/* `grow basis-0 shrink-0` rather than `flex-1`: every direct child of
-              the toolbar is pinned at flex-shrink 0 so the model pill is the
-              only thing that gives way, and a shorthand would take that back. */}
-          {/* The key that takes the prediction waits in the spare width
-              here rather than at the field's right edge, where the room it
-              kept clear wrapped the guess onto extra lines. It takes only
-              width nobody else wants: where the row has too little left, it
-              hides rather than squeezing the model pill or clipping a word.
-              On a phone it is a gesture, not a key, so it drops the key cap
-              and with it the width a crowded phone row cannot spare. */}
-          {!minimized && !phoneDictating && (
-            <div className="@container flex min-w-0 shrink-0 grow basis-0 items-center justify-end">
-              {shownPrediction &&
-                (isPhone ? (
-                  <span
-                    className="pointer-events-none text-meta font-medium whitespace-nowrap text-faint @max-[68px]:hidden"
-                    aria-hidden="true"
-                  >
-                    Double tap
-                  </span>
-                ) : (
-                  <kbd
-                    className="pointer-events-none mr-1 inline-flex h-5 items-center rounded-sm border border-line px-1.5 text-meta font-medium text-faint [font-family:inherit] @max-[40px]:hidden"
-                    aria-hidden="true"
-                  >
-                    Tab
-                  </kbd>
-                ))}
-            </div>
-          )}
-
-          {/* Model + effort live together on the right edge (ChatGPT-style):
-              one pill, effort levels up top, the model behind a submenu.
-              Phones reorder it next to the + button via flex order (see
-              composerToolbarSelect). It stays out of the resting phone pill
-              because that state is minimized, but returns when the installed
-              PWA composer expands. */}
+          {/* Model + effort live together in one pill at the left edge, right
+              after the "+", where the new-session palette keeps it too. It
+              stays out of the resting phone pill because that state is
+              minimized, but returns when the installed PWA composer expands. */}
           {!phoneDictating && (
             <ModelRow
               minimized={minimized}
@@ -2016,11 +2163,34 @@ export function Composer({
             />
           )}
 
+          {/* Ask mode used to keep a marker here, next to the "+". It says
+              itself in a chip above the field now, with the ✕ that leaves it
+              (see ComposerContextChip), which is where note mode already
+              said itself: two states that both wash the box now name
+              themselves in the same place and the same shape. */}
+          {/* `grow basis-0 shrink-0` rather than `flex-1`: every direct child of
+              the toolbar is pinned at flex-shrink 0 so the model pill is the
+              only thing that gives way, and a shorthand would take that back.
+              This spacer pushes the mic and send to the right edge. */}
+          {/* On a phone the prediction is taken with a gesture, so its hint
+              waits in the spare width here. It takes only width nobody else
+              wants: where the row has too little left, it hides rather than
+              squeezing the model pill. On desktop the Tab key cap sits
+              inline behind the guess instead. */}
+          {!minimized && !phoneDictating && (
+            <div {...stylex.props(styles.spacer)}>
+              {shownPrediction && isPhone && (
+                <span {...stylex.props(styles.doubleTap)} aria-hidden="true">
+                  Double tap
+                </span>
+              )}
+            </div>
+          )}
+
           {/* Wrapper around the dictation mic — gives Motion a layout box so it
               glides between rows during the morph without disturbing either. */}
           <VoiceControl
             minimized={minimized}
-            className={composerIconButtonClass}
             shortcutActive={!!attachmentShortcutActive}
             focused={focused}
             onText={insertDictation}
@@ -2039,10 +2209,7 @@ export function Composer({
               layout="position"
               transition={composerMorph}
               layoutDependency={minimized}
-              className={cn(
-                "inline-flex shrink-0 items-center gap-1",
-                minimized && "order-5",
-              )}
+              {...stylex.props(styles.callEnd, minimized && styles.order5)}
             >
               <VoiceAudioOptions mode="conversation" />
               <Tooltip
@@ -2050,15 +2217,15 @@ export function Composer({
               >
                 <ComposerPressButton
                   type="button"
-                  className={cn(
-                    composerSend,
-                    composerSendStop,
-                    minimized && composerSendMinimizedFill,
+                  {...stylex.props(
+                    sendDisc.disc,
+                    sendDisc.stop,
+                    minimized && sendDisc.inset,
                   )}
                   onPress={() => onToggleCall?.()}
                   aria-label="End call"
                 >
-                  <IconCall size={minimized ? 18 : 20} />
+                  <IconCall size={20} />
                 </ComposerPressButton>
               </Tooltip>
             </motion.div>
@@ -2078,16 +2245,15 @@ export function Composer({
             >
               <ComposerPressButton
                 type="button"
-                className={cn(
-                  composerSend,
-                  composerSendStop,
-                  // Without an order the stop button defaults to 0 and jumps to
-                  // the far left of the resting row; seat it just before send.
-                  minimized && "order-4",
-                  minimized && composerSendMinimizedFill,
-                  // Acknowledged: the press registered, the engine is winding
-                  // down. Not `disabled` — pressing again re-sends the cancel.
-                  stopping && "opacity-60",
+                {...stylex.props(
+                  sendDisc.disc,
+                  sendDisc.stop,
+                  minimized && sendDisc.inset,
+                  // Without an order the stop button defaults to 0 and jumps
+                  // to the far left of the resting row; seat it before send.
+                  minimized && styles.order4,
+                  stopping && styles.stopping,
+                  escArmed && styles.escArmed,
                 )}
                 onPress={onStop}
                 disabled={disabled}
@@ -2110,18 +2276,15 @@ export function Composer({
               layout="position"
               transition={composerMorph}
               layoutDependency={minimized}
-              className={cn(
-                "relative inline-flex shrink-0",
-                minimized && "order-5",
-              )}
+              {...stylex.props(styles.disc, minimized && styles.order5)}
             >
               <Tooltip label="Start voice chat">
                 <ComposerPressButton
                   type="button"
-                  className={cn(
-                    composerSend,
-                    composerSendDefault,
-                    minimized && composerSendMinimizedFill,
+                  {...stylex.props(
+                    sendDisc.disc,
+                    sendDisc.send,
+                    minimized && sendDisc.inset,
                   )}
                   onPress={() => onToggleCall?.()}
                   disabled={disabled}
@@ -2137,9 +2300,10 @@ export function Composer({
               layout="position"
               transition={composerMorph}
               layoutDependency={minimized}
-              className={cn(
-                "relative inline-flex shrink-0 items-stretch",
-                minimized && "order-5",
+              {...stylex.props(
+                styles.disc,
+                styles.discStretch,
+                minimized && styles.order5,
               )}
             >
               <ContextMenu.Root>
@@ -2169,18 +2333,10 @@ export function Composer({
                     longPressDelay={800}
                     render={
                       <ComposerPressButton
-                        className={cn(
-                          composerSend,
-                          // A note posts straight away, so it keeps the plain
-                          // send plate even while a turn is running.
-                          noteMode
-                            ? composerSendDefault
-                            : steerSend
-                              ? composerSendSteer
-                              : busy
-                                ? composerSendQueue
-                                : composerSendDefault,
-                          minimized && composerSendMinimizedFill,
+                        {...stylex.props(
+                          sendDisc.disc,
+                          sendDisc.send,
+                          minimized && sendDisc.inset,
                         )}
                         onPress={() => {
                           // While dictating, send stops the clip and sends
@@ -2216,10 +2372,10 @@ export function Composer({
                     )}
                   </ContextMenu.Trigger>
                 </Tooltip>
-                <ContextMenu.Popup className="min-w-[230px]">
+                <ContextMenu.Popup xstyle={styles.menuWide}>
                   <ContextMenu.Item onClick={() => pickBusySend("queue")}>
                     <IconReturn size={20} />
-                    <span className="grow">Queue after run finishes</span>
+                    <MenuLabel>Queue after run finishes</MenuLabel>
                     {busySendKeys("queue") && (
                       <ContextMenu.Shortcut>
                         {busySendKeys("queue")}
@@ -2227,12 +2383,12 @@ export function Composer({
                     )}
                     <ContextMenu.Check
                       on={busySendPrefs.enter === "queue"}
-                      size={16}
+                      size={20}
                     />
                   </ContextMenu.Item>
                   <ContextMenu.Item onClick={() => pickBusySend("steer")}>
                     <IconArrowUp size={20} />
-                    <span className="grow">Steer into running turn</span>
+                    <MenuLabel>Steer into running turn</MenuLabel>
                     {busySendKeys("steer") && (
                       <ContextMenu.Shortcut>
                         {busySendKeys("steer")}
@@ -2240,7 +2396,7 @@ export function Composer({
                     )}
                     <ContextMenu.Check
                       on={busySendPrefs.enter === "steer"}
-                      size={16}
+                      size={20}
                     />
                   </ContextMenu.Item>
                 </ContextMenu.Popup>
@@ -2248,65 +2404,18 @@ export function Composer({
             </motion.div>
           )}
         </div>
-        {/* Phone vim key bar — the on-screen keyboard has no Esc/Tab/arrow
-            keys (and the native accessory bar is WebKit chrome we can't
-            touch), so give vim users a Termius-style key row pinned above the
-            keyboard. Software keys route through vim.injectKey: consumed by
-            the engine in normal/visual mode, emulated on the textarea in
-            insert mode.
-
-            iOS tap handling is the load-bearing part: a tap's default
-            continuation is touchend → synthesized mousedown (blurs the
-            textarea, dismissing the keyboard) → click — and the blur flips
-            `focused`, which would unmount this bar BEFORE the click fires
-            (preventing pointerdown does NOT stop any of that on iOS; it lost
-            us the whole bar on-device). So each key acts on touchend and
-            cancels it, suppressing the entire mouse-synthesis chain; onClick
-            stays for mouse/pen, with a recent-touch guard for browsers that
-            fire both. The bar also stays mounted outside insert mode even if
-            focus is lost, so it can never vanish mid-interaction. */}
-        {vimEnabled &&
-          isPhone &&
-          !minimized &&
-          (focused || vim.mode !== "insert") && (
-            <div
-              className="mt-1.5 flex gap-1.5 border-t border-line pt-1.5"
-              onPointerDown={(e) => e.preventDefault()}
-              onMouseDown={(e) => e.preventDefault()}
-            >
-              {(
-                [
-                  ["esc", "Escape"],
-                  ["tab", "Tab"],
-                  ["←", "ArrowLeft"],
-                  ["↓", "ArrowDown"],
-                  ["↑", "ArrowUp"],
-                  ["→", "ArrowRight"],
-                ] as const
-              ).map(([label, key]) => (
-                <ComposerPressButton
-                  key={key}
-                  type="button"
-                  className={`h-8 flex-1 select-none rounded-md border border-line bg-surface text-label font-semibold text-dim active:bg-panel ${
-                    key === "Escape" && vim.mode !== "insert"
-                      ? "border-accent text-fg"
-                      : ""
-                  }`}
-                  onPress={() => vim.injectKey(key)}
-                  aria-label={key}
-                >
-                  {label}
-                </ComposerPressButton>
-              ))}
-            </div>
-          )}
       </motion.div>
       {/* The keyboard-shortcut hint is irrelevant on touch and eats vertical
           space right where the keyboard appears. */}
-      {hint && (
-        <div className="mt-[7px] text-center text-meta text-faint phone:hidden">
-          {hint}
+      {escArmed && busy && !stopping ? (
+        <div role="status" aria-live="polite" {...stylex.props(styles.escHint)}>
+          <Dot tone="red" size="sm" xstyle={styles.pulse} />
+          <span>Press</span>
+          <kbd {...stylex.props(styles.escKey)}>Esc</kbd>
+          <span>again to stop</span>
         </div>
+      ) : (
+        hint && <div {...stylex.props(styles.hint)}>{hint}</div>
       )}
       {/* Outside the toolbar: the stop button lives in a row that the phone
           composer unmounts when it minimizes, and the question has to survive

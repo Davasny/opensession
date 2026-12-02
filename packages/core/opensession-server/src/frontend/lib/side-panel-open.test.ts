@@ -2,13 +2,11 @@ import { describe, expect, test } from "bun:test";
 import {
   SIDE_PANEL_PAGE_KEY,
   SIDE_PANEL_TABS_KEY,
-  sidePanelDock,
   sidePanelViewFor,
   sidePanelViews,
   storeSidePanelViews,
   sidePanelPage,
   sidePanelTabs,
-  storeSidePanelDock,
   storeSidePanelPage,
   withSidePanelTab,
   withoutSidePanelTab,
@@ -24,18 +22,24 @@ function memoryStorage(initial?: Record<string, string>) {
 
 describe("workspace side panel preference", () => {
   test("a session starts closed, on the summary card", () => {
-    expect(sidePanelViewFor(undefined, false, "changes")).toEqual({
+    expect(sidePanelViewFor(undefined, null, "changes")).toEqual({
       open: false,
       page: "changes",
     });
   });
 
   test("a session with a browser attached starts open on it", () => {
-    expect(sidePanelViewFor(undefined, true, "changes")).toEqual({
+    expect(sidePanelViewFor(undefined, "browser", "changes")).toEqual({
       open: true,
       page: "browser",
     });
-    expect(sidePanelViewFor({ open: false }, true, "changes").open).toBe(false);
+    expect(sidePanelViewFor(undefined, "portals", "changes")).toEqual({
+      open: true,
+      page: "portals",
+    });
+    expect(sidePanelViewFor({ open: false }, "browser", "changes").open).toBe(
+      false,
+    );
   });
 
   test("each session keeps its own open state and page", () => {
@@ -45,11 +49,11 @@ describe("workspace side panel preference", () => {
       storage,
     );
     const views = sidePanelViews(storage);
-    expect(sidePanelViewFor(views.a, false, "changes")).toEqual({
+    expect(sidePanelViewFor(views.a, null, "changes")).toEqual({
       open: true,
       page: "review",
     });
-    expect(sidePanelViewFor(views.b, false, "agents")).toEqual({
+    expect(sidePanelViewFor(views.b, null, "agents")).toEqual({
       open: false,
       page: "agents",
     });
@@ -86,7 +90,12 @@ describe("side panel tabs", () => {
         "browser",
       ]),
     });
-    expect(sidePanelTabs(storage)).toEqual(["review", "browser"]);
+    expect(sidePanelTabs(storage)).toEqual(["changes", "review", "browser"]);
+  });
+
+  test("an empty stored strip gets Changes back", () => {
+    const storage = memoryStorage({ [SIDE_PANEL_TABS_KEY]: "[]" });
+    expect(sidePanelTabs(storage)).toEqual(["changes"]);
   });
 
   test("closing the selected tab selects its neighbour, then the new-tab page", () => {
@@ -108,18 +117,5 @@ describe("side panel tabs", () => {
       "changes",
       "review",
     ]);
-  });
-
-  test("Review and Browser open in the panel until moved", () => {
-    const storage = memoryStorage();
-    expect(sidePanelDock(storage)).toEqual({
-      review: "panel",
-      browser: "panel",
-    });
-    storeSidePanelDock({ review: "main", browser: "panel" }, storage);
-    expect(sidePanelDock(storage)).toEqual({
-      review: "main",
-      browser: "panel",
-    });
   });
 });

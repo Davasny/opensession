@@ -1,3 +1,6 @@
+import { Input } from "../ui/input";
+import { useManagesOrganization } from "./UserPicker";
+import { IntegrationsSection } from "./settings/IntegrationsSection";
 import { GITHUB_APP_GRANT_PERMISSIONS } from "../../shared/github-app-permissions";
 import React, {
   useCallback,
@@ -6,15 +9,15 @@ import React, {
   useState,
   useRef,
 } from "react";
-import { Menu } from "../ui/menu";
-import { cn } from "../ui/cn";
+import { Menu, MENU_ICON } from "../ui/menu";
 import { Button } from "../ui/button";
 import { DeviceCode } from "../ui/device-code";
 import { Modal } from "../ui/modal";
 import { Segmented, SegmentedOption } from "../ui/segmented";
-import { InlineAlert } from "../ui/state";
+import { EmptyState, InlineAlert } from "../ui/state";
 import { PulseDot } from "../ui/status";
 import {
+  FULL_RULE,
   SettingCard,
   SettingCardSkeleton,
   SettingRow,
@@ -27,16 +30,15 @@ import {
   SettingsHint,
   SettingsPanel,
   StatusChip,
-  rowMenuTriggerClasses,
-  settingsInputClass,
+  RowMenuButton,
 } from "../ui/settings";
 import {
   IconArrowUpRight,
-  IconDotsHorizontal,
-  IconPencil,
+  IconCheck,
   IconPlug,
   IconTrash,
-  IconHistory,
+  IconSliders,
+  IconPencil,
   IconPlus,
 } from "./icons";
 import { displayName } from "../brand-logos";
@@ -53,6 +55,255 @@ import {
   ConnectTokenDialog,
   EditMcpDialog,
 } from "./McpConnectionForms";
+import * as stylex from "@stylexjs/stylex";
+import { SELECTABLE } from "../ui/dialog-styles";
+import { sx } from "../ui/sx";
+import {
+  color,
+  controlHeight,
+  corner,
+  font,
+  leading,
+  media,
+  motion,
+  radius,
+  space,
+  stroke,
+  text,
+  weight,
+} from "../ui/tokens.stylex";
+import { connections } from "../lib/integrations.stylex";
+
+/** Overrides of a settings primitive's own value are stated per width (or as
+ *  longhands): a media rule or a longhand outranks the primitive's plain
+ *  shorthand, which would otherwise win the tie on value order. */
+const styles = stylex.create({
+  server: {
+    display: "flex",
+    alignItems: "flex-start",
+    gap: space.s12,
+    paddingInline: space.s20,
+    paddingBlock: space.s12,
+    transitionProperty:
+      "color, background-color, border-color, outline-color, text-decoration-color, fill, stroke",
+    transitionTimingFunction: motion.ease,
+    transitionDuration: motion.micro,
+    backgroundColor: {
+      default: null,
+      ":hover": { default: null, [media.hover]: color.hover },
+    },
+  },
+  serverText: { minWidth: 0, flex: 1 },
+  serverHead: { display: "flex", alignItems: "center", gap: space.s8 },
+  truncate: {
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+  },
+  serverName: {
+    fontSize: text.itemTitle,
+    fontWeight: weight.medium,
+    color: color.fg,
+  },
+  badge: {
+    display: "flex",
+    flexShrink: 0,
+    alignItems: "center",
+    gap: space.s4,
+    borderRadius: radius.pill,
+    backgroundColor: color.active,
+    paddingInline: space.s6,
+    paddingBlock: space.s2,
+    fontSize: text.meta,
+    fontWeight: weight.medium,
+    color: color.dim,
+  },
+  badgeOn: { color: color.green },
+  blurb: { fontSize: text.label, color: color.dim },
+  target: {
+    marginTop: space.s2,
+    display: "flex",
+    alignItems: "center",
+    gap: space.s6,
+    fontSize: text.meta,
+    fontWeight: weight.regular,
+    color: color.faint,
+  },
+  transport: {
+    borderRadius: radius.xs,
+    backgroundColor: color.active,
+    paddingInline: space.s6,
+    paddingBlock: stroke.hairline,
+    ["cornerShape"]: corner.squircle,
+  },
+  detail: {
+    marginTop: space.s4,
+    fontSize: text.meta,
+    fontWeight: weight.regular,
+    color: color.red,
+  },
+  faint: { color: color.faint },
+  dim: { color: color.dim },
+  fg: { color: color.fg },
+  check: {
+    display: "flex",
+    alignItems: "flex-start",
+    gap: space.s8,
+    fontSize: text.label,
+    fontWeight: weight.regular,
+    lineHeight: leading.snug,
+    color: color.dim,
+  },
+  checkGlyph: { marginTop: stroke.hairline, flexShrink: 0, color: color.green },
+  fit: { minWidth: 0 },
+  step: { display: "flex", flexDirection: "column", gap: space.s16 },
+  field: { display: "flex", flexDirection: "column", gap: space.s6 },
+  fieldTight: { display: "flex", flexDirection: "column", gap: space.s4 },
+  fields: { display: "flex", flexDirection: "column", gap: space.s12 },
+  supporting: {
+    fontSize: text.label,
+    fontWeight: weight.regular,
+    color: color.dim,
+  },
+  label: {
+    fontSize: text.label,
+    fontWeight: weight.regular,
+    color: color.fg,
+  },
+  snug: { lineHeight: leading.snug },
+  meta: { fontSize: text.meta, fontWeight: weight.regular },
+  mono: { fontFamily: font.mono },
+  checks: { display: "flex", flexDirection: "column", gap: space.s8 },
+  start: { marginInlineEnd: "auto" },
+  strong: { fontWeight: weight.medium, color: color.fg },
+  flow: { display: "flex", flexDirection: "column", gap: space.s10 },
+  controls: {
+    display: "flex",
+    flexWrap: "wrap",
+    alignItems: "center",
+    gap: space.s10,
+  },
+  waiting: {
+    display: "flex",
+    alignItems: "center",
+    gap: space.s8,
+    fontSize: text.label,
+    fontWeight: weight.regular,
+    color: color.dim,
+  },
+  /** The device-flow well in the card; its rule runs the card's full
+   *  width (`FULL_RULE`). */
+  well: {
+    display: "flex",
+    flexDirection: "column",
+    gap: space.s16,
+    paddingInline: space.s20,
+    paddingBlock: space.s16,
+  },
+  code: { height: controlHeight.lg },
+  wellStatus: {
+    display: "flex",
+    flexWrap: "wrap",
+    alignItems: "center",
+    columnGap: space.s8,
+    rowGap: space.s4,
+    fontSize: text.label,
+    fontWeight: weight.regular,
+    color: color.dim,
+  },
+  wellWait: {
+    display: "flex",
+    minWidth: 0,
+    flex: 1,
+    alignItems: "center",
+    gap: space.s8,
+  },
+  end: { marginInlineStart: "auto" },
+  outsideCancel: {
+    marginTop: space.s12,
+    display: "flex",
+    justifyContent: "center",
+  },
+  /** A GitHub row: the tile sits closer to its text than a settings row's
+   *  16px. */
+  row: {
+    columnGap: {
+      default: space.s12,
+      [media.phone]: space.s12,
+      [media.desktop]: space.s12,
+    },
+  },
+  /** Top-aligned. Stated per width: a media rule outranks the settings
+   *  row's own centring, which would otherwise tie with it. */
+  rowTop: {
+    alignItems: {
+      default: "flex-start",
+      [media.phone]: "flex-start",
+      [media.desktop]: "flex-start",
+    },
+  },
+  rowShort: { paddingTop: space.s12, paddingBottom: space.s12 },
+  rowMark: {
+    display: "flex",
+    width: connections.rowMark,
+    height: connections.rowMark,
+    flexShrink: 0,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  login: {
+    marginLeft: space.s8,
+    fontSize: text.label,
+    fontWeight: weight.regular,
+    color: color.faint,
+  },
+  /** Meta type under a row title, on desktop too (the row's description is
+   *  label-sized there). */
+  since: {
+    fontSize: {
+      default: text.meta,
+      [media.phone]: text.meta,
+      [media.desktop]: text.meta,
+    },
+    fontWeight: weight.regular,
+    color: color.faint,
+  },
+  rowControls: { display: "flex", alignItems: "center", gap: space.s12 },
+  connect: {
+    display: "flex",
+    flexDirection: "column",
+    gap: space.s10,
+    paddingInline: space.s20,
+    paddingBlock: space.s14,
+  },
+  removeApp: {
+    marginInlineStart: `calc(-1 * ${space.s8})`,
+    alignSelf: "flex-start",
+  },
+  envCode: {
+    borderRadius: radius.sm,
+    backgroundColor: color.page,
+    paddingInline: space.s4,
+    paddingBlock: space.s2,
+    fontFamily: font.mono,
+    fontSize: connections.inlineCodeSize,
+    color: color.dim,
+    ["cornerShape"]: corner.squircle,
+  },
+  repos: { paddingInline: space.s20, paddingBlock: space.s14 },
+  reposLink: {
+    display: "inline-flex",
+    alignItems: "center",
+    gap: space.s4,
+    fontSize: text.meta,
+    fontWeight: weight.regular,
+    color: {
+      default: color.dim,
+      ":hover": { default: null, [media.hover]: color.fg },
+    },
+    textDecorationLine: "underline",
+  },
+});
 
 interface ConnectionsData {
   mcpServers: McpConnection[];
@@ -132,7 +383,7 @@ export function SectionHeading({
 function ConnectionsSkeleton() {
   return (
     <>
-      <SectionHeading>MCP servers: tools inside every session</SectionHeading>
+      <SectionHeading>MCP servers</SectionHeading>
       <SettingCardSkeleton rows={5} icon={40} label="Checking connections" />
     </>
   );
@@ -145,7 +396,14 @@ interface McpOauthStatus {
   manualToken?: boolean;
 }
 
+/**
+ * Settings → Connections, last part: what the whole workspace shares. Apps
+ * (integrations whose events start sessions), MCP servers (the tools every
+ * session gets, each with an optional workspace sign-in) and Feed projects.
+ * Your own sign-ins and keychain are the parts above it.
+ */
 export function Connections() {
+  const managesOrganization = useManagesOrganization();
   const [data, setData] = useState<ConnectionsData | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [showAdd, setShowAdd] = useState(false);
@@ -201,16 +459,14 @@ export function Connections() {
     if (data?.mcpServers) void loadOauth(data.mcpServers);
   }, [data, loadOauth]);
 
-  async function handleOauthConnect(
-    server: McpConnection,
-    scope: "shared" | "me",
-  ) {
+  // The workspace's grant. A person's own is under Your accounts.
+  async function handleOauthConnect(server: McpConnection) {
     try {
       const { url } = await request<{ url: string }>(
         `/connections/mcp/${encodeURIComponent(server.name)}/oauth/start`,
         {
           method: "POST",
-          body: { scope },
+          body: { scope: "shared" },
           label: `Could not connect ${server.name}`,
         },
       );
@@ -229,15 +485,10 @@ export function Connections() {
     }
   }
 
-  async function handleOauthDisconnect(
-    server: McpConnection,
-    scope: "shared" | "me",
-  ) {
+  async function handleOauthDisconnect(server: McpConnection) {
     try {
       await request(
-        `/connections/mcp/${encodeURIComponent(server.name)}/oauth${
-          scope === "me" ? "?scope=me" : ""
-        }`,
+        `/connections/mcp/${encodeURIComponent(server.name)}/oauth`,
         {
           method: "DELETE",
           label: `Could not disconnect ${server.name}`,
@@ -270,35 +521,38 @@ export function Connections() {
     }
   }
 
+  async function handleRestrict(server: McpConnection) {
+    const current = (server.allowedUsers || []).join(", ");
+    const answer = prompt(
+      `Restrict "${server.name}" to these people (comma-separated configured names, e.g. "Alice, Bob").\n` +
+        "Leave blank to make it available to everyone.",
+      current,
+    );
+    if (answer === null) return;
+    const allowedUsers = answer
+      .split(",")
+      .map((user) => user.trim())
+      .filter(Boolean);
+    try {
+      await request(`/connections/mcp/${encodeURIComponent(server.name)}`, {
+        method: "PUT",
+        body: { allowedUsers },
+        label: `Could not update ${server.name}`,
+      });
+      void load(true);
+    } catch (cause) {
+      setRemoveError(errorMessage(cause, `Could not update ${server.name}`));
+    }
+  }
+
+  // The workspace's apps and servers are an admin's to change; a Member's
+  // Connections is their own accounts and keychain, the parts above.
+  if (!managesOrganization) return null;
+
   return (
     <SettingsPanel>
-      <SettingsHeader
-        title="Connections"
-        actions={
-          <>
-            <Button
-              variant="soft"
-              icon={
-                <IconHistory
-                  size={16}
-                  className={refreshing ? "animate-spin" : ""}
-                />
-              }
-              onClick={() => load(true)}
-              disabled={refreshing}
-            >
-              {refreshing ? "Checking…" : "Re-check"}
-            </Button>
-            <Button
-              variant="primary"
-              icon={<IconPlus size={16} />}
-              onClick={() => setShowAdd(true)}
-            >
-              Add MCP server
-            </Button>
-          </>
-        }
-      />
+      <SettingsHeader title="Workspace" />
+      <IntegrationsSection />
 
       {removeError && (
         <InlineAlert onDismiss={() => setRemoveError(null)}>
@@ -320,145 +574,170 @@ export function Connections() {
         <ConnectionsSkeleton />
       ) : (
         <>
-          <SectionHeading>
-            MCP servers: tools inside every session
-          </SectionHeading>
-          <SettingCard>
-            {data.mcpServers.map((s) => {
-              const meta = STATUS_META[s.status];
-              const restricted = !!s.allowedUsers?.length;
-              return (
-                <div
-                  key={s.name}
-                  className="group flex items-start gap-3 px-5 py-3 transition-colors hover:bg-hover"
+          <SectionHeading
+            actions={
+              <>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => load(true)}
+                  disabled={refreshing}
                 >
-                  <IconTile name={s.name} />
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2">
-                      <span className="truncate text-item-title font-medium text-fg">
-                        {displayName(s.name)}
-                      </span>
-                      {restricted && (
+                  {refreshing ? "Checking…" : "Re-check"}
+                </Button>
+                <Button size="sm" onClick={() => setShowAdd(true)}>
+                  Add server
+                </Button>
+              </>
+            }
+          >
+            MCP servers
+          </SectionHeading>
+          {data.mcpServers.length === 0 ? (
+            <EmptyState placement="card">No servers yet.</EmptyState>
+          ) : (
+            <SettingCard>
+              {data.mcpServers.map((s) => {
+                const meta = STATUS_META[s.status];
+                const restricted = !!s.allowedUsers?.length;
+                return (
+                  <div key={s.name} {...stylex.props(styles.server)}>
+                    <IconTile name={s.name} />
+                    <div {...stylex.props(styles.serverText)}>
+                      <div {...stylex.props(styles.serverHead)}>
+                        {/* data-setting-title: Settings sets a title's
+                            compact leading through it. */}
                         <span
-                          className="flex flex-shrink-0 items-center gap-1 rounded-full bg-active px-1.5 py-0.5 text-meta font-medium text-dim"
-                          title={`Only these people's sessions get this server: ${s.allowedUsers!.join(", ")}`}
+                          data-setting-title=""
+                          {...stylex.props(styles.truncate, styles.serverName)}
                         >
-                          <LockIcon /> {s.allowedUsers!.join(", ")}
+                          {displayName(s.name)}
                         </span>
-                      )}
-                      {oauthByName[s.name]?.shared ||
-                      oauthByName[s.name]?.users.length ? (
-                        <span
-                          className="flex flex-shrink-0 items-center gap-1 rounded-full bg-active px-1.5 py-0.5 text-meta font-medium text-green"
-                          title={[
-                            oauthByName[s.name]?.shared
-                              ? `Workspace grant${oauthByName[s.name]!.shared!.connectedBy ? ` (by ${oauthByName[s.name]!.shared!.connectedBy})` : ""}`
-                              : null,
-                            oauthByName[s.name]!.users.length
-                              ? `Personal: ${oauthByName[s.name]!.users.join(", ")}`
-                              : null,
-                          ]
-                            .filter(Boolean)
-                            .join(" · ")}
-                        >
-                          OAuth
-                          {oauthByName[s.name]?.shared ? " · workspace" : ""}
-                          {oauthByName[s.name]!.users.length
-                            ? ` · ${oauthByName[s.name]!.users.join(", ")}`
-                            : ""}
-                        </span>
-                      ) : null}
-                    </div>
-                    <div className="truncate text-label text-dim">
-                      {MCP_BLURBS.get(s.name) || "MCP server"}
-                    </div>
-                    <div className="mt-0.5 flex items-center gap-1.5 text-meta text-faint">
-                      <span className="rounded bg-active px-1.5 py-px">
-                        {s.transport}
-                      </span>
-                      <span className="truncate" title={s.target}>
-                        {s.target}
-                      </span>
-                    </div>
-                    {meta.bad && s.detail && (
-                      <div
-                        className="mt-1 truncate text-meta text-red"
-                        title={s.detail}
-                      >
-                        {s.detail}
+                        {restricted && (
+                          <span
+                            {...stylex.props(styles.badge)}
+                            title={`Only these people's sessions get this server: ${s.allowedUsers!.join(", ")}`}
+                          >
+                            <LockIcon /> {s.allowedUsers!.join(", ")}
+                          </span>
+                        )}
+                        {/* People's own sign-ins are each person's
+                            business (Your accounts); the row says whether
+                            the workspace has one. */}
+                        {oauthByName[s.name]?.shared ? (
+                          <span
+                            {...stylex.props(styles.badge, styles.badgeOn)}
+                            title={
+                              oauthByName[s.name]!.shared!.connectedBy
+                                ? `Signed in by ${oauthByName[s.name]!.shared!.connectedBy}`
+                                : undefined
+                            }
+                          >
+                            Workspace sign-in
+                          </span>
+                        ) : null}
                       </div>
-                    )}
+                      <div {...stylex.props(styles.truncate, styles.blurb)}>
+                        {MCP_BLURBS.get(s.name) || "MCP server"}
+                      </div>
+                      {/* How it runs (command or URL) matters only when
+                          it fails, so it shows then, with the error. */}
+                      {meta.bad && (
+                        <div {...stylex.props(styles.target)}>
+                          <span {...stylex.props(styles.transport)}>
+                            {s.transport}
+                          </span>
+                          <span
+                            {...stylex.props(styles.truncate)}
+                            title={s.target}
+                          >
+                            {s.target}
+                          </span>
+                        </div>
+                      )}
+                      {meta.bad && s.detail && (
+                        <div
+                          {...stylex.props(styles.truncate, styles.detail)}
+                          title={s.detail}
+                        >
+                          {s.detail}
+                        </div>
+                      )}
+                    </div>
+                    <StatusChip label={meta.label} dot={meta.dot} />
+                    <Menu.Root>
+                      <Menu.Trigger
+                        aria-label={`Manage ${s.name}`}
+                        render={<RowMenuButton />}
+                      />
+                      <Menu.Popup align="end" sideOffset={4}>
+                        {(s.transport === "http" ||
+                          oauthByName[s.name]?.capable) && (
+                          <>
+                            <Menu.Item onClick={() => handleOauthConnect(s)}>
+                              <IconPlus
+                                size={20}
+                                {...stylex.props(styles.faint)}
+                              />
+                              {oauthByName[s.name]?.shared
+                                ? "Reconnect (workspace)"
+                                : "Connect (workspace)"}
+                            </Menu.Item>
+                            {s.transport === "http" &&
+                            oauthByName[s.name]?.manualToken ? (
+                              <Menu.Item onClick={() => setTokenConnect(s)}>
+                                <IconPlus
+                                  size={20}
+                                  {...stylex.props(styles.faint)}
+                                />
+                                Connect with API token
+                              </Menu.Item>
+                            ) : null}
+                            {/* Your own sign-in is under Your accounts at
+                                the top of the page; this menu manages the
+                                workspace's. */}
+                            {oauthByName[s.name]?.shared ? (
+                              <Menu.Item
+                                onClick={() => handleOauthDisconnect(s)}
+                              >
+                                <IconTrash
+                                  size={20}
+                                  {...stylex.props(styles.faint)}
+                                />
+                                Disconnect OAuth
+                              </Menu.Item>
+                            ) : null}
+                            <Menu.Separator />
+                          </>
+                        )}
+                        <Menu.Item onClick={() => setEditServer(s)}>
+                          <IconPencil
+                            size={20}
+                            {...stylex.props(styles.faint)}
+                          />
+                          Edit details
+                        </Menu.Item>
+                        <Menu.Item onClick={() => handleRestrict(s)}>
+                          <IconSliders
+                            size={20}
+                            {...stylex.props(styles.faint)}
+                          />
+                          {restricted ? "Edit access" : "Restrict access"}
+                        </Menu.Item>
+                        <Menu.Item
+                          onClick={() => handleRemove(s.name)}
+                          tone="danger"
+                        >
+                          <IconTrash size={20} />
+                          Remove server
+                        </Menu.Item>
+                      </Menu.Popup>
+                    </Menu.Root>
                   </div>
-                  <StatusChip label={meta.label} dot={meta.dot} />
-                  <Menu.Root>
-                    <Menu.Trigger
-                      className={cn(
-                        rowMenuTriggerClasses,
-                        "opacity-0 transition-[color,opacity,background] group-hover:opacity-100 data-[popup-open]:opacity-100 phone:opacity-100",
-                      )}
-                      aria-label={`Manage ${s.name}`}
-                    >
-                      <IconDotsHorizontal size={18} />
-                    </Menu.Trigger>
-                    <Menu.Popup align="end" sideOffset={4}>
-                      {(s.transport === "http" ||
-                        oauthByName[s.name]?.capable) && (
-                        <>
-                          <Menu.Item
-                            onClick={() => handleOauthConnect(s, "shared")}
-                          >
-                            <IconPlus size={16} className="text-faint" />
-                            {oauthByName[s.name]?.shared
-                              ? "Reconnect (workspace)"
-                              : "Connect (workspace)"}
-                          </Menu.Item>
-                          <Menu.Item
-                            onClick={() => handleOauthConnect(s, "me")}
-                          >
-                            <IconPlus size={16} className="text-faint" />
-                            Connect my account
-                          </Menu.Item>
-                          {s.transport === "http" &&
-                          oauthByName[s.name]?.manualToken ? (
-                            <Menu.Item onClick={() => setTokenConnect(s)}>
-                              <IconPlus size={16} className="text-faint" />
-                              Connect with API token
-                            </Menu.Item>
-                          ) : null}
-                          {oauthByName[s.name]?.shared ||
-                          oauthByName[s.name]?.users.length ? (
-                            <Menu.Item
-                              onClick={() =>
-                                handleOauthDisconnect(
-                                  s,
-                                  oauthByName[s.name]?.shared ? "shared" : "me",
-                                )
-                              }
-                            >
-                              <IconTrash size={16} className="text-faint" />
-                              Disconnect OAuth
-                            </Menu.Item>
-                          ) : null}
-                          <Menu.Separator />
-                        </>
-                      )}
-                      <Menu.Item onClick={() => setEditServer(s)}>
-                        <IconPencil size={16} className="text-faint" />
-                        Edit details
-                      </Menu.Item>
-                      <Menu.Item
-                        onClick={() => handleRemove(s.name)}
-                        className="text-red data-[highlighted]:bg-red-soft"
-                      >
-                        <IconTrash size={16} />
-                        Remove server
-                      </Menu.Item>
-                    </Menu.Popup>
-                  </Menu.Root>
-                </div>
-              );
-            })}
-          </SettingCard>
+                );
+              })}
+            </SettingCard>
+          )}
 
           <ProjectsSection />
         </>
@@ -610,9 +889,9 @@ function generateGithubAppName(): string {
 
 function WizardCheck({ children }: { children: React.ReactNode }) {
   return (
-    <li className="flex items-start gap-2 text-supporting leading-snug text-dim">
-      <span className="mt-[3px] shrink-0 text-green">✓</span>
-      <span className="min-w-0">{children}</span>
+    <li {...sx(styles.check, SELECTABLE)}>
+      <IconCheck size={16} dense {...stylex.props(styles.checkGlyph)} />
+      <span {...stylex.props(styles.fit)}>{children}</span>
     </li>
   );
 }
@@ -753,16 +1032,16 @@ function GithubAppWizard({
       open={open}
       onOpenChange={(next) => !saving && onOpenChange(next)}
     >
-      <Modal.Content widthClassName="max-w-[34rem]" initialFocus={stepFocusRef}>
+      <Modal.Content width="xl" initialFocus={stepFocusRef}>
         <Modal.Header
           title="Set up a GitHub App"
           description={`Step ${step} of 4 · ${titles[step - 1]}`}
         />
 
         {step === 1 && (
-          <div className="flex flex-col gap-4">
-            <div className="flex flex-col gap-1.5">
-              <span className="text-supporting text-dim">Create under</span>
+          <div {...stylex.props(styles.step)}>
+            <div {...stylex.props(styles.field)}>
+              <span {...sx(styles.supporting, SELECTABLE)}>Create under</span>
               <Segmented
                 label="Create under"
                 size="sm"
@@ -786,9 +1065,9 @@ function GithubAppWizard({
               </Segmented>
               {appOwner === "org" && (
                 <>
-                  <input
+                  <Input
                     type="text"
-                    className={cn(settingsInputClass, "font-mono")}
+                    xstyle={styles.mono}
                     value={appOrg}
                     onChange={(e) => setAppOrg(e.target.value)}
                     placeholder="my-org"
@@ -798,11 +1077,15 @@ function GithubAppWizard({
                     aria-label="Organization login"
                   />
                   {intentOrg && (
-                    <div className="text-meta leading-snug text-dim">
+                    <div
+                      {...stylex.props(styles.meta, styles.snug, styles.dim)}
+                    >
                       Finishing sign-in setup for {intentOrg}.
                     </div>
                   )}
-                  <div className="text-meta leading-snug text-faint">
+                  <div
+                    {...stylex.props(styles.meta, styles.snug, styles.faint)}
+                  >
                     For a team, create it in your organization so the org owns
                     the app and it can reach org repos. You need permission to
                     create apps in the org.
@@ -829,34 +1112,36 @@ function GithubAppWizard({
                 Create app on GitHub
               </Button>
             )}
-            <div className="text-supporting leading-snug text-dim">
+            <div {...sx([styles.supporting, styles.snug], SELECTABLE)}>
               Opens a pre-filled form. On that page:
             </div>
             {/* An annotated screenshot could slot in here, but GitHub's settings
                 UI changes, so the text carries the flow and stays correct. */}
-            <ul className="flex flex-col gap-2">
+            <ul {...stylex.props(styles.checks)}>
               <WizardCheck>
-                Confirm <span className="text-fg">Device Flow</span> is checked.
+                Confirm <span {...stylex.props(styles.fg)}>Device Flow</span> is
+                checked.
               </WizardCheck>
               <WizardCheck>
-                Click <span className="text-fg">Create GitHub App</span>.
+                Click{" "}
+                <span {...stylex.props(styles.fg)}>Create GitHub App</span>.
               </WizardCheck>
             </ul>
-            <div className="text-meta leading-snug text-faint">
+            <div {...stylex.props(styles.meta, styles.snug, styles.faint)}>
               Pre-filled: name{" "}
-              <span className="font-mono text-dim">{appName}</span>, permissions
-              (Actions, Checks, statuses, and Deployments read; Contents,
-              Issues, and Pull requests write; Members read), and private. Names
-              are unique on GitHub, so tweak it if it's taken.
+              <span {...stylex.props(styles.mono, styles.dim)}>{appName}</span>,
+              permissions (Actions, Checks, statuses, and Deployments read;
+              Contents, Issues, and Pull requests write; Members read), and
+              private. Names are unique on GitHub, so tweak it if it's taken.
             </div>
             <Modal.Footer>
-              <button
-                type="button"
-                className="mr-auto text-supporting text-dim underline hover:text-fg"
+              <Button
+                variant="ghost"
+                xstyle={styles.start}
                 onClick={() => setStep(2)}
               >
                 I already have an app
-              </button>
+              </Button>
               <Button variant="ghost" onClick={() => onOpenChange(false)}>
                 Cancel
               </Button>
@@ -874,17 +1159,17 @@ function GithubAppWizard({
         )}
 
         {step === 2 && (
-          <div className="flex flex-col gap-4">
-            <div className="text-supporting leading-snug text-dim">
+          <div {...stylex.props(styles.step)}>
+            <div {...sx([styles.supporting, styles.snug], SELECTABLE)}>
               On your new app's settings page:
             </div>
-            <div className="flex flex-col gap-3">
-              <div className="flex flex-col gap-1">
-                <label className="text-supporting text-fg">Client ID</label>
-                <input
+            <div {...stylex.props(styles.fields)}>
+              <div {...stylex.props(styles.fieldTight)}>
+                <label {...sx(styles.label, SELECTABLE)}>Client ID</label>
+                <Input
                   ref={setStepFocus}
                   type="text"
-                  className={cn(settingsInputClass, "font-mono")}
+                  xstyle={styles.mono}
                   value={clientId}
                   onChange={(e) => setClientId(e.target.value)}
                   placeholder="Iv23…"
@@ -893,17 +1178,17 @@ function GithubAppWizard({
                   autoComplete="off"
                   spellCheck={false}
                 />
-                <span className="text-meta leading-snug text-faint">
-                  In <span className="text-dim">About</span> at the top: the{" "}
-                  <span className="text-dim">Client ID</span>, not the App ID
-                  above it.
+                <span {...stylex.props(styles.meta, styles.snug, styles.faint)}>
+                  In <span {...stylex.props(styles.dim)}>About</span> at the
+                  top: the <span {...stylex.props(styles.dim)}>Client ID</span>,
+                  not the App ID above it.
                 </span>
               </div>
-              <div className="flex flex-col gap-1">
-                <label className="text-supporting text-fg">App slug</label>
-                <input
+              <div {...stylex.props(styles.fieldTight)}>
+                <label {...sx(styles.label, SELECTABLE)}>App slug</label>
+                <Input
                   type="text"
-                  className={cn(settingsInputClass, "font-mono")}
+                  xstyle={styles.mono}
                   value={slug}
                   onChange={(e) => setSlug(e.target.value)}
                   placeholder={previewSlug}
@@ -912,19 +1197,19 @@ function GithubAppWizard({
                   autoComplete="off"
                   spellCheck={false}
                 />
-                <span className="text-meta leading-snug text-faint">
+                <span {...stylex.props(styles.meta, styles.snug, styles.faint)}>
                   From the app's URL{" "}
-                  <span className="font-mono text-dim">
+                  <span {...stylex.props(styles.mono, styles.dim)}>
                     github.com/settings/apps/{previewSlug}
                   </span>
                   . Pre-filled, so fix it only if you renamed the app.
                 </span>
               </div>
-              <div className="flex flex-col gap-1">
-                <label className="text-supporting text-fg">Client secret</label>
-                <input
+              <div {...stylex.props(styles.fieldTight)}>
+                <label {...sx(styles.label, SELECTABLE)}>Client secret</label>
+                <Input
                   type="password"
-                  className={cn(settingsInputClass, "font-mono")}
+                  xstyle={styles.mono}
                   value={secret}
                   onChange={(e) => setSecret(e.target.value)}
                   placeholder="Client secret"
@@ -933,9 +1218,12 @@ function GithubAppWizard({
                   autoComplete="off"
                   spellCheck={false}
                 />
-                <span className="text-meta leading-snug text-faint">
-                  In <span className="text-dim">Client secrets</span>, click{" "}
-                  <span className="text-dim">Generate a new client secret</span>
+                <span {...stylex.props(styles.meta, styles.snug, styles.faint)}>
+                  In <span {...stylex.props(styles.dim)}>Client secrets</span>,
+                  click{" "}
+                  <span {...stylex.props(styles.dim)}>
+                    Generate a new client secret
+                  </span>
                   , then copy it (shown once). Required.
                 </span>
               </div>
@@ -947,9 +1235,12 @@ function GithubAppWizard({
                 onChange={setPrivateKey}
                 description={
                   <>
-                    In <span className="text-dim">Private keys</span>, click{" "}
-                    <span className="text-dim">Generate a private key</span>,
-                    then choose the downloaded .pem file. Lets the bot and PR
+                    In <span {...stylex.props(styles.dim)}>Private keys</span>,
+                    click{" "}
+                    <span {...stylex.props(styles.dim)}>
+                      Generate a private key
+                    </span>
+                    , then choose the downloaded .pem file. Lets the bot and PR
                     checks run on the App; leave blank for sign-in only.
                   </>
                 }
@@ -959,7 +1250,7 @@ function GithubAppWizard({
               <Button
                 variant="ghost"
                 onClick={() => setStep(1)}
-                className="mr-auto"
+                xstyle={styles.start}
               >
                 Back
               </Button>
@@ -977,8 +1268,8 @@ function GithubAppWizard({
         )}
 
         {step === 3 && (
-          <div className="flex flex-col gap-4">
-            <div className="text-supporting leading-snug text-dim">
+          <div {...stylex.props(styles.step)}>
+            <div {...sx([styles.supporting, styles.snug], SELECTABLE)}>
               Install the app on the repositories you want to use. Its access
               reaches only the repos you pick here.
             </div>
@@ -998,7 +1289,7 @@ function GithubAppWizard({
               <Button
                 variant="ghost"
                 onClick={() => setStep(2)}
-                className="mr-auto"
+                xstyle={styles.start}
               >
                 Back
               </Button>
@@ -1010,27 +1301,26 @@ function GithubAppWizard({
         )}
 
         {step === 4 && (
-          <div className="flex flex-col gap-4">
+          <div {...stylex.props(styles.step)}>
             {appOwner === "org" && (
-              <div className="text-supporting leading-snug text-dim">
+              <div {...sx([styles.supporting, styles.snug], SELECTABLE)}>
                 This turns on GitHub sign-in for this workspace. You'll be
                 signed in as the first admin.
               </div>
             )}
             {flow ? (
-              <div className="flex flex-col gap-2.5">
-                <div className="text-supporting text-dim">
+              <div {...stylex.props(styles.flow)}>
+                <div {...sx(styles.supporting, SELECTABLE)}>
                   Enter this code at{" "}
-                  <span className="font-medium text-fg">
+                  <span {...stylex.props(styles.strong)}>
                     {flow.verificationUri.replace(/^https:\/\//, "")}
                   </span>
                 </div>
-                <div className="flex flex-wrap items-center gap-2.5">
+                <div {...stylex.props(styles.controls)}>
                   <DeviceCode code={flow.userCode} />
                   <Button
                     size="sm"
                     variant="primary"
-                    icon={<IconArrowUpRight size={20} />}
                     render={
                       <a
                         href={flow.verificationUri}
@@ -1042,7 +1332,7 @@ function GithubAppWizard({
                     Open GitHub
                   </Button>
                 </div>
-                <div className="flex items-center gap-2 text-supporting text-dim">
+                <div {...sx(styles.waiting, SELECTABLE)}>
                   <PulseDot size={7} />
                   <span>
                     Waiting for GitHub. Authorize there, then close that tab.
@@ -1054,7 +1344,7 @@ function GithubAppWizard({
                 {error}
               </InlineAlert>
             ) : (
-              <div className="flex items-center gap-2 text-supporting text-dim">
+              <div {...sx(styles.waiting, SELECTABLE)}>
                 <PulseDot size={7} />
                 <span>Starting…</span>
               </div>
@@ -1066,7 +1356,7 @@ function GithubAppWizard({
                   if (flow) onCancelFlow();
                   setStep(3);
                 }}
-                className="mr-auto"
+                xstyle={styles.start}
               >
                 Back
               </Button>
@@ -1087,7 +1377,7 @@ export function GithubAccounts({
   loadingFallback = null,
   onConnectRequest,
   onContentSizeChange,
-  cardClassName,
+  cardAppearance,
   cancelOutside = false,
 }: {
   personal?: boolean;
@@ -1099,7 +1389,8 @@ export function GithubAccounts({
   onConnectRequest?: () => void;
   /** Notify an embedding modal after async account or device-flow content changes. */
   onContentSizeChange?: () => void;
-  cardClassName?: string;
+  /** The account card's plate during first run (ui/settings SettingCard). */
+  cardAppearance?: "plate" | "control";
   /** Put device-flow cancellation below the card on focused onboarding steps. */
   cancelOutside?: boolean;
 } = {}) {
@@ -1329,19 +1620,21 @@ export function GithubAccounts({
     // desktop. Three short stacked lines — what to do, the two controls, what
     // we're waiting for — never wrap badly and let the code be the thing the eye
     // lands on.
-    <div className="flex flex-col gap-4 px-5 py-4 before:inset-x-0!">
-      <div className="text-supporting text-dim">
+    <div {...FULL_RULE} {...stylex.props(styles.well)}>
+      <div {...sx(styles.supporting, SELECTABLE)}>
         Enter this code at{" "}
-        <span className="font-medium text-fg">
+        <span {...stylex.props(styles.strong)}>
           {flow.verificationUri.replace(/^https:\/\//, "")}
         </span>
       </div>
-      <div className="flex flex-wrap items-center gap-2.5">
-        <DeviceCode code={flow.userCode} className="h-9" />
+      <div {...stylex.props(styles.controls)}>
+        <DeviceCode
+          code={flow.userCode}
+          className={stylex.props(styles.code).className}
+        />
         <Button
-          size="md"
+          size="lg"
           variant="primary"
-          className="h-9 bg-fg text-bg hover:bg-fg/85"
           icon={<IconArrowUpRight size={20} />}
           render={
             <a href={flow.verificationUri} target="_blank" rel="noreferrer" />
@@ -1350,13 +1643,13 @@ export function GithubAccounts({
           Open GitHub
         </Button>
       </div>
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-supporting text-dim">
+      <div {...sx(styles.wellStatus, SELECTABLE)}>
         {/* Dot and status are one item: as two siblings of a wrapping row, a
             phone breaks between them and leaves the dot orphaned on its own
             line. */}
-        <span className="flex min-w-0 flex-1 items-center gap-2">
+        <span {...stylex.props(styles.wellWait)}>
           <PulseDot size={7} />
-          <span className="min-w-0">
+          <span {...stylex.props(styles.fit)}>
             Waiting for GitHub. Authorize there, then close that tab and return
             here.
           </span>
@@ -1365,7 +1658,7 @@ export function GithubAccounts({
           <Button
             size="sm"
             variant="ghost"
-            className="ml-auto"
+            xstyle={styles.end}
             onClick={cancelConnect}
           >
             Cancel
@@ -1376,7 +1669,7 @@ export function GithubAccounts({
   ) : null;
   const outsideCancel =
     cancelOutside && flow ? (
-      <div className="mt-3 flex justify-center">
+      <div {...stylex.props(styles.outsideCancel)}>
         <Button size="sm" variant="ghost" onClick={cancelConnect}>
           Cancel
         </Button>
@@ -1398,10 +1691,12 @@ export function GithubAccounts({
         {error && (
           <InlineAlert onDismiss={() => setError(null)}>{error}</InlineAlert>
         )}
-        <SettingCard className={cardClassName}>
-          <SettingRow className="items-start gap-x-3">
+        <SettingCard appearance={cardAppearance}>
+          <SettingRow
+            className={stylex.props(styles.row, styles.rowTop).className}
+          >
             {connected ? (
-              <span className="flex size-[30px] shrink-0 items-center justify-center">
+              <span {...stylex.props(styles.rowMark)}>
                 <UserAvatar
                   name={account.name || account.login}
                   login={account.login}
@@ -1412,39 +1707,60 @@ export function GithubAccounts({
               <IconTile name="github" size={30} />
             )}
             <SettingRowText>
-              <SettingRowTitle className="truncate">
-                {connected ? account.name || account.login : "GitHub"}
+              <SettingRowTitle
+                className={stylex.props(styles.truncate).className}
+              >
+                {/* Under the "GitHub" heading an unconnected row names its
+                    state, not the tool again; without the heading (setup
+                    steps) it names the tool. */}
+                {connected
+                  ? account.name || account.login
+                  : showHeading
+                    ? "Not connected"
+                    : "GitHub"}
                 {connected && (
-                  <span className="ml-2 text-label font-normal text-faint">
-                    @{account.login}
-                  </span>
+                  <span {...stylex.props(styles.login)}>@{account.login}</span>
                 )}
               </SettingRowTitle>
-              <SettingRowDescription className="leading-snug">
+              <SettingRowDescription
+                className={stylex.props(styles.snug).className}
+              >
                 {connected
                   ? `All sessions clone and open pull requests as @${account.login}.`
                   : data.connectAvailable
                     ? "Sign in so sessions can clone private repositories and open pull requests as you."
-                    : "Set up a GitHub App to access private repositories and open pull requests."}
+                    : "Set up a GitHub App to reach private repositories and open pull requests."}
               </SettingRowDescription>
             </SettingRowText>
-            <SettingRowControl className="flex items-center gap-3">
-              <StatusChip
-                label={connected ? "Connected" : "Not connected"}
-                dot={
-                  connected
-                    ? "var(--green)"
-                    : "var(--line-strong, var(--text-faint))"
-                }
-              />
+            <SettingRowControl
+              className={stylex.props(styles.rowControls).className}
+            >
+              {connected || data.connectAvailable ? (
+                // The title already says "Not connected" under the heading.
+                (connected || !showHeading) && (
+                  <StatusChip
+                    label={connected ? "Connected" : "Not connected"}
+                    dot={
+                      connected
+                        ? "var(--green)"
+                        : "var(--line-strong, var(--text-faint))"
+                    }
+                  />
+                )
+              ) : (
+                <Button
+                  size="sm"
+                  onClick={() => void load().then(() => setWizardOpen(true))}
+                >
+                  Set up
+                </Button>
+              )}
               {connected && (
                 <Menu.Root>
                   <Menu.Trigger
-                    className={rowMenuTriggerClasses}
                     aria-label={`Manage @${account.login}`}
-                  >
-                    <IconDotsHorizontal size={18} />
-                  </Menu.Trigger>
+                    render={<RowMenuButton />}
+                  />
                   <Menu.Popup align="end" sideOffset={4}>
                     {/* Reconnect re-runs the device flow, which exists only with
                         a configured App. */}
@@ -1453,15 +1769,15 @@ export function GithubAccounts({
                         onClick={startConnect}
                         disabled={flowState !== "idle"}
                       >
-                        <IconPlug size={16} className="text-faint" />
+                        <IconPlug size={20} className={MENU_ICON} />
                         Reconnect
                       </Menu.Item>
                     )}
                     <Menu.Item
                       onClick={() => disconnect(account.login)}
-                      className="text-red data-[highlighted]:bg-red-soft"
+                      tone="danger"
                     >
-                      <IconTrash size={16} />
+                      <IconTrash size={20} />
                       Disconnect
                     </Menu.Item>
                   </Menu.Popup>
@@ -1475,89 +1791,64 @@ export function GithubAccounts({
               set by the wizard or an env var); before that the setup wizard is
               the entry point. */}
           {!connected &&
-            (data.connectAvailable ? (
-              flowState !== "waiting" && (
-                <div className="flex flex-col gap-2.5 px-5 py-3.5">
-                  <div className="flex flex-wrap items-center gap-2.5">
-                    <Button
-                      variant="primary"
-                      onClick={onConnectRequest ?? startConnect}
-                      disabled={flowState !== "idle"}
-                    >
-                      {flowState === "starting"
-                        ? "Starting…"
-                        : "Sign in with GitHub"}
-                    </Button>
-                    {data.appInstallUrl && (
+            (data.connectAvailable
+              ? flowState !== "waiting" && (
+                  <div {...stylex.props(styles.connect)}>
+                    <div {...stylex.props(styles.controls)}>
                       <Button
-                        size="sm"
-                        variant="ghost"
-                        icon={<IconArrowUpRight size={20} />}
-                        render={
-                          <a
-                            href={data.appInstallUrl}
-                            target="_blank"
-                            rel="noreferrer"
-                          />
-                        }
+                        variant="primary"
+                        onClick={onConnectRequest ?? startConnect}
+                        disabled={flowState !== "idle"}
                       >
-                        Manage repositories
+                        {flowState === "starting"
+                          ? "Starting…"
+                          : "Sign in with GitHub"}
                       </Button>
+                      {data.appInstallUrl && (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          render={
+                            <a
+                              href={data.appInstallUrl}
+                              target="_blank"
+                              rel="noreferrer"
+                            />
+                          }
+                        >
+                          Manage repositories
+                        </Button>
+                      )}
+                    </div>
+                    {/* A config-set app can be cleared live; an env-set one only
+                        gets named, since it needs a restart to change. */}
+                    {data.appConfigSource === "config" ? (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        xstyle={styles.removeApp}
+                        onClick={removeApp}
+                      >
+                        Remove app
+                      </Button>
+                    ) : (
+                      <div
+                        {...stylex.props(
+                          styles.meta,
+                          styles.snug,
+                          styles.faint,
+                        )}
+                      >
+                        Set via{" "}
+                        <code {...stylex.props(styles.envCode)}>
+                          OPENSESSION_GITHUB_CLIENT_ID
+                        </code>
+                        . Unset and restart to change.
+                      </div>
                     )}
                   </div>
-                  <div className="text-meta leading-snug text-faint">
-                    GitHub opens in a new tab. Authorize with the one-time code,
-                    then close that tab and return here. Every session shares
-                    the connected account.
-                  </div>
-                  {/* A config-set app can be cleared live; an env-set one only
-                        gets named, since it needs a restart to change. */}
-                  {data.appConfigSource === "config" ? (
-                    <button
-                      type="button"
-                      className="self-start text-meta text-dim underline hover:text-fg"
-                      onClick={removeApp}
-                    >
-                      Remove app
-                    </button>
-                  ) : (
-                    <div className="text-meta leading-snug text-faint">
-                      Set via{" "}
-                      <code className="rounded-sm bg-surface px-1 py-0.5 font-mono text-[0.92em] text-dim">
-                        OPENSESSION_GITHUB_CLIENT_ID
-                      </code>
-                      . Unset and restart to change.
-                    </div>
-                  )}
-                </div>
-              )
-            ) : (
-              <div className="flex flex-col gap-4 px-5 py-3.5">
-                <div className="text-meta leading-snug text-faint">
-                  No sign-in here, so every session shares one GitHub account.
-                  Turn on GitHub sign-in for per-person accounts.
-                </div>
-                <div className="flex flex-col gap-2">
-                  <div className="text-label font-medium text-fg">
-                    GitHub App
-                  </div>
-                  <div className="text-meta leading-snug text-faint">
-                    Install your own app on the repos you choose, then authorize
-                    with a one-time code.
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2.5">
-                    <Button
-                      variant="primary"
-                      onClick={() =>
-                        void load().then(() => setWizardOpen(true))
-                      }
-                    >
-                      Set up GitHub App
-                    </Button>
-                  </div>
-                </div>
-              </div>
-            ))}
+                )
+              : null)}
 
           {deviceFlowWell}
 
@@ -1565,15 +1856,15 @@ export function GithubAccounts({
               is installed on, so managing the install is ongoing. A quiet link
               once connected, not a pending step. */}
           {connected && data.appInstallUrl && (
-            <div className="px-5 py-3.5">
+            <div {...stylex.props(styles.repos)}>
               <a
                 href={data.appInstallUrl}
                 target="_blank"
                 rel="noreferrer"
-                className="inline-flex items-center gap-1 text-meta text-dim underline hover:text-fg"
+                {...stylex.props(styles.reposLink)}
               >
-                Manage which repositories the app can access
-                <IconArrowUpRight size={14} />
+                Choose repositories
+                <IconArrowUpRight size={20} />
               </a>
             </div>
           )}
@@ -1641,45 +1932,55 @@ export function GithubAccounts({
       {error && (
         <InlineAlert onDismiss={() => setError(null)}>{error}</InlineAlert>
       )}
-      <SettingCard className={cardClassName}>
+      <SettingCard appearance={cardAppearance}>
         {/* The shared row primitives, not a local flex row: their `flex-wrap`
             plus the text column's min width is what drops the chip and button
             to their own line on a phone instead of squeezing the description
             into a one-word column. The admin row is top-aligned because its
             description runs several lines; the compact personal row stays
             centered with its button. */}
-        <SettingRow className={cn("gap-x-3", !personal && "items-start")}>
+        <SettingRow
+          className={
+            stylex.props(styles.row, !personal && styles.rowTop).className
+          }
+        >
           {signedIn ? (
             // Same 30px slot as the brand tile, so the row's text column does
             // not shift when the tile gives way to the avatar.
-            <span className="flex size-[30px] shrink-0 items-center justify-center">
+            <span {...stylex.props(styles.rowMark)}>
               <UserAvatar name={own!.name} login={own!.github} size={28} />
             </span>
           ) : (
             <IconTile name="github" size={30} />
           )}
           <SettingRowText>
-            <SettingRowTitle className={cn(personal && "truncate")}>
+            <SettingRowTitle
+              className={stylex.props(personal && styles.truncate).className}
+            >
               {signedIn
                 ? own!.name
                 : personal
-                  ? "GitHub"
+                  ? showHeading
+                    ? "Not connected"
+                    : "GitHub"
                   : "Per-user GitHub auth"}
               {signedIn && (
-                <span className="ml-2 text-label font-normal text-faint">
-                  @{own!.github}
-                </span>
+                <span {...stylex.props(styles.login)}>@{own!.github}</span>
               )}
             </SettingRowTitle>
             {!personal && (
-              <SettingRowDescription className="leading-snug">
+              <SettingRowDescription
+                className={stylex.props(styles.snug).className}
+              >
                 {active
-                  ? "Interactive sessions of a connected teammate open PRs as their own GitHub account. Trusted GitHub automations use the repository-scoped App credential."
-                  : "Off. Interactive sessions use the workspace credential. Configure the GitHub App in Settings → Integrations and the sign-in method in Settings → Authentication."}
+                  ? "Teammates' sessions open pull requests as themselves."
+                  : "Off. Sessions use the workspace credential. Turn on GitHub sign-in in General."}
               </SettingRowDescription>
             )}
             {personal && active && (
-              <SettingRowDescription className="text-meta text-faint">
+              <SettingRowDescription
+                className={stylex.props(styles.since).className}
+              >
                 {signedIn && ownAccount
                   ? `since ${new Date(ownAccount.connectedAt).toLocaleDateString()}`
                   : signedIn
@@ -1688,7 +1989,9 @@ export function GithubAccounts({
               </SettingRowDescription>
             )}
           </SettingRowText>
-          <SettingRowControl className="flex items-center gap-3">
+          <SettingRowControl
+            className={stylex.props(styles.rowControls).className}
+          >
             {/* Personal: the chip reports YOUR connection, and an unconnected
                 row says so with its Connect button alone, the way every tool
                 row above it does. The admin row reports the workspace switch. */}
@@ -1747,24 +2050,22 @@ export function GithubAccounts({
               // having told us yet.
               <Menu.Root>
                 <Menu.Trigger
-                  className={rowMenuTriggerClasses}
                   aria-label={`Manage @${own!.github}`}
-                >
-                  <IconDotsHorizontal size={18} />
-                </Menu.Trigger>
+                  render={<RowMenuButton />}
+                />
                 <Menu.Popup align="end" sideOffset={4}>
                   <Menu.Item
                     onClick={startConnect}
                     disabled={flowState !== "idle"}
                   >
-                    <IconPlug size={16} className="text-faint" />
+                    <IconPlug size={20} className={MENU_ICON} />
                     Reconnect
                   </Menu.Item>
                   <Menu.Item
                     onClick={() => disconnect(own!.github)}
-                    className="text-red data-[highlighted]:bg-red-soft"
+                    tone="danger"
                   >
-                    <IconTrash size={16} />
+                    <IconTrash size={20} />
                     Disconnect
                   </Menu.Item>
                 </Menu.Popup>
@@ -1782,29 +2083,36 @@ export function GithubAccounts({
               (a) => a.login.toLowerCase() === m.github.toLowerCase(),
             );
             return (
-              <SettingRow key={m.github} className="gap-x-3 py-3">
+              <SettingRow
+                key={m.github}
+                className={stylex.props(styles.row, styles.rowShort).className}
+              >
                 {/* Keep the smaller settings-avatar step inside the same slot
                     as the GitHub tile so every row's text stays aligned. */}
-                <span className="flex size-[30px] shrink-0 items-center justify-center">
+                <span {...stylex.props(styles.rowMark)}>
                   <UserAvatar name={m.name} login={m.github} size={28} />
                 </span>
                 <SettingRowText>
-                  <SettingRowTitle className="truncate">
+                  <SettingRowTitle
+                    className={stylex.props(styles.truncate).className}
+                  >
                     {m.name}
-                    <span className="ml-2 text-label font-normal text-faint">
-                      @{m.github}
-                    </span>
+                    <span {...stylex.props(styles.login)}>@{m.github}</span>
                   </SettingRowTitle>
                   {/* Under the name rather than beside it: as a third column it
                       had nothing to shrink into on a phone and overlapped the
                       name it belongs to. */}
                   {account && (
-                    <SettingRowDescription className="text-meta text-faint">
+                    <SettingRowDescription
+                      className={stylex.props(styles.since).className}
+                    >
                       since {new Date(account.connectedAt).toLocaleDateString()}
                     </SettingRowDescription>
                   )}
                 </SettingRowText>
-                <SettingRowControl className="flex items-center gap-3">
+                <SettingRowControl
+                  className={stylex.props(styles.rowControls).className}
+                >
                   <StatusChip
                     label={
                       m.needsReconnect
@@ -1829,17 +2137,15 @@ export function GithubAccounts({
                       // two states look identical.
                       <Menu.Root>
                         <Menu.Trigger
-                          className={rowMenuTriggerClasses}
                           aria-label={`Manage @${m.github}`}
-                        >
-                          <IconDotsHorizontal size={18} />
-                        </Menu.Trigger>
+                          render={<RowMenuButton />}
+                        />
                         <Menu.Popup align="end" sideOffset={4}>
                           <Menu.Item
                             onClick={() => disconnect(m.github)}
-                            className="text-red data-[highlighted]:bg-red-soft"
+                            tone="danger"
                           >
-                            <IconTrash size={16} />
+                            <IconTrash size={20} />
                             Disconnect
                           </Menu.Item>
                         </Menu.Popup>
@@ -1854,7 +2160,7 @@ export function GithubAccounts({
       {personal && showHint && (
         <SettingsHint>
           {active
-            ? "Sign in with GitHub to open pull requests as yourself in interactive sessions. Automations and unconnected teammates use the workspace bot."
+            ? "Sign in to open pull requests as yourself."
             : "Personal GitHub sign-in is not enabled for this workspace. Pull requests use the workspace bot."}
         </SettingsHint>
       )}

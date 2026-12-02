@@ -1,5 +1,52 @@
 import React, { useEffect, useState } from "react";
+import { albersAvatarUrl } from "../lib/albers-avatar";
+import { AVATAR_FONT } from "../lib/avatar-font";
+import * as stylex from "@stylexjs/stylex";
 import { cn } from "../ui/cn";
+import type { Styles } from "../ui/sx";
+import { corner, leading, space, weight } from "../ui/tokens.stylex";
+import { avatarFace } from "../lib/sidebar.stylex";
+
+const styles = stylex.create({
+  frame: {
+    position: "relative",
+    display: "inline-flex",
+    flexShrink: 0,
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: avatarFace.radius,
+    ["cornerShape"]: corner.squircle,
+    fontWeight: weight.bold,
+    boxShadow: avatarFace.edge,
+    userSelect: "none",
+  },
+  // The hairline separates a photo from the surface behind it. The drawn
+  // fallback is flat colour to its edge, so it takes no edge; the variable
+  // stays defined (transparent) because callers compose it into a larger
+  // box-shadow (TeamPresence's pile ring).
+  edge: { "--avatar-edge": avatarFace.photoEdge },
+  noEdge: { "--avatar-edge": avatarFace.noEdge },
+  // `corner-shape` is not inherited, so the picture restates it and always
+  // takes the frame's shape.
+  fill: {
+    position: "absolute",
+    inset: space.s0,
+    borderRadius: avatarFace.inherit,
+    ["cornerShape"]: avatarFace.inherit,
+  },
+  photo: {
+    width: "100%",
+    height: "100%",
+    objectFit: "cover",
+    boxShadow: avatarFace.edge,
+  },
+  drawn: { backgroundSize: "cover", boxShadow: avatarFace.rim },
+  initial: {
+    position: "relative",
+    lineHeight: leading.none,
+    color: avatarFace.initialInk,
+  },
+});
 
 /**
  * GitHub logins for the team, keyed by lowercased first name — the shape of
@@ -42,8 +89,9 @@ export function profileImageFor(name?: string | null): string | null {
 
 /**
  * Squircle user picture: their uploaded profile picture, else their GitHub
- * avatar, else their initial (the agent persona, Anonymous, or an image that
- * fails to load). `children` render on top of the squircle — the presence
+ * avatar, else nested squares drawn from their name (lib/albers-avatar, in
+ * one of Albers' palettes) with their initial in the inner one, for the agent persona,
+ * Anonymous, a person with no picture, or an image that fails to load. `children` render on top of the squircle — the presence
  * facepile uses that for its count badge.
  *
  * `login` overrides the directory lookup for callers that already hold the
@@ -60,6 +108,7 @@ export function UserAvatar({
   edge = true,
   glow = false,
   className,
+  xstyle,
   title,
   style,
   children,
@@ -74,7 +123,10 @@ export function UserAvatar({
   edge?: boolean;
   /** Add the lifted glow used by prominent setup tiles. */
   glow?: boolean;
+  /** A caller's classes, after the frame's own. Placement only. */
   className?: string;
+  /** StyleX merged after the frame's own styles. */
+  xstyle?: Styles;
   title?: string;
   style?: React.CSSProperties;
   children?: React.ReactNode;
@@ -92,15 +144,11 @@ export function UserAvatar({
   return (
     <span
       className={cn(
-        // The hairline separates a photo from the surface behind it. The
-        // initial fallback is already its own flat tile, so it takes no
-        // edge — the variable stays defined (transparent) because callers
-        // compose it into a larger box-shadow (TeamPresence's pile ring).
-        picture && edge
-          ? "[--avatar-edge:inset_0_0_0_1px_color-mix(in_srgb,var(--text)_14%,transparent)]"
-          : "[--avatar-edge:0_0_0_0_transparent]",
-        "relative inline-flex shrink-0 items-center justify-center",
-        "rounded-avatar bg-active font-bold text-dim shadow-[var(--avatar-edge)] select-none",
+        stylex.props(
+          styles.frame,
+          picture && edge ? styles.edge : styles.noEdge,
+          xstyle,
+        ).className,
         className,
       )}
       style={{
@@ -118,19 +166,30 @@ export function UserAvatar({
         <img
           src={src}
           alt={name}
-          // `corner-shape` is not inherited, and base.css squircles
-          // anything carrying a `rounded-*` class — so a photo inside a
-          // frame a caller made round (`rounded-full`, which opts out)
-          // took the radius but kept the squircle, and only the frame's
-          // clip hid it. Inheriting the shape as well as the radius is
-          // what makes the picture the frame's shape, always.
-          className="absolute inset-0 size-full rounded-[inherit] [corner-shape:inherit] object-cover shadow-[var(--avatar-edge)]"
+          // `corner-shape` is not inherited, so the photo inherits the
+          // shape as well as the radius: the picture is the frame's
+          // shape, always.
+          {...stylex.props(styles.fill, styles.photo)}
           loading="lazy"
           draggable={false}
           onError={() => setFailed(true)}
         />
       ) : (
-        name.charAt(0).toUpperCase()
+        <>
+          {/* Same frame-following as the photo: the squares take the
+              frame's radius and corner shape. */}
+          <span
+            aria-hidden
+            {...stylex.props(styles.fill, styles.drawn)}
+            style={{ backgroundImage: albersAvatarUrl(name) }}
+          />
+          <span
+            {...stylex.props(styles.initial)}
+            style={{ fontFamily: `"${AVATAR_FONT}", var(--sans)` }}
+          >
+            {name.charAt(0).toUpperCase()}
+          </span>
+        </>
       )}
       {children}
     </span>

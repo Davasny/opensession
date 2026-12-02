@@ -11,6 +11,7 @@ import { join } from "path";
 import { configuredServer, personaName } from "./config";
 import { renderInternalMcpCapabilities } from "./mcp-capabilities";
 import { prAttributionFooter } from "./pr-body";
+import { sessionBuildsEnabled } from "./session-builds";
 import { buildRunPublicationSection } from "./ship-mode";
 import { githubLoginFor, type GitIdentity } from "./shared/user-mappings";
 
@@ -84,18 +85,55 @@ export function buildRunInstructions(input: {
   /** Stripe approvals guidance (stripeApprovalsNote), set only when the
    *  run can reach the Stripe server while approvals are enforced. */
   stripeApprovalsNote?: string;
+  /** Per-model-family editing/behavioral adaptation (static per family so
+   *  prompt-prefix caching stays shared across sessions on that model). */
+  modelAdaptation?: string;
 }): string {
   const parts: string[] = [];
   parts.push(
     "## Data handling\nNever upload files or data to public hosts. Use " +
       "organization-controlled channels only.",
   );
+  // The builds flap above the composer (session-builds.ts) shows a GitHub
+  // branch's CI and its deploy live, so "CI: Running" / "CI: All checks
+  // passed" lines told the same news twice. Passing local checks are the
+  // expected case, so a "Checks: Passed" line was noise too. Per repo host,
+  // not per session, so the prompt prefix stays shared.
+  const showsBuilds =
+    !input.isScratch &&
+    input.repoHost !== "codestorage" &&
+    sessionBuildsEnabled();
   // The session context names the prompter (memory labels, attribution), and
   // models opened replies with "<Name>, ...", which reads as curt. In a
   // collaborative session a name still helps say who a reply is for.
   parts.push(
     "## Finish your turns\nComplete promised actions, then briefly report the outcome and " +
-      "relevant links. Make every question self-contained, even a repeated one: say " +
+      "relevant links. Lead with the outcome, not a work log. Routine success needs one line; " +
+      "follow-ups report only what changed. Omit implementation narration and resolved local errors. " +
+      "Say what changed for the person in a sentence or two, not how it was built: do not restate " +
+      "the problem they reported, describe the old behavior, or walk through cases the visual " +
+      "proof already shows. No lead-ins like `Here's how it looks now`, no pointers to proof " +
+      "that renders anyway. " +
+      "After a bug fix, add short paragraphs that open with a bold `**Cause:**`, `**Fix:**` and " +
+      "`**Checked:**`: why it broke, " +
+      "what changed, and where you confirmed it (a device or page, not commands). " +
+      "Keep meaningful blockers, uncertainty, verification limits and required decisions explicit. " +
+      "Give detail when requested or needed to act. " +
+      "Never write a status line like `✓ **Topic**: Done` or `◷ **Topic**: Waiting`, " +
+      "at the start or end of a reply: the first sentence carries the outcome. " +
+      "A routine progress-only reply is one " +
+      "plain sentence, like `Merge conflicts resolved.` " +
+      "A turn an automated notice started (GitHub, a workflow, a worker, another session) " +
+      "says only what is new for the person; never restate an earlier answer or " +
+      "re-ask a question that is still waiting. " +
+      (showsBuilds
+        ? "CI and deploy runs show live above the input: post no line that only " +
+          "repeats their state, only what they cannot show, like merge readiness. "
+        : "") +
+      "Leave passing verification out: no command lists, test counts, build recaps " +
+      "or `Checks: Passed`. " +
+      "State failures or missing verification briefly in plain text. Do not repeat a status. " +
+      "Make every question self-contained, even a repeated one: say " +
       "what it is about and what each option means. Never point back to an earlier turn. " +
       "Do not address the person by name, unless several people take part and " +
       "a name makes clear whom you answer.",
@@ -299,11 +337,12 @@ export function buildRunInstructions(input: {
       ' Live fences: mermaid (quote labels with punctuation: `A["v1 (beta)"]`, ' +
       '`-->|"@x"|`), math, csv, json, ansi, palette, metrics (`Label: value ' +
       "(delta)`), choices (a reply per line, click sends), tree, artifact (static " +
-      "HTML), svg, slides (`---`); `> [!NOTE]` is a callout. Three or more items " +
+      "HTML), svg, slides (`---`), copy; `> [!NOTE]` is a callout. Three or more items " +
       "compared on the same fields (PRs, options, results) read best as a Markdown " +
       "table, one row each with short cells; keep prose for fewer, and a chart or " +
       "mermaid when the point is a trend or a flow.",
   );
+  if (input.modelAdaptation?.trim()) parts.push(input.modelAdaptation.trim());
   if (input.stripeApprovalsNote) parts.push(input.stripeApprovalsNote);
   // Instance-local operator instructions last: they're the deployment's own
   // additions and may refine anything above.
@@ -336,8 +375,16 @@ export function buildSessionContext(input: {
   /** A connected person's code turn holds their token in the shell
    * (pi-runner runGithubEnv), so PRs need no bot-attribution assignee. */
   githubUserLogin?: string | null;
+  /** Says plainly that the person behind this turn could not get their own
+   *  GitHub access (pi-runner runGithubAccessNote), so the agent does not
+   *  claim to act as them. */
+  githubAccessNote?: string | null;
   /** `Name <email>` for the Co-authored-by trailer (pi-runner GIT_COAUTHOR_ENV). */
   coAuthor?: string;
+  /** IANA time zone of the person behind this turn, for a run that can
+   *  schedule by wall-clock time. Here and not in the scheduling tool's
+   *  schema, which must not change with the prompter. */
+  timezone?: string;
 }): string {
   const lines: string[] = [];
   const link = input.osSessionId
@@ -345,6 +392,8 @@ export function buildSessionContext(input: {
     : null;
   if (link) lines.push(`${personaName()} session: ${link}`);
   if (input.cwd) lines.push(`Working directory: ${input.cwd}`);
+  if (input.timezone)
+    lines.push(`Time zone of the person prompting: ${input.timezone}`);
   if (
     link &&
     !input.isAsk &&
@@ -364,6 +413,8 @@ export function buildSessionContext(input: {
         ? `When possible, assign @${login}.`
         : "";
     if (rule) lines.push(rule);
+    if (input.githubAccessNote)
+      lines.push(`GitHub access: ${input.githubAccessNote}`);
     // The Session trailer links each commit to the session that wrote it, so
     // a direct push to main keeps the same record a PR footer gives.
     const trailers = [

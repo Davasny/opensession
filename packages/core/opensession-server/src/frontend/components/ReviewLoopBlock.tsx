@@ -1,7 +1,27 @@
 import React, { useEffect, useRef, useState } from "react";
+import * as stylex from "@stylexjs/stylex";
+import { a11y } from "../ui/visually-hidden";
 import { useTurnActivityPrefs } from "./TurnBlock";
-import { IconChevronDown, IconCheckCircle, IconX } from "./icons";
-import { cn } from "../ui/cn";
+import { IconChevronRight, IconCheckCircle, IconX } from "./icons";
+import { ListRow } from "../ui/list-row";
+import { TextShimmer } from "../ui/text-shimmer";
+import { msgStyles } from "../lib/msg-classes";
+import { loopFoldScale, transcriptRail } from "../lib/transcript.stylex";
+import { stepRow } from "../lib/transcript-rows";
+import {
+  color,
+  controlHeight,
+  corner,
+  geometry,
+  leading,
+  media,
+  motion,
+  radius,
+  space,
+  text,
+  weight,
+} from "../ui/tokens.stylex";
+import { formatDuration } from "../lib/time";
 import type { ReviewLoopResult } from "../lib/review-loop";
 import type { ReviewSettledOutcome } from "@tellahq/opensession-protocol/notices";
 
@@ -37,10 +57,12 @@ export function ReviewLoopBlock({
   const [open, toggle] = useLoopOpen(defaultOpen, onOpenChange);
   const status = live ? "pending" : result?.status;
   const resultDetail = reviewLoopDetail(status, rounds, settled);
-  const visibleDetail =
+  // Opened, a settled loop trades its verdict for the round count: the
+  // verdict then has its own row at the end of the work.
+  const text =
     open && status !== "pending"
-      ? `${rounds} ${rounds === 1 ? "round" : "rounds"}`
-      : resultDetail;
+      ? reviewedIn(rounds)
+      : reviewLoopText(status, rounds, settled);
   const label = [
     "Review loop",
     resultDetail,
@@ -52,9 +74,8 @@ export function ReviewLoopBlock({
   return (
     <LoopDisclosure
       title="Review loop"
+      text={text}
       label={label}
-      detail={visibleDetail}
-      aside={prNumber ? `PR #${prNumber}` : undefined}
       live={live}
       liveLabel="Review in progress"
       open={open}
@@ -93,10 +114,49 @@ export function CheckBackBlock({
   return (
     <LoopDisclosure
       title="Checked back"
+      text={live ? "Checking back" : `Checked back ${detail}`}
       label={`Checked back, ${detail}`}
-      detail={detail}
       live={live}
       liveLabel="Check-back in progress"
+      open={open}
+      onToggle={toggle}
+    >
+      {children}
+    </LoopDisclosure>
+  );
+}
+
+/**
+ * A whole task the agent reported on with status lines, then answered: its
+ * work, statuses and check-backs, folded like one turn's work above the
+ * answer that reports it.
+ */
+export function WorkFoldBlock({
+  durationMs,
+  trigger,
+  children,
+  defaultOpen = false,
+  onOpenChange,
+}: {
+  durationMs?: number;
+  /** The automated event that started the task, named instead of "Worked":
+   *  "PR #5682 now has merge conflicts · 10m ›". */
+  trigger?: string;
+  children: React.ReactNode;
+  defaultOpen?: boolean;
+  onOpenChange?: (open: boolean) => void;
+}) {
+  const [open, toggle] = useLoopOpen(defaultOpen, onOpenChange);
+  const duration = durationMs === undefined ? null : formatDuration(durationMs);
+  const worked = duration ? `Worked for ${duration}` : "Worked";
+  return (
+    <LoopDisclosure
+      title="Worked"
+      text={trigger ?? worked}
+      meta={trigger ? (duration ?? undefined) : undefined}
+      label={trigger ? `${trigger}, ${worked.toLowerCase()}` : worked}
+      live={false}
+      liveLabel=""
       open={open}
       onToggle={toggle}
     >
@@ -111,7 +171,7 @@ export function CheckBackBlock({
  * it folded; that is the quiet these loops exist for. Once toggled by hand,
  * the person's choice wins over a later preference change.
  */
-function useLoopOpen(
+export function useLoopOpen(
   forceOpen: boolean,
   onOpenChange?: (open: boolean) => void,
 ): [boolean, () => void] {
@@ -135,12 +195,16 @@ function checkBackCount(rounds: number): string {
   return rounds === 1 ? "once" : `${rounds} times`;
 }
 
-/** The folded row both loops share: chevron, title, quiet detail, spinner. */
+/**
+ * The folded row both loops share, styled like a turn's work fold: one quiet
+ * gray line, "Checked back 10 times ›", whose words shimmer while it runs. The PR
+ * number stays in the accessible label; the session already names its PR.
+ */
 function LoopDisclosure({
   title,
+  text,
+  meta,
   label,
-  detail,
-  aside,
   live,
   liveLabel,
   open,
@@ -148,9 +212,10 @@ function LoopDisclosure({
   children,
 }: {
   title: string;
+  text: string;
+  /** Kept whole after `text`, which truncates first. */
+  meta?: string;
   label: string;
-  detail: string;
-  aside?: string;
   live: boolean;
   liveLabel: string;
   open: boolean;
@@ -158,46 +223,66 @@ function LoopDisclosure({
   children: React.ReactNode;
 }) {
   return (
-    <section
-      className="mx-auto mb-3 w-full max-w-[var(--session-col)]"
-      aria-label={title}
-    >
-      <button
-        type="button"
+    <section {...stylex.props(styles.section)} aria-label={title}>
+      {/* A quiet transcript row: it brightens its ink on hover rather than
+          taking a wash, like the turn folds around it. */}
+      <ListRow
+        variant="bare"
         aria-expanded={open}
         aria-label={label}
         onClick={onToggle}
-        className="-mx-2 flex w-[calc(100%+16px)] min-w-0 cursor-pointer items-baseline gap-2 rounded-control border-0 bg-transparent py-1 pl-1 pr-3 text-left font-sans text-item-title leading-5 text-dim transition-colors hover:bg-hover/40 hover:text-fg phone:min-h-10 phone:items-center"
+        {...stepRow(styles.heading)}
       >
-        <span
-          className={cn(
-            "grid size-5 flex-none self-center place-items-center leading-none text-faint transition-transform duration-150",
-            open ? "-translate-y-px" : "-rotate-90",
-          )}
-        >
-          <IconChevronDown size={20} className="block" />
-        </span>
-        <span className="shrink-0 font-medium">{title}</span>
-        <span className="min-w-0 truncate text-label leading-4 text-faint">
-          {detail}
-        </span>
-        {aside && (
-          <span className="hidden shrink-0 text-label leading-4 text-faint desktop:block">
-            {aside}
-          </span>
+        {live ? (
+          // Live, the words themselves shimmer, the way a running turn fold
+          // does, instead of a spinner trailing the chevron.
+          <TextShimmer truncate xstyle={msgStyles.activityShimmer}>
+            {text}
+          </TextShimmer>
+        ) : (
+          <span {...stylex.props(styles.truncate)}>{text}</span>
         )}
-        {live && (
-          <span
-            className="ml-auto size-[11px] flex-none self-center animate-spin rounded-full border border-b-line-strong border-l-line-strong border-r-line-strong border-t-dim"
-            aria-label={liveLabel}
+        {meta && <span {...stylex.props(styles.meta)}>· {meta}</span>}
+        <span {...stylex.props(styles.chevron, open && styles.chevronOpen)}>
+          <IconChevronRight
+            size={20}
+            className={stylex.props(styles.chevronGlyph).className}
           />
-        )}
-      </button>
+        </span>
+      </ListRow>
+      {live && (
+        <span {...stylex.props(a11y.visuallyHidden)} role="status">
+          {liveLabel}
+        </span>
+      )}
       {open && (
-        <div className="mt-0.5 pl-2 [&>*:last-child]:mb-0">{children}</div>
+        // `data-progress-work`: base-global.css drops the last block's
+        // bottom margin, so the section's own margin closes it (the same
+        // rule ProgressStatusRow's opened work uses).
+        <div {...stylex.props(styles.work)} data-progress-work="">
+          {children}
+        </div>
       )}
     </section>
   );
+}
+
+/** The closed row's words: one plain phrase, never "Review loop · …". */
+function reviewLoopText(
+  status: ReviewLoopResult["status"] | undefined,
+  rounds: number,
+  settled?: ReviewSettledOutcome | null,
+): string {
+  if (status === "pending") return "Reviewing";
+  if (status === "passed") return "Review passed";
+  if (status === "failed") return "Review needs changes";
+  if (settled === "passed") return "Review passed";
+  if (settled === "capped") return "Review handed over";
+  return reviewedIn(rounds);
+}
+
+function reviewedIn(rounds: number): string {
+  return `Reviewed in ${rounds} ${rounds === 1 ? "round" : "rounds"}`;
 }
 
 function reviewLoopDetail(
@@ -234,23 +319,113 @@ function ReviewLoopResultRow({
   const passed = result.status === "passed";
   return (
     <div
-      className="mt-1 flex w-full min-w-0 items-baseline gap-2 rounded-control bg-transparent px-1 py-[3px] font-sans"
+      {...stylex.props(styles.result)}
       aria-label={passed ? "Review passed" : "Review failed"}
     >
       <span
-        className={cn(
-          "relative z-[1] flex size-[22px] flex-none self-center items-center justify-center",
-          passed ? "text-faint" : "text-red",
+        {...stylex.props(
+          styles.resultGlyph,
+          passed ? styles.resultPassed : styles.resultFailed,
         )}
       >
         {passed ? <IconCheckCircle size={20} /> : <IconX size={20} />}
       </span>
-      <span className="shrink-0 text-item-title font-medium leading-5 text-dim">
+      <span {...stylex.props(styles.resultTitle)}>
         {passed ? "Ready to merge" : "Needs changes"}
       </span>
-      <span className="min-w-0 truncate text-label leading-4 text-faint">
-        {facts}
-      </span>
+      <span {...stylex.props(styles.resultFacts)}>{facts}</span>
     </div>
   );
 }
+
+const styles = stylex.create({
+  section: {
+    marginInline: "auto",
+    marginBottom: space.s12,
+    width: "100%",
+    maxWidth: geometry.sessionColumn,
+  },
+  /** A quiet transcript row on the step row: it brightens its ink on hover
+   *  rather than taking a wash, and its hover area hangs 8px past the text. */
+  heading: {
+    marginInline: `-${space.s8}`,
+    width: "fit-content",
+    maxWidth: loopFoldScale.headingMax,
+    alignItems: { default: "baseline", [media.phone]: "center" },
+    gap: space.s6,
+    paddingInline: space.s8,
+    paddingBlock: space.s4,
+    fontSize: text.itemTitle,
+    lineHeight: leading.box20,
+    color: {
+      default: color.faint,
+      ":hover": { default: color.faint, [media.hover]: color.dim },
+    },
+    backgroundColor: null,
+    minHeight: { default: null, [media.phone]: controlHeight.touch },
+  },
+  truncate: {
+    minWidth: 0,
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+  },
+  meta: { flex: "none" },
+  chevron: {
+    display: "grid",
+    width: controlHeight.xs,
+    height: controlHeight.xs,
+    flex: "none",
+    placeItems: "center",
+    alignSelf: "center",
+    lineHeight: leading.none,
+    transitionProperty: "transform, translate, scale, rotate",
+    transitionTimingFunction: motion.ease,
+    transitionDuration: motion.micro,
+  },
+  chevronOpen: { rotate: "90deg" },
+  chevronGlyph: { display: "block" },
+  work: { marginTop: space.s2 },
+  result: {
+    marginTop: space.s4,
+    marginLeft: `-${space.s4}`,
+    display: "flex",
+    width: "100%",
+    minWidth: 0,
+    alignItems: "baseline",
+    gap: space.s8,
+    borderRadius: radius.control,
+    backgroundColor: color.transparent,
+    paddingBlock: space.s4,
+    ["cornerShape"]: corner.squircle,
+  },
+  resultGlyph: {
+    position: "relative",
+    zIndex: 1,
+    display: "flex",
+    width: transcriptRail.stepGlyph,
+    height: transcriptRail.stepGlyph,
+    flex: "none",
+    alignItems: "center",
+    justifyContent: "center",
+    alignSelf: "center",
+  },
+  resultPassed: { color: color.faint },
+  resultFailed: { color: color.red },
+  resultTitle: {
+    flexShrink: 0,
+    fontSize: text.itemTitle,
+    lineHeight: leading.box20,
+    fontWeight: weight.medium,
+    color: color.dim,
+  },
+  resultFacts: {
+    minWidth: 0,
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+    fontSize: text.label,
+    lineHeight: leading.box16,
+    color: color.faint,
+  },
+});

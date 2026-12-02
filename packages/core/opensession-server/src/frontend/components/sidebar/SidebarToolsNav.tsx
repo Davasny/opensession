@@ -1,17 +1,99 @@
+import * as stylex from "@stylexjs/stylex";
 import React from "react";
 import type { TeamMember } from "../TeamPresence";
 import { TeamLensMenu } from "../TeamPresence";
 import { IconEyeOff } from "../icons";
 import { OrganizationSwitcher } from "../OrganizationSwitcher";
-import {
-  SIDEBAR_HOVER_LAYER,
-  SIDEBAR_RAIL_GAP,
-} from "../../lib/sidebar-classes";
+import { sidebarToolRow } from "../../lib/sidebar-classes";
+import { CAP_LABEL } from "../../lib/cap-label";
+import { cn } from "../../ui/cn";
+import { classString } from "../../ui/sx";
+import { SidebarToolRow } from "./SidebarRowButton";
 import type { SidebarToolId } from "../../lib/sidebar-tools";
 import type { SupportSurface } from "../../lib/support-surface";
-import { cn } from "../../ui/cn";
 import { ContextMenu, MENU_ICON } from "../../ui/menu";
 import { SidebarToolRows, type SidebarMenuTool } from "./SidebarToolsMenu";
+import { toolGlyph } from "./sidebar-tools-model";
+import {
+  sidebarToolMarker,
+  teamLensMarker,
+  toolCountScale,
+} from "../../lib/sidebar.stylex";
+import {
+  color,
+  leading,
+  media,
+  radius,
+  sidebarScale,
+  space,
+  text,
+  weight,
+} from "../../ui/tokens.stylex";
+
+const styles = stylex.create({
+  glyph: {
+    display: "inline-flex",
+    color: {
+      default: color.faint,
+      [stylex.when.ancestor(":hover", sidebarToolMarker)]: {
+        default: null,
+        [media.hover]: color.dim,
+      },
+    },
+  },
+  glyphActive: { color: color.dim },
+  // Centred on the row whatever row wears this body: a `ListRow` (the
+  // Channels and place lists) aligns its children to the top, which put a
+  // cap-trimmed label at the glyph's top edge.
+  centered: { alignSelf: "center" },
+  // `rounded-full`: this pill never carried a corner-shape.
+  count: {
+    marginLeft: "auto",
+    borderRadius: radius.pill,
+    backgroundColor: color.accent,
+    paddingInline: space.s6,
+    paddingBlock: toolCountScale.padBlock,
+    fontSize: text.meta,
+    lineHeight: leading.body,
+    fontWeight: weight.strong,
+    color: color.onAccent,
+  },
+  // `--sidebar-nav-x` is the sidebar's own (SIDEBAR_NAV_X); the strip reads
+  // it rather than setting one, so the tools sit on the same edges as the
+  // lists under them.
+  nav: {
+    display: "flex",
+    flexDirection: "column",
+    gap: space.s2,
+    paddingInline: sidebarScale.navXVar,
+    paddingTop: { default: space.s8, [media.desktop]: space.s2 },
+    paddingBottom: space.s6,
+  },
+  phoneHidden: { display: { default: null, [media.phone]: "none" } },
+  label: {
+    minWidth: 0,
+    flex: "1 1 0%",
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+  },
+  teamRow: { position: "relative" },
+  // Placement the Button's layout styles don't take; it sets none of these
+  // (its padding is inline only), so a separate class is safe.
+  teamLens: {
+    position: "absolute",
+    right: space.s8,
+    top: "50%",
+    translate: "0 -50%",
+    paddingBlock: { default: null, [media.phone]: space.s10 },
+    // The faces ring themselves in the surface under the trigger.
+    "--team-face-ring": {
+      default: sidebarScale.faceRing,
+      ":is([data-popup-open])": color.rowChip,
+      [stylex.when.ancestor(":hover", teamLensMarker)]: color.rowChip,
+    },
+  },
+});
 
 export interface SidebarToolsNavItem {
   id: SidebarToolId;
@@ -21,6 +103,46 @@ export interface SidebarToolsNavItem {
   onClick: () => void;
   title?: string;
   count?: number;
+}
+
+/** One row of the tools strip (see `sidebarToolRow`). The new layout's
+ *  place lists and the channels list wear it too. */
+export function sidebarToolRowClass(active: boolean) {
+  return sidebarToolRow(active);
+}
+
+export function SidebarToolRowBody({
+  icon,
+  label,
+  count,
+  active,
+}: {
+  icon: React.ReactNode;
+  label: string;
+  count?: number;
+  active: boolean;
+}) {
+  return (
+    <>
+      <span
+        {...stylex.props(
+          styles.glyph,
+          styles.centered,
+          active && styles.glyphActive,
+        )}
+      >
+        {toolGlyph(icon, 22)}
+      </span>
+      {/* Cap band, so the word centres on the glyph beside it rather than
+          its line box, whose descender space put the letters high. */}
+      <span className={cn(CAP_LABEL, classString(styles.centered))}>
+        {label}
+      </span>
+      {!!count && (
+        <span {...stylex.props(styles.count, styles.centered)}>{count}</span>
+      )}
+    </>
+  );
 }
 
 export function SidebarToolsNav({
@@ -50,75 +172,25 @@ export function SidebarToolsNav({
 }) {
   return (
     <nav
-      className={cn(
-        // `--sidebar-nav-x` is the sidebar's own (SIDEBAR_NAV_X); the strip
-        // reads it rather than setting one, so the tools sit on the same
-        // edges as the lists under them.
-        //
-        // One vertical list at every width. Phones used to get a
-        // horizontally-scrolling line of Slack-home style tap cards, which
-        // put the tools in a different language from everything under
-        // them: the sidebar is a column of rows, and the cards were a
-        // sideways shelf that kept its own tail off the right edge. A list
-        // reads the same on both clients, shows every tool at once without
-        // a gesture, and takes a quarter of the height per tool.
-        //
-        // The organization row leads this rail on desktop now that the old
-        // heading is gone. Pull it slightly closer to the fixed top bar there;
-        // phones keep the original spacing because their first row is a tool.
-        "flex flex-col gap-0.5 px-[var(--sidebar-nav-x)] pt-2 pb-1.5 desktop:pt-0.5",
-      )}
+      // One vertical list at every width: the sidebar is a column of rows.
+      // The organization row leads on desktop, pulled closer to the fixed
+      // top bar; phones keep the original spacing.
+      {...stylex.props(styles.nav)}
     >
-      <div className="phone:hidden">
+      <div {...stylex.props(styles.phoneHidden)}>
         <OrganizationSwitcher
           connected={connected}
           onOpenSettings={onOpenSettings}
         />
       </div>
       {tools.map((tool) => {
-        const rowClass = cn(
-          // One look at both widths. Only the box changes, and only
-          // because a phone row is pressed rather than read.
-          "group flex items-center text-left transition-colors",
-          // Rows use control-label type, with glyphs matching the
-          // sidebar's standard 22px leading rail.
-          // `--sidebar-tool-pad` is 5px for a 32px box: the tools are a
-          // short utility strip above the work lists, and at the session
-          // rows' 36px the four of them took more of the rail than what
-          // they lead to. The glyph and the label's left rail are
-          // untouched, so they still line up with the rows below; only
-          // the air around them is tighter.
-          // Don't take it below 30. At 28 (`py-[3px]`, the pre-ffd11ffc
-          // value) the 22px glyph has 3px of margin and the hover pill
-          // stops reading as a row; the compact density's 4px stops at
-          // 30, level with the rows under it rather than below them.
-          // Phones override it to the 13px the session rows take
-          // (SIDEBAR_ROW, lib/sidebar-classes.ts) for a 48px box: 32px is
-          // a reading height, not a tap target.
-          `w-full ${SIDEBAR_RAIL_GAP} rounded-row bg-transparent px-[calc(var(--sidebar-icon-left)-var(--sidebar-nav-x))] py-[var(--sidebar-tool-pad)] phone:py-[13px] text-body font-medium text-dim desktop:text-item-title hover:text-fg`,
-          SIDEBAR_HOVER_LAYER,
-          tool.active && "bg-selected text-fg",
-        );
         const rowBody = (
-          <>
-            <span
-              className={cn(
-                "inline-flex text-faint [&_svg]:size-[22px]",
-                tool.active ? "text-dim" : "group-hover:text-dim",
-              )}
-            >
-              {tool.icon}
-            </span>
-            {tool.label}
-            {!!tool.count && (
-              // `rounded-full`, not `rounded-[999px]`: this pill never
-              // carried a corner-shape, and rounded-full is the one
-              // radius spelling base.css does NOT squircle.
-              <span className="ml-auto rounded-full bg-accent px-[7px] py-px text-meta leading-[1.5] font-semibold text-on-accent">
-                {tool.count}
-              </span>
-            )}
-          </>
+          <SidebarToolRowBody
+            icon={tool.icon}
+            label={tool.label}
+            count={tool.count}
+            active={tool.active}
+          />
         );
         // Right-click drops this tool from the strip, the same gesture
         // the feed headers use to hide themselves, and opens the chooser
@@ -127,20 +199,20 @@ export function SidebarToolsNav({
         // stray long-press there would only be recoverable from
         // Settings.
         const row = isPhone ? (
-          <button
+          <SidebarToolRow
             key={tool.id}
-            className={rowClass}
+            active={tool.active}
             onClick={() => tool.onClick()}
             title={tool.title}
           >
             {rowBody}
-          </button>
+          </SidebarToolRow>
         ) : (
           <ContextMenu.Root key={tool.id}>
             <ContextMenu.Trigger
               render={
-                <button
-                  className={rowClass}
+                <SidebarToolRow
+                  active={tool.active}
                   onClick={() => tool.onClick()}
                   title={tool.title}
                 />
@@ -163,9 +235,7 @@ export function SidebarToolsNav({
                 onClick={() => onSetToolVisible(tool.id, false)}
               >
                 <IconEyeOff size={20} className={MENU_ICON} />
-                <span className="min-w-0 flex-1 truncate">
-                  Remove from toolbar
-                </span>
+                <span {...stylex.props(styles.label)}>Remove from toolbar</span>
               </ContextMenu.Item>
               <ContextMenu.Separator />
               <ContextMenu.Group>
@@ -197,7 +267,7 @@ export function SidebarToolsNav({
         // Feed.
         if (tool.id !== "feed" || team.length === 0) return row;
         return (
-          <div key={tool.id} className="group/team-lens relative">
+          <div key={tool.id} {...stylex.props(teamLensMarker, styles.teamRow)}>
             {row}
             <TeamLensMenu
               members={team}
@@ -217,7 +287,7 @@ export function SidebarToolsNav({
               // the faces are a thumb-sized target rather than a 24px
               // one. It stays a pill either way, so the padding is only
               // reach: nothing about it reads larger at rest.
-              className="absolute right-2 top-1/2 -translate-y-1/2 phone:py-2.5 [--team-face-ring:var(--sidebar-bg)] group-hover/team-lens:[--team-face-ring:var(--row-chip)] data-[popup-open]:[--team-face-ring:var(--row-chip)]"
+              className={stylex.props(styles.teamLens).className}
             />
           </div>
         );

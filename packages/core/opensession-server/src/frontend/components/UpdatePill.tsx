@@ -1,3 +1,4 @@
+import * as stylex from "@stylexjs/stylex";
 import { os1Shell } from "../lib/os1-shell";
 import React, { useEffect, useState } from "react";
 import { z } from "zod";
@@ -6,21 +7,101 @@ import { PRODUCT_NAME } from "../lib/brand";
 import { subscribeFrontendVersion } from "../lib/frontend-version";
 import { onShellUpdated } from "../lib/push";
 import { PERSISTENT_NOTICE_CARD } from "../lib/notification-classes";
+import { chordFromEvent, glyphsFor } from "../lib/shortcuts";
+import { Button } from "../ui/button";
+import {
+  color,
+  leading,
+  media,
+  motion,
+  space,
+  text,
+  weight,
+} from "../ui/tokens.stylex";
+import { SELECTABLE } from "../ui/dialog-styles";
+import { sx } from "../ui/sx";
+import { updateToastScale } from "../lib/sidebar.stylex";
+
+/** The update control slides up into place as it appears. */
+const toastIn = stylex.keyframes({
+  from: { opacity: 0, transform: updateToastScale.from },
+  to: { opacity: 1, transform: updateToastScale.to },
+});
+
+const pillStyles = stylex.create({
+  // Motion the Button sets none of, so a separate class is safe.
+  enter: {
+    animationName: { default: toastIn, [media.reducedMotion]: "none" },
+    animationDuration: motion.long,
+    animationTimingFunction: motion.ease,
+  },
+  // In the phone app header's brand row it sits after the title.
+  afterTitle: {
+    order: {
+      default: null,
+      [media.phone]: { default: null, ":is(.app-brand *)": 3 },
+    },
+  },
+  // The countdown ticks every second: equal-width figures, and room for two
+  // of them, so the pill keeps its width from 30s down to 0s.
+  seconds: {
+    display: "inline-block",
+    minWidth: updateToastScale.countdown,
+    textAlign: "end",
+    fontVariantNumeric: "tabular-nums",
+  },
+  copy: {
+    display: "flex",
+    minWidth: 0,
+    flex: "1 1 0%",
+    flexDirection: "column",
+    alignItems: "flex-start",
+    gap: space.s2,
+  },
+  line: {
+    maxWidth: "100%",
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+    fontWeight: weight.medium,
+    lineHeight: leading.tight,
+  },
+  title: { fontSize: text.label, color: color.fg },
+  detail: { fontSize: text.meta, color: color.dim },
+  actions: {
+    display: "flex",
+    flexShrink: 0,
+    alignItems: "center",
+    gap: space.s4,
+  },
+});
 import { Tooltip } from "../ui/tooltip";
+import { IconArrowDown } from "./icons";
+
+const styles = stylex.create({
+  // The minibar's column gap is 4px; the update icon keeps a little more
+  // room from the account avatar under it.
+  icon: { marginBottom: space.s6 },
+});
 
 interface Props {
   addHandler: (handler: (msg: WSServerMessage) => void) => () => void;
   // "card" is the standalone notice card. "pill" is the compact topbar
-  // variant that sits next to the brand logo on phones. "footer" is the
-  // desktop one: a small accent button beside Settings at the bottom of the
-  // sidebar, so the nudge lives in the chrome rather than floating over it.
-  variant?: "card" | "pill" | "footer";
+  // variant that sits next to the brand logo on phones. "icon" is the
+  // desktop one: one round accent button in the minibar, above your account,
+  // with the words in its tooltip.
+  variant?: "card" | "pill" | "icon";
 }
 
 /** Grace before a forced update reloads a VISIBLE tab (hidden tabs reload
  *  immediately) — long enough to finish a thought, short enough that a
  *  protocol-break deploy converges in under a minute. */
 const FORCE_GRACE_MS = 20_000;
+
+/** The minibar button's shortcut: the reload chord, which already refreshes a
+ *  browser tab onto the new bundle. A staged shell update takes it over so it
+ *  relaunches and installs instead. */
+const UPDATE_CHORD = "mod+r";
 
 const shellUpdateStateSchema = z.object({
   state: z.enum(["idle", "available", "downloaded"]),
@@ -80,8 +161,8 @@ function os1Updates(): ShellUpdates | undefined {
  *
  * Acting is normally optional — new page loads already get the new build; this
  * just nudges already-open tabs — so it's non-blocking (it never covers the
- * composer). Desktop shows a button in the sidebar's account footer; phones
- * show a compact pill in the top bar, right after the brand logo.
+ * composer). Desktop shows a round button in the minibar; phones show a
+ * compact pill in the top bar, right after the brand logo.
  *
  * `force: true` broadcasts (POST /api/admin/frontend-reload — sent before a
  * server-side protocol change that old bundles can't follow) auto-reload
@@ -165,6 +246,23 @@ export function UpdatePill({ addHandler, variant = "card" }: Props) {
     };
   }, [forceAt]);
 
+  // ⌘R is what the minibar button advertises. For a new web bundle the
+  // browser's own reload already does the right thing; a staged shell update
+  // needs the relaunch, so take the chord over for it. Forced reloads keep the
+  // plain reload, as the button does.
+  const shellRelaunch = variant === "icon" && shellReady && forceAt == null;
+  useEffect(() => {
+    if (!shellRelaunch) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (chordFromEvent(e) !== UPDATE_CHORD) return;
+      e.preventDefault();
+      setRefreshing(true);
+      os1Updates()?.install();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [shellRelaunch]);
+
   if (!show && !shellReady) return null;
 
   const forced = secondsLeft != null;
@@ -183,51 +281,53 @@ export function UpdatePill({ addHandler, variant = "card" }: Props) {
         : "Refresh";
   const detail = restart ? shellVersion : by;
 
-  if (variant === "footer") {
+  if (variant === "icon") {
     const label = refreshing
       ? restart
-        ? "Restarting…"
+        ? "Relaunching…"
         : "Refreshing…"
       : forced
-        ? `Update ${secondsLeft}s`
-        : "Update";
-    const hint = forced
-      ? `Updating in ${secondsLeft}s. Click to refresh now.`
-      : restart
-        ? `${PRODUCT_NAME} ${shellVersion ?? "update"} is ready. Restart to install it.`
-        : `New update available${by ? ` (${by})` : ""}. Click to refresh.`;
+        ? `Updating in ${secondsLeft}s`
+        : restart
+          ? "Relaunch to update"
+          : "Refresh to update";
+    const hint = refreshing
+      ? label
+      : forced
+        ? `Updating in ${secondsLeft}s. Click to refresh now.`
+        : restart
+          ? `${PRODUCT_NAME} ${shellVersion ?? "update"} is ready. Relaunch to install it.`
+          : `New update available${by ? ` (${by})` : ""}. Click to refresh.`;
     return (
-      <Tooltip label={hint} side="top" multiline>
-        <button
-          className="inline-flex h-7 shrink-0 cursor-pointer items-center rounded-control border-none bg-accent px-2.5 text-supporting font-semibold leading-none text-on-accent transition-[background] duration-[var(--dur-micro)] ease-[var(--ease)] hover:bg-accent-hover disabled:cursor-wait disabled:opacity-75 animate-[update-toast-in_var(--dur-lg)_var(--ease)] motion-reduce:animate-none"
+      <Tooltip
+        label={label}
+        side="right"
+        shortcut={refreshing ? undefined : glyphsFor(UPDATE_CHORD)}
+      >
+        <Button
+          variant="primary"
+          size="md"
+          icon={
+            // A plain arrow down. It drops out of its box and lands again
+            // each time the pointer enters.
+            <IconArrowDown size={22} arrowDrop />
+          }
           onClick={refresh}
           disabled={refreshing}
-          role="status"
-          aria-live="polite"
           aria-label={hint}
-        >
-          <span className="[text-box:trim-both_cap_alphabetic]">{label}</span>
-        </button>
+          xstyle={styles.icon}
+        />
       </Tooltip>
     );
   }
 
   if (variant === "pill") {
     return (
-      <button
-        // The pill keeps a squircle at a pill radius on purpose; base.css
-        // exempts rounded-full from its generic squircle rule.
+      <Button
+        variant="primary"
+        size="sm"
         className={
-          "inline-flex h-7 shrink-0 items-center rounded-full [corner-shape:squircle] px-[13px] " +
-          "cursor-pointer border-none bg-accent text-label font-semibold leading-none text-on-accent transition-[background] duration-[var(--dur-micro)] ease-[var(--ease)] hover:bg-accent-hover disabled:cursor-wait disabled:opacity-75 " +
-          "animate-[update-toast-in_var(--dur-lg)_var(--ease)] motion-reduce:animate-none " +
-          // Phone: keep the visible pill compact while a pseudo-element grows
-          // its tap target to the full 44px header row.
-          "phone:[.app-brand_&]:relative phone:[.app-brand_&]:order-3 " +
-          "phone:[.app-brand_&]:h-7 phone:[.app-brand_&]:px-3 phone:[.app-brand_&]:text-supporting " +
-          "phone:[.app-brand_&]:after:absolute phone:[.app-brand_&]:after:inset-x-0 " +
-          "phone:[.app-brand_&]:after:top-1/2 phone:[.app-brand_&]:after:h-11 " +
-          "phone:[.app-brand_&]:after:-translate-y-1/2 phone:[.app-brand_&]:after:content-['']"
+          stylex.props(pillStyles.enter, pillStyles.afterTitle).className
         }
         onClick={refresh}
         disabled={refreshing}
@@ -241,48 +341,60 @@ export function UpdatePill({ addHandler, variant = "card" }: Props) {
               : `A new update is available${by ? ` (${by})` : ""}. Tap to refresh.`
         }
       >
-        <span className="[text-box:trim-both_cap_alphabetic]">
-          {refreshing
-            ? restart
-              ? "Restarting…"
-              : "Refreshing…"
-            : forced
-              ? `Update ${secondsLeft}s`
-              : "Update"}
-        </span>
-      </button>
+        {refreshing ? (
+          restart ? (
+            "Restarting…"
+          ) : (
+            "Refreshing…"
+          )
+        ) : forced ? (
+          <>
+            Update <Seconds value={secondsLeft} />
+          </>
+        ) : (
+          "Update"
+        )}
+      </Button>
     );
   }
 
   return (
     <div className={PERSISTENT_NOTICE_CARD} role="status" aria-live="polite">
-      <div className="flex min-w-0 flex-1 flex-col items-start gap-0.5">
-        <span className="max-w-full truncate text-supporting font-medium leading-[1.3] text-fg">
-          {forced
-            ? `Updating in ${secondsLeft}s…`
-            : restart
-              ? "Update ready"
-              : "New update available"}
+      <div {...stylex.props(pillStyles.copy)}>
+        <span {...sx([pillStyles.line, pillStyles.title], SELECTABLE)}>
+          {forced ? (
+            <>
+              Updating in <Seconds value={secondsLeft} />…
+            </>
+          ) : restart ? (
+            "Update ready"
+          ) : (
+            "New update available"
+          )}
         </span>
         {detail && (
           <Tooltip label={detail} side="top" multiline>
-            <span className="max-w-full truncate text-meta font-medium leading-[1.3] text-dim">
+            <span {...stylex.props(pillStyles.line, pillStyles.detail)}>
               {detail}
             </span>
           </Tooltip>
         )}
       </div>
-      <div className="flex shrink-0 items-center gap-1">
-        <button
-          className={
-            "inline-flex h-7 items-center rounded-control px-3 cursor-pointer border-none bg-accent text-supporting font-semibold leading-none text-on-accent transition-[background] duration-[var(--dur-micro)] ease-[var(--ease)] hover:bg-accent-hover disabled:cursor-wait disabled:opacity-75"
-          }
+      <div {...stylex.props(pillStyles.actions)}>
+        <Button
+          variant="primary"
+          size="sm"
           onClick={refresh}
           disabled={refreshing}
         >
-          <span className="[text-box:trim-both_cap_alphabetic]">{action}</span>
-        </button>
+          {action}
+        </Button>
       </div>
     </div>
   );
+}
+
+/** A countdown's seconds, at one width whatever the figure. */
+function Seconds({ value }: { value: number | null }) {
+  return <span {...stylex.props(pillStyles.seconds)}>{value}s</span>;
 }

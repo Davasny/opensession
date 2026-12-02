@@ -1,4 +1,5 @@
 import React from "react";
+import * as stylex from "@stylexjs/stylex";
 import type { Route } from "../lib/app-route";
 import type { useAppRoute } from "../hooks/useAppRoute";
 import { resolveWorkspaceApi } from "../lib/api";
@@ -11,7 +12,8 @@ import type {
 } from "../lib/types";
 import { PrPanel } from "./PrPanel";
 import { PhoneTopBarAction } from "../ui/top-bar";
-import { IconChevronLeft } from "./icons";
+import { color, geometry, media } from "../ui/tokens.stylex";
+import { IconChevronLeft, IconPullRequest } from "./icons";
 
 interface Props {
   onBack?: () => void;
@@ -51,7 +53,7 @@ export function PrQueuePreview({
       )[0] || null;
 
   return (
-    <div className="h-full min-h-0 bg-surface phone:pt-[env(safe-area-inset-top,0px)]">
+    <div {...stylex.props(styles.pane)}>
       <PrPanel
         onOpenPr={onOpenPr}
         sessionId={session?.id || ""}
@@ -92,7 +94,11 @@ export function PrRoutePreview({
   if (route.branch === undefined) {
     // Number-only links wait for the app's workspace resolver before previewing.
     return missing ? (
-      <EmptyState>{`${repoLabel(route.repo)} has no pull request #${route.number}.`}</EmptyState>
+      <EmptyState
+        placement="page"
+        icon={<IconPullRequest size={22} />}
+        title="Pull request not found"
+      >{`${repoLabel(route.repo)} has no pull request #${route.number}.`}</EmptyState>
     ) : (
       <LoadingState>{`Opening #${route.number}…`}</LoadingState>
     );
@@ -118,3 +124,13 @@ export function PrRoutePreview({
     />
   );
 }
+
+const styles = stylex.create({
+  /** The PR fills the pane; on a phone it clears the safe area itself. */
+  pane: {
+    height: "100%",
+    minHeight: 0,
+    backgroundColor: color.page,
+    paddingTop: { default: null, [media.phone]: geometry.headerSafeTop },
+  },
+});

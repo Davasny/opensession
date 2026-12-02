@@ -7,6 +7,9 @@ import React, {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
+import { markdownStyles } from "../lib/markdown-classes";
+import * as stylex from "@stylexjs/stylex";
+import { a11y } from "../ui/visually-hidden";
 import { parsePatchFiles } from "@pierre/diffs";
 import { EditProvider, FileDiff } from "@pierre/diffs/react";
 import type {
@@ -33,7 +36,6 @@ import { stripHtmlComments } from "../lib/pr-prompts";
 import {
   IconArrowUpRight,
   IconArrowUpToLine,
-  IconCheck,
   IconCheckCircle,
   IconCheckCircleFilled,
   IconChevronRight,
@@ -57,11 +59,15 @@ import { diffFilesFromNewText } from "../lib/diff-expand";
 import { noAutofill } from "../lib/composer-autofill";
 import { Tooltip } from "../ui/tooltip";
 import { Button } from "../ui/button";
+import { Textarea } from "../ui/input";
+import { ListRow } from "../ui/list-row";
+import { Dot } from "../ui/status";
 import { Checkbox } from "../ui/checkbox";
 import { useResolvedTheme } from "./CodeHighlight";
 import { Spinner } from "../ui/spinner";
-import { EmptyState } from "../ui/state";
+import { EmptyState, InlineAlert, ListSkeleton } from "../ui/state";
 import { Menu, MENU_ICON } from "../ui/menu";
+import { useConfirm } from "../ui/confirm";
 import { toast } from "../ui/toast";
 import { errorMessage } from "../lib/error-message";
 import { useStickyEdges } from "../hooks/useStickyEdges";
@@ -69,76 +75,50 @@ import { useDiffScrollMemory } from "../hooks/useDiffScrollMemory";
 import { UserAvatar } from "./UserAvatar";
 import { ExtBadge, fileExt } from "./lang-marks";
 import { cn } from "../ui/cn";
+import { SELECTABLE } from "../ui/dialog-styles";
 import { useIsPhone } from "../hooks/useIsPhone";
 import { PhoneDiffCommentComposer } from "./PhoneDiffCommentComposer";
 import {
-  DIFF_SURFACE_STYLE,
-  PHONE_SEPARATOR_CSS,
+  diffSurfaceStyle,
+  DIFF_SCROLLBAR_CSS,
+  FLAT_SEPARATOR_CSS,
   diffAppearanceOptions,
 } from "../lib/commentable-diff-appearance";
 import { ensureDiffLanguages } from "../lib/diff-languages";
+import { useDiffHighlighterReady } from "../lib/diff-highlighter";
+import { focusStyles } from "../ui/focus-styles";
+import { reviewRow } from "../lib/review-row";
+import {
+  diffHeaderMarker,
+  diffQuery,
+  reviewColor,
+  reviewFont,
+  reviewSize,
+} from "../lib/review.stylex";
+import {
+  color,
+  controlHeight,
+  corner,
+  leading,
+  media,
+  motion,
+  radius,
+  shadow,
+  space,
+  stroke,
+  text,
+  weight,
+} from "../ui/tokens.stylex";
 
-/* The +/− counts. DiffPanel's summary strip carries the same pair, and the two
-   must read alike. */
-const DIFF_ADD = "font-semibold text-green";
-const DIFF_DEL = "font-semibold text-red";
+/* The +/− counts (`styles.add`, `styles.del`). DiffPanel's summary strip
+   carries the same pair, and the two must read alike.
 
-/* Review joins each filename and its code in one inset well. Sidebar Changes
-   keeps its sticky filename and code as separate surfaces. */
-const FILE_ROW = "min-w-0 max-w-full";
-const FILE_HEADER =
-  "group relative flex min-h-9 w-full min-w-0 items-center gap-1.5 overflow-clip rounded-md px-2 text-left text-fg hover:bg-hover phone:min-h-11 phone:px-2.5";
-// `selectable` opts the code back into text selection: the body rule turns it
-// off app-wide, and the diff's shadow root inherits it from this host.
-const FILE_BODY =
-  "selectable relative z-0 mt-1.5 max-w-full overflow-clip rounded-lg phone:rounded-none";
-// Sidebar Changes still pins filenames. Its canvas fill masks passing code;
-// the filename row draws its own edge only while pinned.
-const STICKY_FILE_HEADER =
-  "sticky top-[calc(var(--review-file-header-top,0px)-1px)] z-[6] bg-surface";
-const STICKY_FILE_HEADER_SURFACE =
-  "rounded-md bg-surface group-data-[stuck]:shadow-[inset_0_0_0_1px_var(--border),inset_0_-1px_0_var(--divider)]";
-
-/* The phone header's folder part: shrinks first and loses its start, so a
-   deep path reads "…/src/" while the filename after it stays whole. */
-const PHONE_FILE_DIR =
-  "min-w-0 shrink overflow-hidden text-ellipsis text-faint [direction:rtl]";
-
-const FILE_TOGGLE =
-  "focus-ring flex min-w-0 cursor-pointer items-center gap-2 self-stretch border-none bg-transparent p-0 text-left text-fg";
-
-/* Revealed on row hover but always occupying its space (opacity, not display),
-   so nothing can shift under the pointer. Focus reveals it too — hover cannot
-   be the only way to reach a control. */
-const REVEAL =
-  "pointer-events-none opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100";
-const REVEALED = "pointer-events-auto opacity-100";
-/* The edit action sits directly after the filename and always reserves its
-   space, so revealing it cannot shift the rest of the row. */
-const INLINE_ACTION =
-  "inline-flex shrink-0 items-center justify-center rounded-md border-none bg-transparent transition-[color,background,opacity]";
-/* The discard action overlays the stats at the row's trailing edge. No cursor
-   here on purpose: the in-flight state wants `cursor-default`, and two cursor
-   utilities on one element resolve by Tailwind's output order, not by which
-   was written last. */
-const ROW_ACTION =
-  "absolute top-1/2 inline-flex -translate-y-1/2 items-center justify-center rounded-md border-none bg-transparent transition-[color,background,opacity]";
-
-/* The comment card and the pending-comment card share their surface. */
-const CARD = "mx-2 my-1.5 flex flex-col rounded-md bg-panel font-sans";
-const CARD_INPUT =
-  "resize-y rounded-md border border-line-strong bg-raised px-2.5 py-2 font-sans text-label leading-[1.45] text-fg outline-none focus:border-accent";
-
-/* The "Organizing files…" / "AI organized" note, left of the toolbar's actions. */
-const GROUPS_NOTE =
-  "mr-auto flex items-center gap-[7px] text-label text-faint phone:hidden @max-[540px]:hidden";
-
-/* A changed image, shown as the actual picture. Checkerboard backing so
-   transparency reads as transparency rather than as white. */
-const IMAGE_CELL = "m-0 max-w-[min(480px,100%)] min-w-0 flex-[0_1_auto]";
-const IMAGE =
-  "block max-h-[360px] max-w-full rounded-md border border-line bg-[repeating-conic-gradient(rgba(128,128,128,0.18)_0%_25%,transparent_0%_50%)] bg-[length:16px_16px]";
-const IMAGE_CAPTION = "mt-1 text-meta text-dim";
+   Review joins each filename and its code in one inset well. Sidebar Changes
+   keeps its sticky filename and code as separate surfaces; there the filename
+   row's canvas fill masks passing code, and the row draws its own edge only
+   while pinned. Flush files fill the panel's width: a square filename row
+   lined up with the panel's toolbar, its code directly under it, and a
+   hairline between files. */
 
 let editModulePromise: Promise<typeof import("@pierre/diffs/edit")> | null =
   null;
@@ -269,6 +249,7 @@ export function CommentableDiff({ patch, options }: Props) {
     visibleFileOrder,
     fileActions,
     stickyFileHeaders = false,
+    flush = false,
     viewedFiles,
     changedFiles,
     onToggleViewed,
@@ -277,6 +258,8 @@ export function CommentableDiff({ patch, options }: Props) {
   const isPhone = useIsPhone();
   const resolvedTheme = useResolvedTheme();
   const theme = codeTheme === "system" ? resolvedTheme : codeTheme;
+  const surfaceStyle = diffSurfaceStyle(theme, resolvedTheme);
+  const highlighterReady = useDiffHighlighterReady(theme);
   // Parse once per patch and visible order, not once per render: a fresh parse
   // hands every FileDiff a new object, and FileDiff then redraws the whole
   // file, which on a phone throws the reader's scroll position. The compiler
@@ -383,55 +366,31 @@ export function CommentableDiff({ patch, options }: Props) {
     return resolved.length >= 2 ? resolved : null;
   })();
 
-  // Discard is destructive + irreversible, so it's a two-click arm/confirm:
-  // the first click arms a row (button flips to "Discard changes?"), the second
-  // within 4s performs it. `discarding` disables the row while the request runs.
-  const [armed, setArmed] = useState<string | null>(null);
+  // Discard is destructive and irreversible, so the file menu's Discard asks
+  // first. `discarding` disables that row while the request runs.
+  const [confirm, confirmDialog] = useConfirm();
   const [discarding, setDiscarding] = useState<string | null>(null);
-  const disarmTimer = useRef<ReturnType<typeof setTimeout> | undefined>(
-    undefined,
-  );
-  const disarm = () => {
-    clearTimeout(disarmTimer.current);
-    setArmed(null);
-  };
-  const handleDiscard = async (file: FileDiffMetadata) => {
+  const discardFile = async (file: FileDiffMetadata) => {
     if (!onDiscard) return;
-    const key = file.name;
-    if (armed !== key) {
-      setArmed(key);
-      clearTimeout(disarmTimer.current);
-      disarmTimer.current = setTimeout(() => setArmed(null), 4000);
-      return;
-    }
-    clearTimeout(disarmTimer.current);
-    setArmed(null);
-    setDiscarding(key);
+    setDiscarding(file.name);
     await (async () => {
       await onDiscard(file.name, file.prevName);
     })().finally(async () => {
       setDiscarding(null);
     });
   };
-  useEffect(() => () => clearTimeout(disarmTimer.current), []);
+  const askDiscard = (file: FileDiffMetadata, base: string) =>
+    confirm({
+      title: `Discard changes to ${base}?`,
+      description: "The file goes back to how it was. This can’t be undone.",
+      confirmLabel: "Discard",
+      destructive: true,
+      onConfirm: () => void discardFile(file),
+    });
 
-  // Copying the path is the reliable way to get it out of the diff — text
-  // selection breaks wherever the surrounding surface sets user-select: none.
-  const [copied, setCopied] = useState<string | null>(null);
   const [stickyRoot, setStickyRoot] = useState<HTMLDivElement | null>(null);
   useStickyEdges(stickyRoot, stickyFileHeaders);
   useDiffScrollMemory(stickyRoot, expansionKey);
-  const copiedTimer = useRef<ReturnType<typeof setTimeout> | undefined>(
-    undefined,
-  );
-  const copyPath = (path: string) => {
-    copyToClipboard(path, () => {
-      setCopied(path);
-      clearTimeout(copiedTimer.current);
-      copiedTimer.current = setTimeout(() => setCopied(null), 1400);
-    });
-  };
-  useEffect(() => () => clearTimeout(copiedTimer.current), []);
 
   const copyMenuValue = (value: string, message: string) => {
     copyToClipboard(value, () => toast(message));
@@ -578,27 +537,26 @@ export function CommentableDiff({ patch, options }: Props) {
         : `lines ${comment.startLine}–${comment.endLine}`;
     return (
       <div
-        className={`${CARD} gap-1.5 border border-l-[3px] border-line-strong border-l-accent px-2.5 py-[9px]`}
+        {...stylex.props(styles.card, styles.pending)}
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between gap-2">
-          <span className="text-meta text-faint">
+        <div {...stylex.props(styles.pendingHead)}>
+          <span {...stylex.props(styles.meta)}>
             {comment.path} · {lineLabel}
             {comment.side === "deletions" ? " (removed)" : ""}
           </span>
           {onRemovePending && (
-            <button
-              className="cursor-pointer border-none bg-transparent px-1 py-0.5 text-meta text-faint hover:text-red"
+            <Button
+              variant="ghost"
+              size="sm"
               onClick={() => onRemovePending(comment.id)}
               title="Remove this pending comment"
             >
               Remove
-            </button>
+            </Button>
           )}
         </div>
-        <div className="text-label leading-[1.45] whitespace-pre-wrap text-fg [overflow-wrap:anywhere]">
-          {comment.text}
-        </div>
+        <div {...stylex.props(styles.pendingText)}>{comment.text}</div>
       </div>
     );
   };
@@ -670,6 +628,19 @@ export function CommentableDiff({ patch, options }: Props) {
   if (files.length === 0) {
     return <EmptyState>Nothing to display</EmptyState>;
   }
+  // An open file draws nothing until the highlighter is attached, then its
+  // body lands at full height and pushes every file under it down. Hold the
+  // list back until then so it arrives once, at its final size
+  // (lib/diff-highlighter.ts). A list of closed headers has nothing to wait for.
+  if (!highlighterReady && mountRank.size > 0) {
+    return (
+      <ListSkeleton
+        variant="rows"
+        rows={Math.min(files.length, 8)}
+        label="Loading changes"
+      />
+    );
+  }
 
   const renderFile = (file: FileDiffMetadata, i: number) => {
     const pend = pendingByFile.get(file.name) || NO_ANNOTATIONS;
@@ -693,6 +664,7 @@ export function CommentableDiff({ patch, options }: Props) {
     const dir = slash >= 0 ? file.name.slice(0, slash) : "";
     const base = slash >= 0 ? file.name.slice(slash + 1) : file.name;
     const fileUrl = fileActions?.url(file) ?? null;
+    const canDiscard = !!onDiscard && !isEditing;
     const annotations: DiffLineAnnotation<Meta>[] =
       isDraftFile && !isPhone
         ? [
@@ -708,29 +680,33 @@ export function CommentableDiff({ patch, options }: Props) {
 
     return (
       <div
-        className={cn(
-          FILE_ROW,
-          !stickyFileHeaders &&
-            "mx-2 overflow-clip rounded-lg border border-[var(--review-file-border)]",
+        {...stylex.props(
+          styles.fileRow,
+          flush ? styles.fileRowFlush : !stickyFileHeaders && styles.fileWell,
         )}
         key={`${file.name}-${i}`}
         data-diff-file={file.name}
-        style={stickyFileHeaders ? undefined : DIFF_SURFACE_STYLE[theme]}
+        style={stickyFileHeaders ? undefined : surfaceStyle}
       >
         <div
-          className={`group ${stickyFileHeaders ? STICKY_FILE_HEADER : ""}`}
+          {...stylex.props(
+            diffHeaderMarker,
+            stickyFileHeaders && styles.stickyHeader,
+          )}
           data-sticky-edge={stickyFileHeaders ? "" : undefined}
         >
           <div
             // `diff-file-header` is a DOM hook, not styling — no rule reaches it
             // any more: PrPanel's Files card finds this row by that class to
             // scroll to and expand a file (`el.querySelector(".diff-file-header")`).
-            className={cn(
-              FILE_HEADER,
-              stickyFileHeaders
-                ? STICKY_FILE_HEADER_SURFACE
-                : "w-auto rounded-none bg-[var(--review-file-header-bg)] hover:bg-[var(--review-file-header-hover)]",
-              !isEditing && "cursor-pointer",
+            {...stylex.props(
+              styles.fileHeader,
+              flush
+                ? styles.fileHeaderFlush
+                : stickyFileHeaders
+                  ? styles.fileHeaderSticky
+                  : styles.fileHeaderWell,
+              !isEditing && styles.pointer,
             )}
             // The whole row toggles the file, not just the chevron and name.
             // The toggle button stays the keyboard and accessibility target;
@@ -744,107 +720,70 @@ export function CommentableDiff({ patch, options }: Props) {
                 )
               )
                 return;
-              disarm();
               toggle(file.name);
             }}
           >
-            <button
-              type="button"
-              className={`diff-file-header ${FILE_TOGGLE}`}
+            <ListRow
+              variant="bare"
+              className="diff-file-header"
+              xstyle={[reviewRow.row, styles.fileToggle, focusStyles.ringInset]}
               aria-expanded={isOpen}
-              onClick={() => {
-                disarm();
-                toggle(file.name);
-              }}
+              onClick={() => toggle(file.name)}
             >
               <IconChevronRight
-                size={16}
-                className={`shrink-0 text-faint transition-transform ${isOpen ? "rotate-90" : ""}`}
+                size={20}
+                {...stylex.props(styles.chevron, isOpen && styles.chevronOpen)}
               />
               {isPhone ? (
                 // GitHub's phone header: one path, trimmed from the start so
                 // the filename at its end always stays readable.
-                <span className="flex min-w-0 items-baseline whitespace-nowrap text-label">
+                <span {...stylex.props(styles.phonePath)}>
                   {dir && (
-                    <span className={PHONE_FILE_DIR}>
+                    <span {...stylex.props(styles.phoneDir)}>
                       <bdi>{dir}/</bdi>
                     </span>
                   )}
-                  <span className="shrink-0 font-semibold text-fg">{base}</span>
+                  <span {...stylex.props(styles.fileName)}>{base}</span>
                 </span>
               ) : (
                 <>
-                  <span className="flex size-5 shrink-0 items-center justify-center text-dim">
+                  <span {...stylex.props(styles.fileGlyph)}>
                     {fileExt(base) ? (
                       <ExtBadge name={base} size={14} />
                     ) : (
-                      <IconFile size={17} />
+                      <IconFile size={20} />
                     )}
                   </span>
-                  <span className="flex min-w-0 items-center gap-2 overflow-x-auto whitespace-nowrap text-label">
-                    <span className="shrink-0 font-semibold text-fg">
-                      {base}
-                    </span>
-                    {dir && <span className="shrink-0 text-faint">{dir}</span>}
+                  {/* Swipe-scrollable for a long path, without drawing a
+                      scrollbar under the file name where the platform has one. */}
+                  <span {...stylex.props(styles.path)}>
+                    <span {...stylex.props(styles.fileName)}>{base}</span>
+                    {dir && <span {...stylex.props(styles.dir)}>{dir}</span>}
                   </span>
                 </>
               )}
-            </button>
-            {editable && !isEditing && !(isPhone && fileActions) && (
-              <Tooltip label="Edit file in place">
-                <button
-                  type="button"
-                  className={`${INLINE_ACTION} ${REVEAL} cursor-pointer p-[3px] text-faint hover:bg-hover hover:text-fg phone:pointer-events-auto phone:opacity-100`}
-                  aria-label="Edit this file in place"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    void startEdit(file);
-                  }}
-                >
-                  <IconPencil size={16} />
-                </button>
-              </Tooltip>
-            )}
-            <Tooltip label={copied === file.name ? "Copied" : "Copy path"}>
-              <Button
-                variant="ghost"
-                size="sm"
-                className={`phone:hidden ${copied === file.name ? "text-green" : "text-faint"}`}
-                aria-label={`Copy path ${file.name}`}
-                icon={
-                  copied === file.name ? (
-                    <IconCheck size={18} />
-                  ) : (
-                    <IconCopy size={18} />
-                  )
-                }
-                onClick={() => copyPath(file.name)}
-              />
-            </Tooltip>
+            </ListRow>
             {pend.length > 0 && (
-              <span className="inline-flex shrink-0 items-center gap-[3px] font-sans text-meta text-faint before:text-meta before:content-['💬']">
+              <span {...stylex.props(styles.headerMeta, styles.pendingCount)}>
                 {pend.length}
               </span>
             )}
             {resolved.length > 0 && (
-              <span className="shrink-0 font-sans text-meta text-faint phone:hidden">
+              <span {...stylex.props(styles.headerMeta, styles.desktopOnly)}>
                 {resolved.length} resolved
               </span>
             )}
             {isEditing && (
               <span
-                className="ml-auto inline-flex shrink-0 items-center gap-1.5"
+                {...stylex.props(styles.editActions)}
                 onClick={(e) => e.stopPropagation()}
               >
                 {editError && (
-                  <span className="max-w-[260px] overflow-hidden text-ellipsis whitespace-nowrap text-label text-red">
-                    {editError}
-                  </span>
+                  <span {...stylex.props(styles.editError)}>{editError}</span>
                 )}
                 <Button
-                  variant="soft"
+                  variant="ghost"
                   size="sm"
-                  className="min-h-0 px-2.5 py-[3px] text-xs font-normal"
                   onClick={cancelEdit}
                   disabled={savingEdit}
                 >
@@ -853,7 +792,6 @@ export function CommentableDiff({ patch, options }: Props) {
                 <Button
                   variant="primary"
                   size="sm"
-                  className="min-h-0 px-2.5 py-[3px] text-xs font-medium shadow-none"
                   onClick={saveEdit}
                   disabled={savingEdit}
                 >
@@ -861,99 +799,74 @@ export function CommentableDiff({ patch, options }: Props) {
                 </Button>
               </span>
             )}
-            {onDiscard && (
-              <Tooltip
-                label={
-                  discarding === file.name
-                    ? "Discarding…"
-                    : armed === file.name
-                      ? "Click again to discard"
-                      : "Discard changes"
-                }
-              >
-                <button
-                  type="button"
-                  data-discard
-                  className={`${ROW_ACTION} right-2 p-0.5 ${
-                    discarding === file.name
-                      ? `${REVEALED} cursor-default text-faint`
-                      : armed === file.name
-                        ? `${REVEALED} cursor-pointer text-red`
-                        : `${REVEAL} cursor-pointer text-faint hover:bg-hover hover:text-red`
-                  }`}
-                  disabled={discarding === file.name}
-                  aria-label="Discard this file's changes (reset to base)"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    handleDiscard(file);
-                  }}
-                >
-                  <IconUndo size={20} />
-                </button>
-              </Tooltip>
-            )}
-            {/* Change counts stay pinned right, before the review state and menu. */}
             {/* Phone moves the counts into the file menu, so the path keeps
                 the row; the spacer keeps the trailing controls right. */}
-            {isPhone && <span className="ml-auto" />}
-            {showFileStats && !isPhone && (
-              <span
-                className={`ml-auto flex shrink-0 gap-1.5 text-meta ${
-                  isEditing ? "hidden" : ""
-                } ${
-                  onDiscard
-                    ? "group-hover:invisible [[data-discard]:focus-visible~&]:invisible"
-                    : ""
-                } ${armed === file.name || discarding === file.name ? "invisible" : ""}`}
-              >
-                {s.add > 0 && <span className={DIFF_ADD}>+{s.add}</span>}
-                {s.del > 0 && <span className={DIFF_DEL}>−{s.del}</span>}
+            {isPhone && <span {...stylex.props(styles.end)} />}
+            {showFileStats && !isPhone && !isEditing && (
+              <span {...stylex.props(styles.end, styles.fileStats)}>
+                {s.add > 0 && (
+                  <span {...stylex.props(styles.add)}>+{s.add}</span>
+                )}
+                {s.del > 0 && (
+                  <span {...stylex.props(styles.del)}>−{s.del}</span>
+                )}
               </span>
             )}
             {viewedEnabled && isPhone && (
-              <button
-                type="button"
+              <Button
+                variant="ghost"
                 role="checkbox"
                 aria-checked={isViewed}
                 aria-label={`Reviewed ${base}`}
-                className={cn(
-                  "focus-ring inline-flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-full border-none bg-transparent p-0",
-                  isViewed ? "text-green" : "text-faint",
-                )}
+                icon={
+                  isViewed ? (
+                    <IconCheckCircleFilled
+                      size={22}
+                      {...stylex.props(styles.green)}
+                    />
+                  ) : (
+                    <IconCheckCircle
+                      size={22}
+                      {...stylex.props(styles.faint)}
+                    />
+                  )
+                }
                 onClick={(e) => {
                   e.stopPropagation();
                   toggleViewed(file);
                 }}
-              >
-                {isViewed ? (
-                  <IconCheckCircleFilled size={22} />
-                ) : (
-                  <IconCheckCircle size={22} />
-                )}
-              </button>
+              />
             )}
-            {viewedEnabled && !isPhone && (
+            {viewedEnabled && !isPhone && !isEditing && (
               <label
-                className={`inline-flex shrink-0 cursor-pointer items-center gap-[5px] pl-1 font-sans text-label select-none phone:size-11 phone:justify-center phone:pl-0 ${
-                  isViewed ? "text-dim" : "text-faint"
-                }`}
+                {...stylex.props(
+                  styles.viewed,
+                  isViewed ? styles.dim : styles.faint,
+                )}
                 onClick={(e) => e.stopPropagation()}
               >
                 <Checkbox
                   checked={isViewed}
                   onCheckedChange={() => toggleViewed(file)}
                 />
-                <span className="phone:sr-only">Reviewed</span>
+                <span {...stylex.props(isPhone && a11y.visuallyHidden)}>
+                  Reviewed
+                </span>
               </label>
             )}
             {viewedEnabled && isChanged && (
               <Tooltip label="You reviewed this file before later commits changed it">
-                <span className="shrink-0 font-sans text-meta text-yellow phone:sr-only">
+                <span
+                  {...stylex.props(
+                    styles.changedSince,
+                    isPhone && a11y.visuallyHidden,
+                  )}
+                >
                   Changed since review
                 </span>
               </Tooltip>
             )}
-            {fileActions && (
+            {(fileActions || canDiscard || (editable && !isEditing)) && (
               <Menu.Root>
                 <Tooltip label="File actions">
                   <Menu.Trigger
@@ -961,26 +874,29 @@ export function CommentableDiff({ patch, options }: Props) {
                       <Button
                         variant="ghost"
                         size="sm"
-                        className="phone:size-11"
                         aria-label={`File actions for ${file.name}`}
-                        icon={<IconDotsHorizontal size={18} />}
+                        icon={<IconDotsHorizontal size={20} />}
                       />
                     }
                   />
                 </Tooltip>
-                <Menu.Popup align="end" className="min-w-[230px]">
+                <Menu.Popup align="end" xstyle={styles.menuWide}>
                   {isPhone && showFileStats && (s.add > 0 || s.del > 0) && (
-                    <div className="flex gap-1.5 px-2.5 pt-1.5 pb-1 text-meta tabular-nums">
-                      {s.add > 0 && <span className={DIFF_ADD}>+{s.add}</span>}
-                      {s.del > 0 && <span className={DIFF_DEL}>−{s.del}</span>}
-                      <span className="text-faint">
+                    <div {...stylex.props(styles.menuStats)}>
+                      {s.add > 0 && (
+                        <span {...stylex.props(styles.add)}>+{s.add}</span>
+                      )}
+                      {s.del > 0 && (
+                        <span {...stylex.props(styles.del)}>−{s.del}</span>
+                      )}
+                      <span {...stylex.props(styles.faint)}>
                         line{s.add + s.del === 1 ? "" : "s"} changed
                       </span>
                     </div>
                   )}
-                  {isPhone && editable && !isEditing && (
+                  {editable && !isEditing && (
                     <Menu.Item onClick={() => void startEdit(file)}>
-                      <IconPencil size={18} className={MENU_ICON} />
+                      <IconPencil size={20} className={MENU_ICON} />
                       Edit file in place
                     </Menu.Item>
                   )}
@@ -991,9 +907,9 @@ export function CommentableDiff({ patch, options }: Props) {
                           window.open(fileUrl, "_blank", "noopener,noreferrer")
                         }
                       >
-                        <IconArrowUpRight size={18} className={MENU_ICON} />
-                        <span className="min-w-0 flex-1 truncate">
-                          Open file on {fileActions.providerName}
+                        <IconArrowUpRight size={20} className={MENU_ICON} />
+                        <span {...stylex.props(styles.menuLabel)}>
+                          Open file on {fileActions?.providerName}
                         </span>
                       </Menu.Item>
                       <Menu.Item
@@ -1001,8 +917,8 @@ export function CommentableDiff({ patch, options }: Props) {
                           copyMenuValue(fileUrl, "File link copied")
                         }
                       >
-                        <IconLink size={18} className={MENU_ICON} />
-                        <span className="min-w-0 flex-1 truncate">
+                        <IconLink size={20} className={MENU_ICON} />
+                        <span {...stylex.props(styles.menuLabel)}>
                           Copy link to file
                         </span>
                       </Menu.Item>
@@ -1012,29 +928,44 @@ export function CommentableDiff({ patch, options }: Props) {
                   <Menu.Item
                     onClick={() => copyMenuValue(file.name, "File path copied")}
                   >
-                    <IconCopy size={18} className={MENU_ICON} />
-                    <span className="min-w-0 flex-1 truncate">
+                    <IconCopy size={20} className={MENU_ICON} />
+                    <span {...stylex.props(styles.menuLabel)}>
                       Copy full path
                     </span>
                   </Menu.Item>
                   <Menu.Item
                     onClick={() => copyMenuValue(base, "Filename copied")}
                   >
-                    <IconCopy size={18} className={MENU_ICON} />
-                    <span className="min-w-0 flex-1 truncate">
+                    <IconCopy size={20} className={MENU_ICON} />
+                    <span {...stylex.props(styles.menuLabel)}>
                       Copy filename
                     </span>
                   </Menu.Item>
-                  {fileActions.loadContents &&
+                  {fileActions?.loadContents &&
                     file.type !== "deleted" &&
                     !IMAGE_EXT.test(file.name) && (
                       <Menu.Item onClick={() => void copyFileContents(file)}>
-                        <IconCopy size={18} className={MENU_ICON} />
-                        <span className="min-w-0 flex-1 truncate">
+                        <IconCopy size={20} className={MENU_ICON} />
+                        <span {...stylex.props(styles.menuLabel)}>
                           Copy file contents
                         </span>
                       </Menu.Item>
                     )}
+                  {canDiscard && (
+                    <>
+                      <Menu.Separator />
+                      <Menu.Item
+                        tone="danger"
+                        disabled={discarding === file.name}
+                        onClick={() => askDiscard(file, base)}
+                      >
+                        <IconUndo size={20} />
+                        {discarding === file.name
+                          ? "Discarding…"
+                          : "Discard changes"}
+                      </Menu.Item>
+                    </>
+                  )}
                 </Menu.Popup>
               </Menu.Root>
             )}
@@ -1042,8 +973,17 @@ export function CommentableDiff({ patch, options }: Props) {
         </div>
         {(isOpen || resolved.length > 0) && (
           <div
-            className={cn(FILE_BODY, !stickyFileHeaders && "mt-0 rounded-none")}
-            style={DIFF_SURFACE_STYLE[theme]}
+            // `selectable` opts the code back into text selection: the body
+            // rule turns it off app-wide, and the diff's shadow root
+            // inherits it from this host.
+            className={cn(
+              SELECTABLE,
+              stylex.props(
+                styles.fileBody,
+                (flush || !stickyFileHeaders) && styles.fileBodyJoined,
+              ).className,
+            )}
+            style={surfaceStyle}
           >
             {isOpen &&
               (imageSrcs && IMAGE_EXT.test(file.name) ? (
@@ -1054,6 +994,7 @@ export function CommentableDiff({ patch, options }: Props) {
                   file={file}
                   fileIndex={i}
                   theme={theme}
+                  surfaceStyle={surfaceStyle}
                   diffStyle={diffStyle}
                   wrapLines={wrapLines}
                   structuralHighlighting={structuralHighlighting}
@@ -1064,11 +1005,11 @@ export function CommentableDiff({ patch, options }: Props) {
                   editing={isEditing}
                   createEditor={isEditing ? createEditor : undefined}
                   loadDiffFiles={isEditing ? loadDiffFiles : loadContextFiles}
-                  phone={isPhone}
+                  flatSeparators={isPhone || flush}
                 />
               ))}
             {resolved.length > 0 && (
-              <div className="flex flex-col gap-1.5 border-t border-divider-soft bg-raised p-2">
+              <div {...stylex.props(styles.resolvedList)}>
                 {resolved.map((thread) => (
                   <ResolvedReviewThread
                     key={thread.id}
@@ -1088,21 +1029,20 @@ export function CommentableDiff({ patch, options }: Props) {
   const controls = (
     <>
       {showGroupsStatus && groupsLoading && (
-        <span className={GROUPS_NOTE} role="status">
-          <Spinner className="text-faint" />
+        <span {...stylex.props(styles.groupsNote)} role="status">
+          <Spinner xstyle={styles.faint} />
           Organizing files…
         </span>
       )}
       {showGroupsStatus && !groupsLoading && groupedFiles && (
-        <span
-          className={`${GROUPS_NOTE} before:size-[5px] before:rounded-full before:bg-accent before:content-['']`}
-        >
+        <span {...stylex.props(styles.groupsNote)}>
+          <Dot tone="accent" size="sm" />
           {groupsSource === "ai" ? "AI organized" : "Grouped by file type"}
         </span>
       )}
       {viewedEnabled && showViewedProgress && (
         <span
-          className="flex items-center gap-1 text-meta text-faint tabular-nums"
+          {...stylex.props(styles.viewedCount)}
           aria-label={`${viewedCount} of ${files.length} files viewed`}
         >
           <IconEye size={20} />
@@ -1117,7 +1057,7 @@ export function CommentableDiff({ patch, options }: Props) {
             icon={
               <IconArrowUpToLine
                 size={20}
-                className={allOpen ? undefined : "rotate-180"}
+                {...stylex.props(!allOpen && styles.flipped)}
               />
             }
             aria-label={allOpen ? "Collapse all" : "Expand all"}
@@ -1131,8 +1071,12 @@ export function CommentableDiff({ patch, options }: Props) {
   return (
     <div
       ref={setStickyRoot}
-      className={cn("flex flex-col", stickyFileHeaders ? "gap-2.5" : "gap-4")}
+      {...stylex.props(
+        styles.stack,
+        flush ? styles.gap0 : stickyFileHeaders ? styles.gap10 : styles.gap16,
+      )}
     >
+      {confirmDialog}
       {isPhone && draft && files[draft.fileIndex] && (
         <PhoneDiffCommentComposer
           draft={draft}
@@ -1148,12 +1092,17 @@ export function CommentableDiff({ patch, options }: Props) {
         />
       )}
       {confirmation && (
-        <div className="rounded-md bg-green-soft px-3 py-1.5 text-label font-semibold text-green">
+        <div
+          {...stylex.props(
+            styles.confirmation,
+            flush && styles.confirmationFlush,
+          )}
+        >
           {confirmation}
         </div>
       )}
       {controlsTarget === undefined ? (
-        <div className="-mb-1 flex items-center justify-end">{controls}</div>
+        <div {...stylex.props(styles.controls)}>{controls}</div>
       ) : controlsTarget ? (
         createPortal(controls, controlsTarget)
       ) : null}
@@ -1172,12 +1121,20 @@ export function CommentableDiff({ patch, options }: Props) {
               // Group headers are deliberately quieter than file rows: they
               // give scan structure without competing with filenames.
               <section
-                className="flex flex-col gap-[7px] [section+&]:mt-1"
+                {...stylex.props(
+                  styles.stack,
+                  flush ? styles.gap0 : styles.group,
+                )}
                 key={groupKey}
               >
-                <button
-                  type="button"
-                  className="flex w-full cursor-pointer items-center gap-[7px] border-none bg-transparent px-[3px] py-1 text-left font-sans text-dim hover:text-fg"
+                <ListRow
+                  variant="bare"
+                  xstyle={[
+                    reviewRow.row,
+                    styles.groupRow,
+                    flush && styles.groupRowFlush,
+                    focusStyles.ringInset,
+                  ]}
                   data-diff-group-files={JSON.stringify(
                     group.indices.map((index) => files[index].name),
                   )}
@@ -1185,31 +1142,39 @@ export function CommentableDiff({ patch, options }: Props) {
                   onClick={() => toggleGroup(group.title)}
                 >
                   <IconChevronRight
-                    size={16}
-                    className={`shrink-0 text-faint transition-transform ${collapsed ? "" : "rotate-90"}`}
+                    size={20}
+                    {...stylex.props(
+                      styles.chevron,
+                      !collapsed && styles.chevronOpen,
+                    )}
                   />
-                  <span className="text-label font-semibold">
+                  <span {...stylex.props(styles.groupTitle)}>
                     {group.title}
                   </span>
-                  <span className="text-meta text-faint">
+                  <span {...stylex.props(styles.meta)}>
                     {group.indices.length}
                   </span>
                   {showFileStats && (
-                    <span className="ml-auto flex gap-2 text-meta">
+                    <span {...stylex.props(styles.end, styles.groupStats)}>
                       {totals.add > 0 && (
-                        <span className={DIFF_ADD}>+{totals.add}</span>
+                        <span {...stylex.props(styles.add)}>+{totals.add}</span>
                       )}
                       {totals.del > 0 && (
-                        <span className={DIFF_DEL}>−{totals.del}</span>
+                        <span {...stylex.props(styles.del)}>−{totals.del}</span>
                       )}
                     </span>
                   )}
-                </button>
+                </ListRow>
                 {!collapsed && (
                   <div
-                    className={cn(
-                      "flex flex-col border-l border-line pl-3",
-                      stickyFileHeaders ? "gap-[7px]" : "gap-4",
+                    {...stylex.props(
+                      styles.stack,
+                      flush
+                        ? styles.gap0
+                        : [
+                            styles.groupFiles,
+                            stickyFileHeaders ? styles.gap8 : styles.gap16,
+                          ],
                     )}
                   >
                     {group.indices.map((index) =>
@@ -1221,7 +1186,7 @@ export function CommentableDiff({ patch, options }: Props) {
             );
           })
         : files.map(renderFile)}
-      <div className="pb-2 text-center text-meta text-faint">
+      <div {...stylex.props(styles.meta, styles.hint)}>
         {disabled
           ? disabledHint || "Commenting is unavailable right now."
           : reviewMode
@@ -1251,46 +1216,48 @@ function ResolvedReviewThread({
   const author = thread.rootAuthor || comments[0].login || "Unknown";
 
   return (
-    <article className="overflow-hidden rounded-md border border-divider-soft bg-bg">
-      <button
-        type="button"
-        className="focus-ring flex min-h-11 w-full cursor-pointer items-center gap-2 border-0 bg-transparent px-3 py-2 text-left text-label text-dim hover:bg-hover"
+    <article {...stylex.props(styles.resolved)}>
+      <ListRow
+        variant="bare"
+        xstyle={[reviewRow.row, styles.resolvedRow, focusStyles.ringInset]}
         aria-expanded={open}
         onClick={() => setOpen((value) => !value)}
       >
-        <IconCheckCircle size={17} className="shrink-0 text-dim" />
-        <span className="min-w-0 flex-1 truncate">
+        <IconCheckCircle size={20} {...stylex.props(styles.resolvedGlyph)} />
+        <span {...stylex.props(styles.resolvedLabel)}>
           {count} resolved {count === 1 ? "comment" : "comments"} from {author}
         </span>
         <IconChevronRight
-          size={16}
-          className={`shrink-0 text-faint transition-transform ${open ? "rotate-90" : ""}`}
+          size={20}
+          {...stylex.props(styles.chevron, open && styles.chevronOpen)}
         />
-      </button>
+      </ListRow>
       {open && (
-        <div className="border-t border-divider-soft">
+        <div {...stylex.props(styles.resolvedBody)}>
           {comments.map((comment, index) => (
             <div
               key={`${thread.id}-${index}`}
-              className="px-3 py-3 [&+&]:border-t [&+&]:border-divider-soft"
+              {...stylex.props(styles.resolvedComment)}
             >
-              <div className="mb-2 flex items-center gap-2">
+              <div {...stylex.props(styles.resolvedHead)}>
                 <UserAvatar
                   name={comment.login || "Unknown"}
                   login={comment.login || null}
                   size={22}
                 />
-                <span className="text-label font-semibold text-fg">
+                <span {...stylex.props(styles.resolvedAuthor)}>
                   {comment.login || "Unknown"}
                 </span>
                 {index === 0 && thread.isOutdated && (
-                  <span className="rounded-sm bg-yellow-soft px-1.5 py-0.5 text-meta font-medium text-yellow">
-                    Outdated
-                  </span>
+                  <span {...stylex.props(styles.outdated)}>Outdated</span>
                 )}
               </div>
               <div
-                className="markdown text-label leading-relaxed text-dim"
+                className={cn(
+                  "markdown",
+                  stylex.props(markdownStyles.root, styles.resolvedText)
+                    .className,
+                )}
                 dangerouslySetInnerHTML={{
                   __html: renderPrCommentMarkdown(comment.body, { repo }),
                 }}
@@ -1321,38 +1288,38 @@ function ImageDiffRow({
   const showNew = !!srcs?.newSrc && file.type !== "deleted" && !newErr;
   if (!showOld && !showNew)
     return (
-      <div className="p-3 text-label text-dim">
+      <div {...stylex.props(styles.imageNote)}>
         Image not available to preview
       </div>
     );
   return (
-    <div className="flex flex-wrap gap-3 p-3">
+    <div {...stylex.props(styles.images)}>
       {showOld && (
-        <figure className={IMAGE_CELL}>
+        <figure {...stylex.props(styles.imageCell)}>
           <img
-            className={`${IMAGE} opacity-80`}
+            {...stylex.props(styles.image, styles.imageOld)}
             src={srcs!.oldSrc}
             alt=""
             loading="lazy"
             onError={() => setOldErr(true)}
           />
-          <figcaption className={IMAGE_CAPTION}>
-            <span className="mr-1 text-red">−</span>
+          <figcaption {...stylex.props(styles.imageCaption)}>
+            <span {...stylex.props(styles.imageMark, styles.red)}>−</span>
             {file.type === "deleted" ? "Deleted" : "Before"}
           </figcaption>
         </figure>
       )}
       {showNew && (
-        <figure className={IMAGE_CELL}>
+        <figure {...stylex.props(styles.imageCell)}>
           <img
-            className={IMAGE}
+            {...stylex.props(styles.image)}
             src={srcs!.newSrc}
             alt=""
             loading="lazy"
             onError={() => setNewErr(true)}
           />
-          <figcaption className={IMAGE_CAPTION}>
-            <span className="mr-1 text-green">+</span>
+          <figcaption {...stylex.props(styles.imageCaption)}>
+            <span {...stylex.props(styles.imageMark, styles.green)}>+</span>
             {file.type === "new" ? "Added" : "After"}
           </figcaption>
         </figure>
@@ -1403,18 +1370,18 @@ const CommentForm = function CommentForm({
 
   return (
     <div
-      className={`${CARD} gap-2 border border-accent p-2.5`}
+      {...stylex.props(styles.card, styles.form)}
       onClick={(e) => e.stopPropagation()}
     >
-      <div className="text-meta text-faint">{targetLabel}</div>
+      <div {...stylex.props(styles.meta)}>{targetLabel}</div>
       {disabled ? (
-        <div className="text-label text-faint">
+        <div {...stylex.props(styles.formHint)}>
           {disabledHint || "Unavailable right now"}
         </div>
       ) : (
         <>
-          <textarea
-            className={CARD_INPUT}
+          <Textarea
+            size="sm"
             autoFocus
             rows={3}
             {...noAutofill}
@@ -1431,12 +1398,11 @@ const CommentForm = function CommentForm({
               }
             }}
           />
-          {error && <div className="text-label text-red">{error}</div>}
-          <div className="flex justify-end gap-2">
+          {error && <InlineAlert appearance="plain">{error}</InlineAlert>}
+          <div {...stylex.props(styles.formActions)}>
             <Button
-              variant="soft"
+              variant="ghost"
               size="sm"
-              className="min-h-0 px-3 py-[5px] text-label font-normal"
               onClick={onCancel}
               disabled={sending}
             >
@@ -1445,7 +1411,6 @@ const CommentForm = function CommentForm({
             <Button
               variant="primary"
               size="sm"
-              className="min-h-0 px-[14px] py-[6px] text-supporting font-medium shadow-none"
               onClick={submit}
               disabled={sending || !text.trim()}
             >
@@ -1466,6 +1431,7 @@ const FileDiffRow = function FileDiffRow({
   file,
   fileIndex,
   theme,
+  surfaceStyle,
   diffStyle,
   wrapLines,
   structuralHighlighting,
@@ -1476,11 +1442,12 @@ const FileDiffRow = function FileDiffRow({
   editing,
   createEditor,
   loadDiffFiles,
-  phone,
+  flatSeparators,
 }: {
   file: FileDiffMetadata;
   fileIndex: number;
   theme: "light" | "dark";
+  surfaceStyle: ReturnType<typeof diffSurfaceStyle>;
   diffStyle: "unified" | "split";
   wrapLines: boolean;
   structuralHighlighting: boolean;
@@ -1495,7 +1462,8 @@ const FileDiffRow = function FileDiffRow({
   editing?: boolean;
   createEditor?: (options: EditorOptions<Meta>) => DiffsEditor<Meta>;
   loadDiffFiles?: (fd: FileDiffMetadata) => Promise<FileDiffLoadedFiles>;
-  phone?: boolean;
+  /** Draw "unmodified lines" as flat full-width bands (phone, flush panels). */
+  flatSeparators?: boolean;
 }) {
   // FileDiff compares options shallowly and redraws the whole file when any
   // entry differs, so the callbacks in them must keep one identity. The
@@ -1526,7 +1494,9 @@ const FileDiffRow = function FileDiffRow({
     // caret instead.
     enableLineSelection: !editing,
     onLineSelected: handlers.onLineSelected,
-    unsafeCSS: phone ? PHONE_SEPARATOR_CSS : undefined,
+    unsafeCSS: flatSeparators
+      ? DIFF_SCROLLBAR_CSS + FLAT_SEPARATOR_CSS
+      : DIFF_SCROLLBAR_CSS,
   };
   if (canLoadFiles)
     Object.assign(options, { loadDiffFiles: handlers.loadDiffFiles });
@@ -1539,7 +1509,7 @@ const FileDiffRow = function FileDiffRow({
       lineAnnotations={annotations}
       selectedLines={selectedLines}
       renderAnnotation={renderAnnotation}
-      style={DIFF_SURFACE_STYLE[theme]}
+      style={surfaceStyle}
       // Not the lever it looks like: the prop only decides whether to pass the
       // pool down from @pierre/diffs' WorkerPoolContext, and nothing in this
       // app mounts that provider, so highlighting is on the main thread either
@@ -1559,3 +1529,476 @@ const FileDiffRow = function FileDiffRow({
     fileDiff
   );
 };
+
+const truncate = {
+  overflow: "hidden",
+  textOverflow: "ellipsis",
+  whiteSpace: "nowrap",
+} as const;
+
+const styles = stylex.create({
+  add: { fontWeight: weight.strong, color: color.green },
+  del: { fontWeight: weight.strong, color: color.red },
+  green: { color: color.green },
+  red: { color: color.red },
+  dim: { color: color.dim },
+  faint: { color: color.faint },
+  meta: { fontSize: text.meta, fontWeight: weight.regular, color: color.faint },
+  end: { marginLeft: "auto" },
+  pointer: { cursor: "pointer" },
+  flipped: { rotate: "180deg" },
+  stack: { display: "flex", flexDirection: "column" },
+  gap0: { gap: 0 },
+  gap8: { gap: space.s8 },
+  gap10: { gap: space.s10 },
+  gap16: { gap: space.s16 },
+
+  // The comment card and the pending-comment card share their surface.
+  card: {
+    marginInline: space.s8,
+    marginBlock: space.s6,
+    display: "flex",
+    flexDirection: "column",
+    borderRadius: radius.md,
+    ["cornerShape"]: corner.squircle,
+    backgroundColor: color.panel,
+    fontFamily: reviewFont.sans,
+    borderStyle: "solid",
+    borderWidth: stroke.hairline,
+  },
+  pending: {
+    gap: space.s6,
+    borderLeftWidth: reviewSize.pendingRule,
+    borderColor: color.lineStrong,
+    borderLeftColor: color.accent,
+    paddingInline: space.s10,
+    paddingBlock: space.s8,
+  },
+  pendingHead: {
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: space.s8,
+  },
+  pendingText: {
+    fontSize: text.label,
+    lineHeight: leading.body,
+    overflowWrap: "anywhere",
+    whiteSpace: "pre-wrap",
+    color: color.fg,
+  },
+  form: { gap: space.s8, borderColor: color.accent, padding: space.s10 },
+  formHint: { fontSize: text.label, color: color.faint },
+  formActions: { display: "flex", justifyContent: "flex-end", gap: space.s8 },
+
+  fileRow: { minWidth: 0, maxWidth: "100%" },
+  fileRowFlush: {
+    borderBottomStyle: "solid",
+    borderBottomWidth: stroke.hairline,
+    borderBottomColor: color.divider,
+  },
+  fileWell: {
+    marginInline: space.s8,
+    overflow: "clip",
+    borderRadius: radius.lg,
+    ["cornerShape"]: corner.squircle,
+    borderStyle: "solid",
+    borderWidth: stroke.hairline,
+    borderColor: reviewColor.fileBorder,
+  },
+  stickyHeader: {
+    position: "sticky",
+    top: reviewSize.fileHeaderTop,
+    zIndex: 6,
+    backgroundColor: color.page,
+  },
+  fileHeader: {
+    position: "relative",
+    display: "flex",
+    minHeight: {
+      default: controlHeight.lg,
+      [media.phone]: controlHeight.touch,
+    },
+    width: "100%",
+    minWidth: 0,
+    alignItems: "center",
+    gap: space.s6,
+    overflow: "clip",
+    borderRadius: radius.md,
+    ["cornerShape"]: corner.squircle,
+    paddingInline: { default: space.s8, [media.phone]: space.s10 },
+    textAlign: "left",
+    color: color.fg,
+    backgroundColor: {
+      default: null,
+      ":hover": { default: null, [media.hover]: color.hover },
+    },
+  },
+  fileHeaderSticky: {
+    backgroundColor: {
+      default: color.page,
+      ":hover": { default: color.page, [media.hover]: color.hover },
+    },
+    boxShadow: {
+      default: null,
+      [stylex.when.ancestor(":is([data-stuck])", diffHeaderMarker)]:
+        reviewColor.stuckRing,
+    },
+  },
+  fileHeaderFlush: {
+    borderRadius: 0,
+    backgroundColor: {
+      default: color.page,
+      ":hover": { default: color.page, [media.hover]: color.hover },
+    },
+    paddingInline: space.s14,
+    boxShadow: {
+      default: null,
+      [stylex.when.ancestor(":is([data-stuck])", diffHeaderMarker)]:
+        shadow.stickySeam,
+    },
+  },
+  fileHeaderWell: {
+    width: "auto",
+    borderRadius: 0,
+    backgroundColor: {
+      default: reviewColor.fileHeader,
+      ":hover": {
+        default: reviewColor.fileHeader,
+        [media.hover]: reviewColor.fileHeaderHover,
+      },
+    },
+  },
+  // A ListRow inside the file's header row: the header already washes on
+  // hover, so the toggle keeps the row's focus ring and target but not a
+  // second wash.
+  fileToggle: {
+    width: "auto",
+    minWidth: 0,
+    alignItems: "center",
+    gap: space.s8,
+    alignSelf: "stretch",
+    // Longhands, so they replace the row's own inline and block padding.
+    paddingInline: 0,
+    paddingBlock: 0,
+    color: color.fg,
+    backgroundColor: { default: null, ":is([aria-current])": color.selected },
+  },
+  chevron: {
+    flexShrink: 0,
+    color: color.faint,
+    transitionProperty: "rotate, transform",
+    transitionDuration: motion.micro,
+    transitionTimingFunction: motion.ease,
+  },
+  chevronOpen: { rotate: "90deg" },
+  // GitHub's phone header: one path, trimmed from the start so the filename
+  // at its end always stays readable.
+  phonePath: {
+    display: "flex",
+    minWidth: 0,
+    alignItems: "baseline",
+    whiteSpace: "nowrap",
+    fontSize: text.label,
+  },
+  // The folder part shrinks first and loses its start, so a deep path reads
+  // "…/src/" while the filename after it stays whole.
+  phoneDir: {
+    minWidth: 0,
+    flexShrink: 1,
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    color: color.faint,
+    direction: "rtl",
+  },
+  fileName: { flexShrink: 0, fontWeight: weight.strong, color: color.fg },
+  dir: { flexShrink: 0, color: color.faint },
+  fileGlyph: {
+    display: "flex",
+    width: space.s20,
+    height: space.s20,
+    flexShrink: 0,
+    alignItems: "center",
+    justifyContent: "center",
+    color: color.dim,
+  },
+  // Swipe-scrollable for a long path, without drawing a scrollbar under the
+  // file name where the platform has one.
+  path: {
+    display: "flex",
+    minWidth: 0,
+    alignItems: "center",
+    gap: space.s8,
+    overflowX: "auto",
+    scrollbarWidth: "none",
+    whiteSpace: "nowrap",
+    fontSize: text.label,
+  },
+  headerMeta: {
+    flexShrink: 0,
+    fontFamily: reviewFont.sans,
+    fontSize: text.meta,
+    fontWeight: weight.regular,
+    color: color.faint,
+  },
+  pendingCount: {
+    display: "inline-flex",
+    alignItems: "center",
+    gap: space.s4,
+    "::before": {
+      content: "'💬'",
+      fontSize: text.meta,
+      fontWeight: weight.regular,
+    },
+  },
+  desktopOnly: { display: { default: null, [media.phone]: "none" } },
+  editActions: {
+    marginLeft: "auto",
+    display: "inline-flex",
+    flexShrink: 0,
+    alignItems: "center",
+    gap: space.s6,
+  },
+  editError: {
+    ...truncate,
+    maxWidth: reviewSize.editErrorMax,
+    fontSize: text.label,
+    color: color.red,
+  },
+  fileStats: {
+    display: "flex",
+    flexShrink: 0,
+    gap: space.s6,
+    fontSize: text.meta,
+    fontWeight: weight.regular,
+  },
+  viewed: {
+    display: "inline-flex",
+    flexShrink: 0,
+    cursor: "pointer",
+    alignItems: "center",
+    gap: space.s6,
+    paddingLeft: { default: space.s4, [media.phone]: 0 },
+    fontFamily: reviewFont.sans,
+    fontSize: text.label,
+    userSelect: "none",
+    width: { default: null, [media.phone]: controlHeight.touch },
+    height: { default: null, [media.phone]: controlHeight.touch },
+    justifyContent: { default: null, [media.phone]: "center" },
+  },
+  changedSince: {
+    flexShrink: 0,
+    fontFamily: reviewFont.sans,
+    fontSize: text.meta,
+    fontWeight: weight.regular,
+    color: color.yellow,
+  },
+  menuStats: {
+    display: "flex",
+    gap: space.s6,
+    paddingInline: space.s10,
+    paddingTop: space.s6,
+    paddingBottom: space.s4,
+    fontSize: text.meta,
+    fontWeight: weight.regular,
+    fontVariantNumeric: "tabular-nums",
+  },
+  menuLabel: { ...truncate, minWidth: 0, flex: 1 },
+  menuWide: { minWidth: reviewSize.menuWide },
+  fileBody: {
+    position: "relative",
+    zIndex: 0,
+    marginTop: space.s6,
+    maxWidth: "100%",
+    overflow: "clip",
+    borderRadius: { default: radius.lg, [media.phone]: 0 },
+    ["cornerShape"]: corner.squircle,
+  },
+  fileBodyJoined: { marginTop: 0, borderRadius: 0 },
+  resolvedList: {
+    display: "flex",
+    flexDirection: "column",
+    gap: space.s6,
+    borderTopStyle: "solid",
+    borderTopWidth: stroke.hairline,
+    borderTopColor: color.dividerSoft,
+    backgroundColor: color.raised,
+    padding: space.s8,
+  },
+
+  // The "Organizing files…" / "AI organized" note, left of the toolbar's
+  // actions; a narrow panel drops it.
+  groupsNote: {
+    marginRight: "auto",
+    display: {
+      default: "flex",
+      [diffQuery.narrow]: "none",
+      [media.phone]: "none",
+    },
+    alignItems: "center",
+    gap: space.s8,
+    fontSize: text.label,
+    color: color.faint,
+  },
+  viewedCount: {
+    display: "flex",
+    alignItems: "center",
+    gap: space.s4,
+    fontSize: text.meta,
+    fontWeight: weight.regular,
+    color: color.faint,
+    fontVariantNumeric: "tabular-nums",
+  },
+  confirmation: {
+    borderRadius: radius.md,
+    ["cornerShape"]: corner.squircle,
+    backgroundColor: color.greenSoft,
+    paddingInline: space.s12,
+    paddingBlock: space.s6,
+    fontSize: text.label,
+    fontWeight: weight.strong,
+    color: color.green,
+  },
+  confirmationFlush: { marginInline: space.s10, marginBottom: space.s10 },
+  controls: {
+    marginBottom: `calc(-1 * ${space.s4})`,
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "flex-end",
+  },
+  // A group after another group sits a little further down.
+  group: {
+    gap: space.s8,
+    marginTop: { default: null, ":is(section + *)": space.s4 },
+  },
+  // Group headers are deliberately quieter than file rows: they give scan
+  // structure without competing with filenames.
+  groupRow: {
+    alignItems: "center",
+    gap: space.s8,
+    paddingInline: space.s4,
+    paddingBlock: space.s4,
+    fontFamily: reviewFont.sans,
+    color: {
+      default: color.dim,
+      ":hover": { default: color.dim, [media.hover]: color.fg },
+    },
+  },
+  groupRowFlush: {
+    borderRadius: 0,
+    borderBottomStyle: "solid",
+    borderBottomWidth: stroke.hairline,
+    borderBottomColor: color.divider,
+    paddingInline: space.s14,
+    paddingBlock: space.s8,
+  },
+  groupTitle: { fontSize: text.label, fontWeight: weight.strong },
+  groupStats: {
+    display: "flex",
+    gap: space.s8,
+    fontSize: text.meta,
+    fontWeight: weight.regular,
+  },
+  groupFiles: {
+    borderLeftStyle: "solid",
+    borderLeftWidth: stroke.hairline,
+    borderLeftColor: color.line,
+    paddingLeft: space.s12,
+  },
+  hint: { paddingBottom: space.s8, textAlign: "center" },
+
+  resolved: {
+    overflow: "hidden",
+    borderRadius: radius.md,
+    ["cornerShape"]: corner.squircle,
+    borderStyle: "solid",
+    borderWidth: stroke.hairline,
+    borderColor: color.dividerSoft,
+    backgroundColor: color.page,
+  },
+  resolvedRow: {
+    minHeight: controlHeight.touch,
+    alignItems: "center",
+    gap: space.s8,
+    borderRadius: 0,
+    paddingInline: space.s12,
+    paddingBlock: space.s8,
+    fontSize: text.label,
+    color: color.dim,
+  },
+  resolvedGlyph: { flexShrink: 0, color: color.dim },
+  resolvedLabel: { ...truncate, minWidth: 0, flex: 1 },
+  resolvedBody: {
+    borderTopStyle: "solid",
+    borderTopWidth: stroke.hairline,
+    borderTopColor: color.dividerSoft,
+  },
+  resolvedComment: {
+    paddingInline: space.s12,
+    paddingBlock: space.s12,
+    borderTopStyle: { default: null, ":not(:first-child)": "solid" },
+    borderTopWidth: { default: null, ":not(:first-child)": stroke.hairline },
+    borderTopColor: { default: null, ":not(:first-child)": color.dividerSoft },
+  },
+  resolvedHead: {
+    marginBottom: space.s8,
+    display: "flex",
+    alignItems: "center",
+    gap: space.s8,
+  },
+  resolvedAuthor: {
+    fontSize: text.label,
+    fontWeight: weight.strong,
+    color: color.fg,
+  },
+  outdated: {
+    borderRadius: radius.sm,
+    ["cornerShape"]: corner.squircle,
+    backgroundColor: color.yellowSoft,
+    paddingInline: space.s6,
+    paddingBlock: space.s2,
+    fontSize: text.meta,
+    fontWeight: weight.medium,
+    color: color.yellow,
+  },
+  resolvedText: {
+    fontSize: text.label,
+    lineHeight: leading.relaxed,
+    color: color.dim,
+  },
+
+  // A changed image, shown as the actual picture.
+  imageNote: { padding: space.s12, fontSize: text.label, color: color.dim },
+  images: {
+    display: "flex",
+    flexWrap: "wrap",
+    gap: space.s12,
+    padding: space.s12,
+  },
+  imageCell: {
+    margin: 0,
+    maxWidth: reviewSize.imageCellMax,
+    minWidth: 0,
+    flex: "0 1 auto",
+  },
+  image: {
+    display: "block",
+    maxHeight: reviewSize.imageMaxHeight,
+    maxWidth: "100%",
+    borderRadius: radius.md,
+    ["cornerShape"]: corner.squircle,
+    borderStyle: "solid",
+    borderWidth: stroke.hairline,
+    borderColor: color.line,
+    backgroundImage: reviewColor.checker,
+    backgroundSize: reviewColor.checkerTile,
+  },
+  imageOld: { opacity: 0.8 },
+  imageCaption: {
+    marginTop: space.s4,
+    fontSize: text.meta,
+    fontWeight: weight.regular,
+    color: color.dim,
+  },
+  imageMark: { marginRight: space.s4 },
+});

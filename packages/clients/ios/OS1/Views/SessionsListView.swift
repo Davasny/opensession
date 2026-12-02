@@ -45,9 +45,16 @@ private struct WorkspaceDeletionConfirmation: ViewModifier {
 /// in both places. The controls live in `SessionsFilterPanel`.
 struct SessionsListView: View {
     @State private var viewModel = SessionsListViewModel()
+    #if os(iOS)
+    /// Draws the pinned band heading over the list; see `StickyBandTracker`.
+    @State private var stickyBand = StickyBandTracker()
+    #endif
     @State private var showSettings = false
     @State private var settingsAutomationId: String?
     @State private var showDesk = false
+    /// The synced `desk` pref: off hides the Desk's toolbar buttons and its
+    /// palette command. Explicit requests still open it; see `DeskPref`.
+    @AppStorage(DeskPref.storageKey) private var deskShown = DeskPref.standard
     /// The Plain support queue. iOS reaches it from the Support card at the
     /// bottom of the sessions sidebar; Mac keeps it in the sidebar header.
     @State private var showSupport = false
@@ -647,6 +654,7 @@ struct SessionsListView: View {
                     peopleFilterRaw = SidebarPersonLens.everyone
                     searchText = query
                 }
+                openNewSessionFromEnvironment()
                 #if os(macOS)
                 // The palette is a keyboard chord away, which a scripted run
                 // cannot press; the query rides `OS1_OPEN_PALETTE`.
@@ -1045,18 +1053,20 @@ struct SessionsListView: View {
             )
         }
 
-        items.append(
-            CommandPaletteItem(
-                entry: CommandPaletteEntry(
-                    id: "command:desk",
-                    title: "Open the Desk",
-                    subtitle: "The standing concierge session",
-                    keywords: ["concierge", "assistant", "voice"],
-                    symbol: "lamp.desk"
-                ),
-                run: { showDesk = true }
+        if deskShown {
+            items.append(
+                CommandPaletteItem(
+                    entry: CommandPaletteEntry(
+                        id: "command:desk",
+                        title: "Open the Desk",
+                        subtitle: "The standing concierge session",
+                        keywords: ["concierge", "assistant", "voice"],
+                        symbol: "lamp.desk"
+                    ),
+                    run: { showDesk = true }
+                )
             )
-        )
+        }
 
         if supportLocation.showsPage {
             items.append(
@@ -1240,13 +1250,15 @@ struct SessionsListView: View {
                     .controlSize(.small)
                     .help("Open the support queue")
                 }
-                Button {
-                    showDesk = true
-                } label: {
-                    Image(systemName: "lamp.desk")
+                if deskShown {
+                    Button {
+                        showDesk = true
+                    } label: {
+                        Image(systemName: "lamp.desk")
+                    }
+                    .controlSize(.small)
+                    .help("Open the Desk")
                 }
-                .controlSize(.small)
-                .help("Open the Desk")
                 Button {
                     newSessionRequest = NewSessionRequest()
                 } label: {
@@ -1351,14 +1363,16 @@ struct SessionsListView: View {
                             )
                         }
                     }
-                    ToolbarItem(placement: .bottomBar) {
-                        Button {
-                            showDesk = true
-                        } label: {
-                            Image(systemName: "lamp.desk")
-                                .foregroundStyle(OS1VisualStyle.text)
+                    if deskShown {
+                        ToolbarItem(placement: .bottomBar) {
+                            Button {
+                                showDesk = true
+                            } label: {
+                                Image(systemName: "lamp.desk")
+                                    .foregroundStyle(OS1VisualStyle.text)
+                            }
+                            .accessibilityLabel("Open the Desk")
                         }
-                        .accessibilityLabel("Open the Desk")
                     }
                 }
                 .sheet(isPresented: $showSettings) {
@@ -1737,6 +1751,16 @@ struct SessionsListView: View {
 
     /// Open the composer for an Action Button "New Idea", mic hot. A request
     /// is consumed once, so returning to the list later doesn't reopen it.
+    /// The new-session sheet for a capture: the simulator has no tap to open
+    /// it with.
+    private func openNewSessionFromEnvironment() {
+        #if DEBUG
+        guard ProcessInfo.processInfo.environment["OS1_OPEN_NEW_SESSION"] == "1",
+              newSessionRequest == nil else { return }
+        newSessionRequest = NewSessionRequest()
+        #endif
+    }
+
     private func openQuickCapture() {
         guard let request = quickCapture.take() else { return }
         newSessionRequest = NewSessionRequest(dictate: request.dictate)
@@ -1907,6 +1931,52 @@ struct SessionsListView: View {
     /// opens one of its comment threads, the way a comment link does.
     private func autoOpenFromEnvironment() {
         let env = ProcessInfo.processInfo.environment
+        #if DEBUG
+        // OS1_NEW_CHAT_FIXTURE=<id>|create: start a new chat the way the
+        // composer does (optimistic row, seeded prompt), so a recording shows
+        // the whole hand-off from the temporary id to the real one.
+        if let id = env["OS1_NEW_CHAT_FIXTURE"] {
+            let prompt = env["OS1_NEW_CHAT_PROMPT"] ?? "Fix the sidebar row spacing"
+            let delay = Double(env["OS1_NEW_CHAT_DELAY"] ?? "") ?? 3
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(delay))
+                let pending = Session.optimistic(
+                    id: "pending-fixture",
+                    title: prompt,
+                    repo: Session.noRepoID,
+                    repoLess: true,
+                    mode: "ask",
+                    model: nil,
+                    effort: nil,
+                    speed: .standard,
+                    startedBy: ServerConfig.shared.userName
+                )
+                openOptimistic(
+                    pending,
+                    seed: SessionViewModel.OptimisticSeed(prompt: prompt, images: [])
+                )
+                // "create" starts a real Ask session, for the whole server
+                // hand-off; any other value resolves to that id after a beat.
+                if id == "create" {
+                    do {
+                        let created = try await OS1API.createSession(
+                            prompt: prompt,
+                            repo: Session.noRepoID,
+                            mode: "ask",
+                            sandbox: SandboxOffering.createValue(SandboxOffering.host)
+                        )
+                        resolveCreate(tempId: pending.id, result: .success(created))
+                    } catch {
+                        resolveCreate(tempId: pending.id, result: .failure(error))
+                    }
+                } else {
+                    try? await Task.sleep(for: .seconds(2.5))
+                    resolveCreate(tempId: pending.id, result: .success(id))
+                }
+            }
+            return
+        }
+        #endif
         guard let id = env["OS1_OPEN_SESSION"] else { return }
         guard let session = viewModel.sessions.first(where: { $0.id == id }) else {
             // Outside the sidebar's lens: open it the way a link would.
@@ -1975,7 +2045,13 @@ struct SessionsListView: View {
         switch result {
         case .success(let id):
             viewModel.resolveOptimistic(tempId: tempId, realId: id)
-            sessionPageCache.remove(sessionId: tempId)
+            // The open conversation keeps its view model across the swap, so
+            // the chat on screen carries on rather than being rebuilt.
+            if let resolved = viewModel.sessions.first(where: { $0.id == id }) {
+                sessionPageCache.rekey(from: tempId, to: resolved)
+            } else {
+                sessionPageCache.remove(sessionId: tempId)
+            }
             resolvedSessionIds[tempId] = id
             if let seed = optimisticSeeds.removeValue(forKey: tempId) {
                 optimisticSeeds[id] = seed
@@ -2531,12 +2607,12 @@ struct SessionsListView: View {
         }
     }
 
-    /// What the pushed session's action pill and Next tab act on.
+    /// What the pushed session's action pill and ⋯ menu act on.
     private func phoneNavigation(for session: Session) -> PhoneSessionNavigation {
         var chats = unreadChats(after: session)
         #if DEBUG
         // `OS1_NEXT_TAB_FIXTURE=1`: an unread session for screenshots of the
-        // Next tab on an account that has read everything.
+        // Next button on an account that has read everything.
         if chats.isEmpty, ProcessInfo.processInfo.environment["OS1_NEXT_TAB_FIXTURE"] == "1" {
             chats = [UnreadChat(
                 id: "fixture-next", title: "Fix the sidebar row spacing",
@@ -2556,14 +2632,11 @@ struct SessionsListView: View {
                 workspace.isDraftWorkspace || workspace.isOptimistic ? nil : {
                     archiveAndOpenNext(workspace, from: session)
                 }
-            },
-            newWorkspace: {
-                newSessionRequest = NewSessionRequest(repo: session.effectiveRepo)
             }
         )
     }
 
-    /// The pill's Archive: archive the open workspace and go to the next
+    /// The ⋯ menu's Archive: archive the open workspace and go to the next
     /// unread session, or back to the list when there is none.
     private func archiveAndOpenNext(_ workspace: SidebarWorkspace, from session: Session) {
         let archivedIds = Set(workspace.sessions.map(\.id))
@@ -2738,6 +2811,16 @@ struct SessionsListView: View {
         .background(OS1VisualStyle.background)
         .listSectionSpacing(10)
         .contentMargins(.top, 4, for: .scrollContent)
+        .overlay {
+            StickyBandOverlay(tracker: stickyBand, insets: bandHeaderInsets) { heading in
+                groupHeaderLabel(
+                    title: heading.title,
+                    count: heading.count,
+                    repo: heading.repo,
+                    collapseKey: heading.collapseKey
+                )
+            }
+        }
         .overlay { emptyFilterOverlay }
         .refreshable {
             await viewModel.refresh()
@@ -4441,6 +4524,35 @@ struct SessionsListView: View {
         repo: String? = nil,
         collapseKey: String
     ) -> some View {
+        let label = groupHeaderLabel(title: title, count: count, repo: repo, collapseKey: collapseKey)
+        #if os(iOS)
+        return label
+            .stickyBandHeader(
+                .init(title: title, count: count, repo: repo, collapseKey: collapseKey),
+                insets: bandHeaderInsets,
+                tracker: stickyBand
+            )
+            .listRowInsets(bandHeaderInsets)
+        #else
+        return label
+        #endif
+    }
+
+    #if os(iOS)
+    /// A band header's list insets, spelled out at the values the plain list
+    /// gives a section header anyway, so the sticky copy (`StickyBandOverlay`)
+    /// can lay out and back the whole header rather than just its content.
+    private let bandHeaderInsets = EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16)
+    #endif
+
+    /// The band heading itself, without the reporting that lets the phone draw
+    /// its sticky copy (`StickyBandOverlay`), which is drawn from this too.
+    private func groupHeaderLabel(
+        title: String,
+        count: Int,
+        repo: String? = nil,
+        collapseKey: String
+    ) -> some View {
         HStack(spacing: 6) {
             // Only the naming half of the heading toggles the fold — the
             // repo's "+" stays its own target, and a Button nested inside
@@ -5275,14 +5387,6 @@ struct SessionRow: View {
             if let repo {
                 RepoTile(name: repo, size: tileSize)
             }
-            // Origin reads on the left, beside the status mark and the repo
-            // tile: this row is a machine's run, not yours. Faint and a step
-            // under the tile so a band of automation rows stays a list rather
-            // than a wall of glyphs.
-            if session.wasAgentStarted || autoCreated {
-                WebIcon(kind: .robot, size: tileSize, color: OS1VisualStyle.textFaint)
-                    .accessibilityHidden(true)
-            }
             VStack(alignment: .leading, spacing: 2) {
                 Text(rowTitle)
                     #if os(iOS)
@@ -5308,6 +5412,14 @@ struct SessionRow: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            // Origin rides after the title, like the web sidebar's
+            // AutoCreatedMark, so the status marks and repo tiles stay on one
+            // column with every ordinary row. Faint so a band of automation
+            // rows stays a list rather than a wall of glyphs.
+            if session.wasAgentStarted || autoCreated {
+                WebIcon(kind: .robot, size: tileSize, color: OS1VisualStyle.textFaint)
+                    .accessibilityHidden(true)
+            }
             if hasDraft && !isWorkspaceDraft {
                 Image(systemName: "pencil")
                     .font(.system(size: 15, weight: .semibold))

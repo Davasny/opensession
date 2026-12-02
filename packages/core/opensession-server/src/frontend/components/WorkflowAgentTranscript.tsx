@@ -1,9 +1,23 @@
 import React, { useEffect, useState } from "react";
+import * as stylex from "@stylexjs/stylex";
 import { BASE_PATH } from "../lib/base";
 import type { TranscriptEntry } from "../lib/types";
 import type { WorkflowAgentSnapshot } from "../../server/workflow-types";
-import { cn } from "../ui/cn";
+import { Button } from "../ui/button";
+import { Tooltip } from "../ui/tooltip";
+import { InlineAlert } from "../ui/state";
+import { PulseDot } from "../ui/status";
+import { IconChevronLeft } from "./icons";
 import { TranscriptBlocks } from "./TranscriptBlocks";
+import {
+  color,
+  layer,
+  leading,
+  space,
+  stroke,
+  text,
+  weight,
+} from "../ui/tokens.stylex";
 
 /**
  * The workflow-agent drill-in: one workflow agent's FULL conversation — every
@@ -86,32 +100,28 @@ export function WorkflowAgentTranscript({ runId, agent, onBack }: Props) {
   const entries = load.kind === "ready" ? load.entries : [];
 
   return (
-    <div className="flex min-h-0 flex-col">
-      <div className="sticky top-0 z-10 border-b border-divider bg-panel px-2 py-2">
-        <button
-          className="flex w-full items-center gap-1.5 rounded-control px-1 py-0.5 text-left transition-colors hover:bg-hover"
-          onClick={onBack}
-        >
-          <svg
-            viewBox="0 0 12 12"
-            className="size-3 shrink-0 text-faint"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            aria-hidden
-          >
-            <path d="M7.5 2 3.5 6l4 4" />
-          </svg>
-          <span className="min-w-0 flex-1 truncate text-sm font-medium text-fg">
-            {agent.label}
+    <div {...stylex.props(styles.pane)}>
+      <div {...stylex.props(styles.header)}>
+        {/* The same back row a thread opens with (ThreadPanelView). */}
+        <div {...stylex.props(styles.backRow)}>
+          <Tooltip label="Back to agents">
+            <Button
+              size="sm"
+              variant="ghost"
+              aria-label="Back to agents"
+              icon={<IconChevronLeft size={20} />}
+              xstyle={styles.back}
+              onClick={onBack}
+            />
+          </Tooltip>
+          <span {...stylex.props(styles.titleRow)}>
+            {agent.status === "running" && <PulseDot />}
+            <span {...stylex.props(styles.title)} title={agent.label}>
+              {agent.label}
+            </span>
           </span>
-          {agent.status === "running" && (
-            <span className="size-1.5 shrink-0 animate-pulse rounded-full bg-yellow" />
-          )}
-        </button>
-        <div className="mt-0.5 pl-[18px] text-meta text-faint tabular-nums">
+        </div>
+        <div {...stylex.props(styles.meta)}>
           {[
             `agent ${agent.seq}`,
             agent.status,
@@ -122,11 +132,17 @@ export function WorkflowAgentTranscript({ runId, agent, onBack }: Props) {
             .join(" · ")}
         </div>
       </div>
-      <div className="min-w-0 px-2 py-2">
+      <div {...stylex.props(styles.body)}>
         {load.kind === "loading" ? (
           <Placeholder>Loading the agent&rsquo;s conversation…</Placeholder>
         ) : load.kind === "error" ? (
-          <Placeholder tone="error">{load.message}</Placeholder>
+          <InlineAlert
+            appearance="plain"
+            // The plain alert sets no padding of its own.
+            className={stylex.props(styles.placeholder).className}
+          >
+            {load.message}
+          </InlineAlert>
         ) : load.kind === "none" ? (
           <Placeholder>
             {running
@@ -154,21 +170,58 @@ export function WorkflowAgentTranscript({ runId, agent, onBack }: Props) {
   );
 }
 
-function Placeholder({
-  children,
-  tone,
-}: {
-  children: React.ReactNode;
-  tone?: "error";
-}) {
+function Placeholder({ children }: { children: React.ReactNode }) {
   return (
-    <div
-      className={cn(
-        "px-1 py-3 text-xs leading-relaxed",
-        tone === "error" ? "text-red" : "text-faint",
-      )}
-    >
+    <div {...stylex.props(styles.placeholder, styles.placeholderText)}>
       {children}
     </div>
   );
 }
+
+const styles = stylex.create({
+  pane: { display: "flex", minHeight: 0, flexDirection: "column" },
+  header: {
+    position: "sticky",
+    top: 0,
+    zIndex: layer.sticky,
+    borderBottomStyle: "solid",
+    borderBottomWidth: stroke.hairline,
+    borderBottomColor: color.divider,
+    backgroundColor: color.panel,
+    paddingInline: space.s8,
+    paddingBlock: space.s6,
+  },
+  backRow: { display: "flex", alignItems: "center", gap: space.s4 },
+  back: { flexShrink: 0 },
+  titleRow: {
+    display: "flex",
+    minWidth: 0,
+    flex: 1,
+    alignItems: "center",
+    gap: space.s8,
+    paddingInline: space.s4,
+  },
+  title: {
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+    fontSize: text.label,
+    fontWeight: weight.strong,
+    color: color.fg,
+  },
+  meta: {
+    marginTop: space.s2,
+    paddingInline: space.s8,
+    fontSize: text.meta,
+    fontWeight: weight.regular,
+    fontVariantNumeric: "tabular-nums",
+    color: color.faint,
+  },
+  body: { minWidth: 0, padding: space.s8 },
+  placeholder: { paddingInline: space.s4, paddingBlock: space.s12 },
+  placeholderText: {
+    fontSize: text.label,
+    lineHeight: leading.relaxed,
+    color: color.faint,
+  },
+});

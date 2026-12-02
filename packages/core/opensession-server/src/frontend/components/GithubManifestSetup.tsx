@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { useReducedMotion } from "motion/react";
 import { BASE_PATH } from "../lib/base";
 import { Button } from "../ui/button";
-import { cn } from "../ui/cn";
+import { Checkbox } from "../ui/checkbox";
 import { Input } from "../ui/input";
 import { Segmented, SegmentedOption } from "../ui/segmented";
 import { SettingsHint } from "../ui/settings";
@@ -23,12 +23,152 @@ import {
   githubManifestAction,
   type GithubAppOwnerType,
 } from "../lib/github-app-setup";
+import * as stylex from "@stylexjs/stylex";
+import { SELECTABLE } from "../ui/dialog-styles";
+import { sx } from "../ui/sx";
+import {
+  color,
+  controlHeight,
+  corner,
+  leading,
+  media,
+  radius,
+  space,
+  stroke,
+  text,
+  tint,
+  weight,
+} from "../ui/tokens.stylex";
+import { githubGuide } from "../lib/integrations.stylex";
 import {
   StateChip,
   setupRequest,
   type ChipTone,
   type SetupGithub,
 } from "./setup-shared";
+
+const styles = stylex.create({
+  step: { position: "relative" },
+  stepButton: { width: "100%" },
+  /** The step's label leads from the left edge. Stated per width: a media
+   *  rule outranks the button's own centring, which would otherwise tie. */
+  stepButtonStart: {
+    justifyContent: {
+      default: "flex-start",
+      [media.phone]: "flex-start",
+      [media.desktop]: "flex-start",
+    },
+  },
+  done: { color: color.green },
+  pending: { color: color.faint },
+  /** The chip's padding, as longhands so it outranks the tooltip's own. */
+  guideChip: {
+    maxWidth: githubGuide.chipMaxWidth,
+    paddingTop: space.s8,
+    paddingBottom: space.s8,
+    paddingLeft: space.s8,
+    paddingRight: space.s8,
+  },
+  guide: {
+    display: "block",
+    width: githubGuide.width,
+    maxWidth: githubGuide.maxWidth,
+    whiteSpace: "normal",
+  },
+  guideImage: {
+    display: "block",
+    height: "auto",
+    width: "100%",
+    borderRadius: radius.md,
+    borderStyle: "solid",
+    borderWidth: stroke.hairline,
+    borderColor: githubGuide.ring,
+    ["cornerShape"]: corner.squircle,
+  },
+  guideCaption: {
+    display: "block",
+    paddingInline: space.s4,
+    paddingTop: space.s8,
+    paddingBottom: space.s4,
+    textAlign: "left",
+    fontSize: text.label,
+    lineHeight: leading.snug,
+    fontWeight: weight.regular,
+    color: tint.tooltipFg75,
+  },
+  help: {
+    position: "absolute",
+    top: "50%",
+    right: space.s8,
+    display: "flex",
+    transform: "translateY(-50%)",
+  },
+  marks: {
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: space.s8,
+    paddingBottom: space.s20,
+  },
+  dots: { display: "flex", gap: space.s4 },
+  dot: {
+    width: githubGuide.dot,
+    height: githubGuide.dot,
+    backgroundColor: color.lineStrong,
+  },
+  appMark: { width: githubGuide.mark, height: githubGuide.mark, flexShrink: 0 },
+  titleRow: {
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: space.s16,
+  },
+  title: {
+    fontSize: text.dialogTitle,
+    fontWeight: weight.strong,
+    color: color.fg,
+  },
+  titleFit: { minWidth: 0 },
+  owner: { display: "flex", flexDirection: "column", gap: space.s8 },
+  ownerOrganization: { gap: space.s20 },
+  label: { fontSize: text.label, fontWeight: weight.medium, color: color.dim },
+  /** Each half takes the 44px touch height on a phone, over the option's
+   *  own 40px. */
+  ownerOption: {
+    minHeight: { default: null, [media.phone]: controlHeight.touch },
+  },
+  orgField: { display: "flex", flexDirection: "column", gap: space.s4 },
+  multi: { display: "flex", flexDirection: "column", gap: space.s6 },
+  multiLabel: {
+    display: "flex",
+    cursor: "pointer",
+    alignItems: "center",
+    gap: space.s8,
+    fontSize: text.label,
+    fontWeight: weight.regular,
+    color: color.fg,
+  },
+  multiHint: {
+    margin: 0,
+    paddingLeft: space.s24,
+    fontSize: text.meta,
+    fontWeight: weight.regular,
+    lineHeight: leading.snug,
+    color: color.faint,
+  },
+  steps: { display: "flex", flexDirection: "column", gap: space.s8 },
+  strong: { fontWeight: weight.strong, color: color.tooltipFg },
+  /** The hint without its top margin. Stated per width: a media rule
+   *  outranks the hint's own, which would otherwise win the tie. */
+  flush: { marginTop: { default: 0, [media.phone]: 0, [media.desktop]: 0 } },
+});
+
+interface GithubManifestRequest {
+  owner: GithubAppOwnerType;
+  returnTo: "welcome" | "settings";
+  organization?: string;
+  public?: boolean;
+}
 
 function GithubSetupStep({
   label,
@@ -49,64 +189,55 @@ function GithubSetupStep({
 }) {
   const actionDisabled = disabled || (!href && !onClick);
 
+  // A done step keeps the plate at full strength but is no longer a
+  // control: a disabled button would dim it like a step not reached yet.
+  const inert = complete && actionDisabled;
   return (
-    <div className="group relative min-h-11">
+    <div {...stylex.props(styles.step)}>
       <Button
-        size="lg"
-        className={cn(
-          "absolute inset-0 min-h-11 w-full",
-          complete && "disabled:opacity-100",
-        )}
-        disabled={actionDisabled}
-        onClick={onClick}
-        {...(href
-          ? { render: <a href={href} target="_blank" rel="noreferrer" /> }
-          : {})}
-      >
-        <span className="sr-only">{label}</span>
-      </Button>
-      <div className="pointer-events-none relative z-10 flex min-h-11 items-center px-3.5 text-base font-medium text-dim">
-        <span
-          aria-hidden="true"
-          className={cn(
-            "flex items-center gap-2 transition-colors duration-[var(--dur-micro)] group-hover:text-fg",
-            actionDisabled && !complete && "opacity-40 group-hover:text-dim",
-          )}
-        >
+        size="xl"
+        xstyle={styles.stepButton}
+        className={stylex.props(styles.stepButtonStart).className}
+        icon={
           <IconCheckCircleFilled
             size={20}
-            className={complete ? "text-green" : "text-faint"}
+            {...stylex.props(complete ? styles.done : styles.pending)}
           />
-          <span className="[text-box:trim-both_cap_alphabetic]">{label}</span>
-        </span>
+        }
+        iconTone="full"
+        disabled={!inert && actionDisabled}
+        onClick={inert ? undefined : onClick}
+        {...(inert
+          ? { render: <div /> }
+          : href
+            ? { render: <a href={href} target="_blank" rel="noreferrer" /> }
+            : {})}
+      >
+        {label}
+      </Button>
+      {/* The help button rides the step's right edge, centred on it. */}
+      <span {...stylex.props(styles.help)}>
         <Tooltip
           side="top"
           align="center"
           offset={6}
           multiline
-          popupClassName="max-w-[424px]! p-2!"
+          popupClassName={stylex.props(styles.guideChip).className}
           label={
-            <span className="block w-[400px] max-w-[calc(100vw-32px)] whitespace-normal">
-              <img
-                src={guide}
-                alt=""
-                className="block h-auto w-full rounded-md border border-[var(--tooltip-ring)]"
-              />
-              <span className="block px-1 pt-2 pb-1 text-left text-supporting leading-snug font-normal text-tooltip-fg/75">
-                {caption}
-              </span>
+            <span {...stylex.props(styles.guide)}>
+              <img src={guide} alt="" {...stylex.props(styles.guideImage)} />
+              <span {...sx(styles.guideCaption, SELECTABLE)}>{caption}</span>
             </span>
           }
         >
-          <button
-            type="button"
+          <Button
+            variant="quiet"
+            size="sm"
             aria-label={`Show help for ${label.toLowerCase()}`}
-            className="focus-ring pointer-events-auto ml-auto flex size-6 items-center justify-center rounded-control text-faint transition-colors duration-[var(--dur-micro)] hover:text-fg phone:size-8"
-          >
-            <IconQuestionCircle size={18} />
-          </button>
+            icon={<IconQuestionCircle size={20} />}
+          />
         </Tooltip>
-      </div>
+      </span>
     </div>
   );
 }
@@ -143,6 +274,7 @@ export function GithubManifestSetup({
         : ""),
   });
   const [starting, setStarting] = useState(false);
+  const [multiAccount, setMultiAccount] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const installationOwner = ownerDrafts[owner];
   const formInstallationOwner = ownerDrafts[formOwner];
@@ -175,10 +307,13 @@ export function GithubManifestSetup({
     setStarting(true);
     setError(null);
     try {
-      const json =
-        owner === "organization"
-          ? { owner, returnTo, organization: installationOwner.trim() }
-          : { owner, returnTo };
+      const json: GithubManifestRequest = { owner, returnTo };
+      if (owner === "organization") {
+        json.organization = installationOwner.trim();
+      }
+      if (multiAccount) {
+        json.public = true;
+      }
       const body = await setupRequest<{ action: string; manifest: string }>(
         "/api/setup/github/manifest",
         { method: "POST", json },
@@ -217,22 +352,22 @@ export function GithubManifestSetup({
     <>
       {connectionStatus ? (
         <>
-          <div className="flex items-center justify-center gap-2 pb-5">
+          <div {...stylex.props(styles.marks)}>
             <IconTile name="github" size={48} />
-            <span aria-hidden="true" className="flex gap-1">
-              <span className="size-1 bg-line-strong" />
-              <span className="size-1 bg-line-strong" />
-              <span className="size-1 bg-line-strong" />
-              <span className="size-1 bg-line-strong" />
+            <span aria-hidden="true" {...stylex.props(styles.dots)}>
+              <span {...stylex.props(styles.dot)} />
+              <span {...stylex.props(styles.dot)} />
+              <span {...stylex.props(styles.dot)} />
+              <span {...stylex.props(styles.dot)} />
             </span>
             <img
               src={`${BASE_PATH}/mac-app-icon.png`}
               alt=""
-              className="size-12 shrink-0"
+              {...stylex.props(styles.appMark)}
             />
           </div>
-          <div className="flex items-center justify-between gap-4">
-            <div className="min-w-0 text-dialog-title font-semibold text-fg">
+          <div {...stylex.props(styles.titleRow)}>
+            <div {...stylex.props(styles.title, styles.titleFit)}>
               Install Open Session for GitHub
             </div>
             <StateChip
@@ -242,17 +377,17 @@ export function GithubManifestSetup({
           </div>
         </>
       ) : (
-        <div className="text-dialog-title font-semibold text-fg">
+        <div {...stylex.props(styles.title)}>
           Install Open Session for GitHub
         </div>
       )}
       <div
-        className={cn(
-          "flex flex-col",
-          formOwner === "organization" ? "gap-5" : "gap-2",
+        {...stylex.props(
+          styles.owner,
+          formOwner === "organization" && styles.ownerOrganization,
         )}
       >
-        <div className="text-label font-medium text-dim">App owner</div>
+        <div {...stylex.props(styles.label)}>App owner</div>
         <Segmented
           label="GitHub App owner"
           value={owner}
@@ -261,26 +396,18 @@ export function GithubManifestSetup({
               setOwner(value);
             }
           }}
-          className="w-full"
+          fill
         >
-          <SegmentedOption
-            value="personal"
-            className="flex-1 text-center phone:min-h-11 [&>span:last-child]:justify-center"
-          >
+          <SegmentedOption value="personal" xstyle={styles.ownerOption}>
             Personal account
           </SegmentedOption>
-          <SegmentedOption
-            value="organization"
-            className="flex-1 text-center phone:min-h-11 [&>span:last-child]:justify-center"
-          >
+          <SegmentedOption value="organization" xstyle={styles.ownerOption}>
             Organization
           </SegmentedOption>
         </Segmented>
         {formOwner === "organization" && (
-          <label className="flex flex-col gap-1">
-            <span className="text-label font-medium text-dim">
-              Organization ID
-            </span>
+          <label {...stylex.props(styles.orgField)}>
+            <span {...stylex.props(styles.label)}>Organization ID</span>
             <Input
               value={formInstallationOwner}
               onChange={(event) =>
@@ -290,7 +417,7 @@ export function GithubManifestSetup({
                 }))
               }
               placeholder="my-organization"
-              className="phone:min-h-11 phone:text-input-phone"
+
               disabled={starting}
               autoCapitalize="none"
               autoComplete="off"
@@ -299,11 +426,26 @@ export function GithubManifestSetup({
           </label>
         )}
       </div>
-      <p className="m-0 text-supporting leading-snug text-dim">
-        GitHub creates this App as private, so it can only be installed on the
-        account that owns it. You can add Apps for other accounts later.
-      </p>
-      <div className="flex flex-col gap-2">
+      {!github.clientIdConfigured && (
+        <div {...stylex.props(styles.multi)}>
+          <label {...sx(styles.multiLabel, SELECTABLE)}>
+            <Checkbox
+              checked={multiAccount}
+              onCheckedChange={(next) => setMultiAccount(Boolean(next))}
+              disabled={starting}
+            />
+            <span>
+              Allow installing on multiple accounts (personal + organization)
+            </span>
+          </label>
+          <p {...stylex.props(styles.multiHint)}>
+            {multiAccount
+              ? "Creates a public GitHub App so one App can be installed on both your organization and personal account."
+              : "Leave off for a private App on one account only. You can add another App for a personal or organization account below."}
+          </p>
+        </div>
+      )}
+      <div {...stylex.props(styles.steps)}>
         <GithubSetupStep
           label="Create GitHub app"
           guide={githubCreateAppGuide}
@@ -324,10 +466,8 @@ export function GithubManifestSetup({
             <>
               Leave OAuth during installation off, then turn on Enable Device
               Flow. Click “
-              <strong className="font-semibold text-tooltip-fg">
-                Save changes
-              </strong>
-              ” to finish.
+              <strong {...stylex.props(styles.strong)}>Save changes</strong>” to
+              finish.
             </>
           }
           href={settingsUrl}
@@ -339,11 +479,9 @@ export function GithubManifestSetup({
           href={installUrl}
         />
       </div>
-      {returnTo === "settings" && github.clientIdConfigured && (
-        <GithubAccountApps />
-      )}
+      {github.clientIdConfigured && <GithubAccountApps returnTo={returnTo} />}
       {result === "created" && (
-        <SettingsHint className="m-0">
+        <SettingsHint className={stylex.props(styles.flush).className}>
           GitHub App created. Enable Device Flow before you install it.
         </SettingsHint>
       )}

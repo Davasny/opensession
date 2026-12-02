@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   fetchProfile,
   removeProfileImage,
@@ -11,22 +11,55 @@ import { refreshPeople } from "../../lib/people";
 import { isTouchPrimary } from "../../lib/platform";
 import { errorMessage } from "../../lib/error-message";
 import { Button } from "../../ui/button";
-import { cn } from "../../ui/cn";
 import { Field, FieldGrid, Input } from "../../ui/input";
+import { ListRow } from "../../ui/list-row";
+import { pickFiles } from "../../lib/file-picker";
 import { OverlayAction } from "../../ui/overlay-action";
-import { SettingsForm, SettingsGroupLabel } from "../../ui/settings";
+import { overlayActionMarker } from "../../ui/markers.stylex";
+import {
+  SettingCard,
+  SettingLinkRow,
+  SettingRowDescription,
+  SettingRowTitle,
+  SettingsForm,
+  SettingsGroupLabel,
+} from "../../ui/settings";
+import { timeInZone } from "../../lib/local-time";
+import { SettingRow } from "./shared";
 import { ResponsiveDialog } from "../../ui/sheet";
 import { Spinner } from "../../ui/spinner";
 import { EmptyState, InlineAlert, Skeleton, SkeletonBar } from "../../ui/state";
 import { toast } from "../../ui/toast";
 import { IconImage, IconPencil, IconTrash } from "../icons";
-import { useCurrentUser } from "../UserPicker";
+import { useAuthStatus, useCurrentUser } from "../UserPicker";
 import { UserAvatar } from "../UserAvatar";
+import * as stylex from "@stylexjs/stylex";
+import {
+  color,
+  controlHeight,
+  corner,
+  leading,
+  media,
+  motion,
+  radius,
+  shadow,
+  space,
+  text,
+  tint,
+  weight,
+} from "../../ui/tokens.stylex";
+import {
+  pictureMarker,
+  settingsMedia,
+  settingsSize,
+} from "../../lib/settings.stylex";
+import { focusStyles } from "../../ui/focus-styles";
 
 /**
  * Settings > Personal > Account, first block: who you are on this instance.
  *
- * At rest it is a portrait, not a form: your picture and your name. Editing is
+ * At rest it is a portrait, not a form: your picture and your name, then the
+ * few facts others see of you as read-only rows (ProfileDetails). Editing is
  * a dialog, so the page a person opens to check something is not four input
  * rectangles they have to read past (and on a phone the fields get the whole
  * screen instead of a card's width).
@@ -60,20 +93,101 @@ export function ProfileSection() {
 
   return (
     <>
-      <SettingsGroupLabel className="mt-0">Profile</SettingsGroupLabel>
+      <SettingsGroupLabel xstyle={styles.firstLabel}>
+        Profile
+      </SettingsGroupLabel>
       {loadError ? (
         <InlineAlert>{loadError}</InlineAlert>
       ) : !profile ? (
         <ProfileSkeleton />
       ) : !profile.editable ? (
         <EmptyState placement="card">
-          You ({profile.user}) are not on this instance&rsquo;s roster yet. An
-          admin can add you on Settings &rsaquo; Members.
+          You are not a member yet. An admin can add you in Members.
         </EmptyState>
       ) : (
         <ProfileCard profile={profile} onChange={setProfile} />
       )}
     </>
+  );
+}
+
+const ROLE_LABEL = { owner: "Owner", admin: "Admin", member: "Member" };
+
+/** Now, to the minute, so a clock on the page keeps time while it is open. */
+function useMinuteClock(): Date {
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(new Date()), 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
+  return now;
+}
+
+/**
+ * What the rest of the workspace sees of you, under the portrait: the email
+ * and time zone you set (each opens the editor), the name you are mentioned
+ * by, and your role.
+ */
+function ProfileDetails({
+  profile,
+  onEdit,
+}: {
+  profile: Profile;
+  onEdit: () => void;
+}) {
+  const now = useMinuteClock();
+  const role = useAuthStatus()?.role;
+  const localTime = timeInZone(profile.timezone, now);
+  return (
+    <SettingCard>
+      <SettingLinkRow
+        onClick={onEdit}
+        trailing={
+          <span {...stylex.props(styles.detailValue)}>
+            {profile.email || "Not set"}
+          </span>
+        }
+      >
+        <SettingRowTitle>Email</SettingRowTitle>
+      </SettingLinkRow>
+      <SettingLinkRow
+        onClick={onEdit}
+        trailing={
+          <span {...stylex.props(styles.detailValue)}>
+            {profile.timezone || "Not set"}
+          </span>
+        }
+      >
+        <SettingRowTitle>Time zone</SettingRowTitle>
+        {localTime && (
+          <SettingRowDescription>{localTime} for you now</SettingRowDescription>
+        )}
+      </SettingLinkRow>
+      <SettingRow
+        title="Mentioned as"
+        desc="Changes with the first word of your name."
+        control={
+          <span {...stylex.props(styles.detailValue, styles.detailValueDim)}>
+            @{profile.shortName}
+          </span>
+        }
+      />
+      {role && (
+        <SettingRow
+          title="Role"
+          desc={
+            role === "member"
+              ? "An Owner or Admin can change it in Members."
+              : "You can change the workspace's settings."
+          }
+          control={
+            <span {...stylex.props(styles.detailValue, styles.detailValueDim)}>
+              {ROLE_LABEL[role]}
+            </span>
+          }
+        />
+      )}
+    </SettingCard>
   );
 }
 
@@ -90,9 +204,9 @@ export function ProfileSection() {
 function ProfileSkeleton() {
   return (
     <Skeleton label="Loading your profile">
-      <SettingsForm className="items-center gap-0 py-7">
-        <SkeletonBar className="size-20 rounded-avatar" />
-        <SkeletonBar className="mt-4 h-3 w-40" />
+      <SettingsForm xstyle={styles.profileCard}>
+        <SkeletonBar {...stylex.props(styles.ghostPicture)} />
+        <SkeletonBar {...stylex.props(styles.ghostName)} />
       </SettingsForm>
     </Skeleton>
   );
@@ -114,7 +228,6 @@ function ProfileCard({
   onChange: (next: Profile) => void;
 }) {
   const isPhone = useIsPhone();
-  const fileRef = useRef<HTMLInputElement>(null);
   const [editing, setEditing] = useState(false);
   const [name, setName] = useState(profile.name);
   const [email, setEmail] = useState(profile.email);
@@ -167,8 +280,6 @@ function ProfileCard({
       })
       .finally(async () => {
         setBusy(null);
-        // Clear the input or picking the same file twice does nothing.
-        if (fileRef.current) fileRef.current.value = "";
       });
   }
 
@@ -218,23 +329,16 @@ function ProfileCard({
 
   return (
     <>
-      <input
-        ref={fileRef}
-        type="file"
-        accept="image/png,image/jpeg,image/gif,image/webp"
-        className="hidden"
-        onChange={(e) => void pickPicture(e.target.files?.[0])}
-      />
-      <SettingsForm className="items-center gap-0 py-7">
+      <SettingsForm xstyle={styles.profileCard}>
         {/* The whole portrait opens the editor, with the badge as the mark
 				    that says so. A badge that is the only target makes a 28px hit
 				    area out of a 80px one, and the picture is what the eye goes to
 				    anyway. */}
-        <button
-          type="button"
+        <ListRow
+          variant="bare"
           onClick={() => setEditing(true)}
           aria-label="Edit profile"
-          className="focus-ring relative flex rounded-avatar"
+          xstyle={[focusStyles.ring, styles.picture]}
         >
           <UserAvatar
             name={profile.name}
@@ -247,23 +351,18 @@ function ProfileCard({
 					    themed surface: it sits on whatever photo a person uploaded,
 					    so it has to hold its own contrast in both themes instead of
 					    following the page. Same reason its ink is hard black. */}
-          <span
-            className="absolute -bottom-0.5 -right-0.5 grid size-8 place-items-center rounded-full bg-white text-black shadow-sm"
-            aria-hidden
-          >
+          <span {...stylex.props(styles.editBadge)} aria-hidden>
             {busy === "picture" ? (
               <Spinner size="sm" />
             ) : (
               <IconPencil size={16} dense />
             )}
           </span>
-        </button>
+        </ListRow>
         {/* Your name and nothing under it. The GitHub login is already on
 				    the account row below, and a timezone is a setting rather than
 				    something you recognize yourself by. */}
-        <div className="mt-3.5 text-item-title font-semibold text-fg">
-          {profile.name}
-        </div>
+        <div {...stylex.props(styles.name)}>{profile.name}</div>
       </SettingsForm>
       {/* An error from the picture has to be visible when the dialog is shut,
 			    since removing can be triggered from inside it and then reported
@@ -271,18 +370,17 @@ function ProfileCard({
       {error && !editing && (
         <InlineAlert onDismiss={() => setError(null)}>{error}</InlineAlert>
       )}
+      <ProfileDetails profile={profile} onEdit={() => setEditing(true)} />
       <ResponsiveDialog
         open={editing}
         onClose={() => setEditing(false)}
         phone={isPhone}
         label="Edit profile"
-        modalClassName="w-[min(420px,calc(100vw-32px))]"
+        modalXstyle={styles.dialog}
       >
         {(dismiss) => (
-          <form className="flex flex-col gap-3.5 p-5" onSubmit={submit}>
-            <div className="text-item-title font-semibold text-fg">
-              Edit profile
-            </div>
+          <form {...stylex.props(styles.form)} onSubmit={submit}>
+            <div {...stylex.props(styles.formTitle)}>Edit profile</div>
             {/* The picture is the control: the whole square picks a file,
 						    and the glyph arrives over the middle of it on hover rather
 						    than riding a corner all the time. A picture glyph rather
@@ -301,14 +399,19 @@ function ProfileCard({
 
 						    A touch client has no hover, so there the overlay stays
 						    on. */}
-            <div className="group/overlay-action relative mb-1 mt-1 w-max">
-              <button
-                type="button"
+            <div {...stylex.props(overlayActionMarker, styles.pictureHost)}>
+              <ListRow
+                variant="bare"
                 disabled={busy !== null}
-                onClick={() => fileRef.current?.click()}
+                onClick={() =>
+                  void pickFiles({
+                    multiple: false,
+                    accept: "image/png,image/jpeg,image/gif,image/webp",
+                  }).then(([file]) => pickPicture(file))
+                }
                 aria-label={pictureAction}
                 title={pictureAction}
-                className="focus-ring group relative flex rounded-avatar disabled:pointer-events-none"
+                xstyle={[focusStyles.ring, pictureMarker, styles.pictureButton]}
               >
                 <UserAvatar
                   name={name || profile.name}
@@ -321,11 +424,11 @@ function ProfileCard({
 								    to hold its own contrast instead of following the
 								    page. */}
                 <span
-                  className={cn(
-                    "absolute inset-0 flex flex-col items-center justify-center gap-1 rounded-avatar bg-black/45 text-white transition-opacity",
+                  {...stylex.props(
+                    styles.pictureOverlay,
                     busy === "picture" || isTouchPrimary
-                      ? "opacity-100"
-                      : "opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100",
+                      ? styles.overlayShown
+                      : styles.overlayOnHover,
                   )}
                   aria-hidden
                 >
@@ -337,20 +440,25 @@ function ProfileCard({
                       {/* One word: the button already carries the whole
 											    sentence as its accessible name, and 72px of
 											    picture cannot hold two. */}
-                      <span className="text-[10px] font-medium leading-none">
+                      <span {...stylex.props(styles.overlayLabel)}>
                         {profile.image ? "Change" : "Upload"}
                       </span>
                     </>
                   )}
                 </span>
-              </button>
+              </ListRow>
               {profile.image && (
                 <OverlayAction
                   disabled={busy !== null}
                   onClick={() => void removePicture()}
                   aria-label="Remove picture"
                   title="Remove picture"
-                  icon={<IconTrash className="text-red" size={16} />}
+                  icon={
+                    <IconTrash
+                      {...stylex.props(styles.removeGlyph)}
+                      size={20}
+                    />
+                  }
                 />
               )}
             </div>
@@ -358,7 +466,7 @@ function ProfileCard({
 						    the `<label>`, so text inside it joins the input's accessible
 						    name. The wrapper gives it the gap the label already has
 						    above the input, rather than the form's row gap. */}
-            <div className="flex min-w-0 flex-col gap-1.5">
+            <div {...stylex.props(styles.fields)}>
               <Field label="Name">
                 <Input
                   value={name}
@@ -373,7 +481,7 @@ function ProfileCard({
 							    All they need is which name their teammates will see, and
 							    that the old one still finds them. */}
               {shortNameChanging && (
-                <p className="m-0 text-supporting text-dim">
+                <p {...stylex.props(styles.hint)}>
                   {profile.shortName} becomes {nextShort} in mentions and
                   attribution. {profile.shortName} keeps working.
                 </p>
@@ -404,17 +512,12 @@ function ProfileCard({
                 {error}
               </InlineAlert>
             )}
-            <div className="mt-1 flex justify-end gap-2">
-              <Button
-                variant="ghost"
-                className={isPhone ? "min-h-11" : undefined}
-                onClick={dismiss}
-              >
+            <div {...stylex.props(styles.actions)}>
+              <Button variant="ghost" onClick={dismiss}>
                 Cancel
               </Button>
               <Button
                 variant="primary"
-                className={isPhone ? "min-h-11" : undefined}
                 type="submit"
                 disabled={!name.trim() || !dirty || busy !== null}
               >
@@ -427,3 +530,156 @@ function ProfileCard({
     </>
   );
 }
+
+const styles = stylex.create({
+  // Over the dialog's own width (settingsMedia.over).
+  dialog: {
+    width: settingsSize.profileDialog,
+  },
+  pictureHost: {
+    position: "relative",
+    marginBottom: space.s4,
+    marginTop: space.s4,
+    width: "max-content",
+  },
+  firstLabel: {
+    marginTop: 0,
+  },
+  // Colour comes from the link row (dim, full ink on hover); the plain
+  // rows beside them set their own.
+  detailValue: {
+    flexShrink: 0,
+    fontSize: text.label,
+  },
+  detailValueDim: { color: color.dim },
+  profileCard: {
+    alignItems: "center",
+    paddingBlock: space.s32,
+    gap: 0,
+  },
+  ghostPicture: {
+    width: settingsSize.profilePicture,
+    ["cornerShape"]: corner.squircle,
+    // Over SkeletonBar's own value (settingsMedia.over).
+    height: {
+      default: null,
+      [settingsMedia.over]: settingsSize.profilePicture,
+    },
+    borderRadius: {
+      default: null,
+      [settingsMedia.over]: "calc(32% * var(--rp))",
+    },
+  },
+  ghostName: {
+    marginTop: space.s16,
+    width: settingsSize.profileNameGhost,
+  },
+  picture: {
+    position: "relative",
+    display: "flex",
+    borderRadius: "calc(32% * var(--rp))",
+    ["cornerShape"]: corner.squircle,
+  },
+  editBadge: {
+    position: "absolute",
+    right: settingsSize.editBadgeOffset,
+    bottom: settingsSize.editBadgeOffset,
+    display: "grid",
+    width: controlHeight.md,
+    height: controlHeight.md,
+    placeItems: "center",
+    borderRadius: radius.pill,
+    ["cornerShape"]: "round",
+    backgroundColor: color.onScrim,
+    color: color.mask,
+    boxShadow: shadow.sm,
+  },
+  name: {
+    lineHeight: leading.title,
+    marginTop: space.s14,
+    fontSize: text.itemTitle,
+    fontWeight: weight.strong,
+    color: color.fg,
+  },
+  form: {
+    display: "flex",
+    flexDirection: "column",
+    gap: space.s14,
+    padding: space.s20,
+  },
+  formTitle: {
+    lineHeight: leading.title,
+    fontSize: text.itemTitle,
+    fontWeight: weight.strong,
+    color: color.fg,
+  },
+  pictureButton: {
+    position: "relative",
+    display: "flex",
+    borderRadius: "calc(32% * var(--rp))",
+    pointerEvents: {
+      default: null,
+      ":disabled": "none",
+    },
+    ["cornerShape"]: corner.squircle,
+  },
+  pictureOverlay: {
+    position: "absolute",
+    inset: 0,
+    display: "flex",
+    flexDirection: "column",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: space.s4,
+    borderRadius: "calc(32% * var(--rp))",
+    backgroundColor: tint.black45,
+    color: color.onScrim,
+    transitionProperty: "opacity",
+    transitionTimingFunction: motion.ease,
+    transitionDuration: motion.micro,
+    ["cornerShape"]: corner.squircle,
+  },
+  overlayShown: {
+    opacity: 1,
+  },
+  overlayOnHover: {
+    // ui-audit-keep: the upload hint over a picture that is itself the button.
+    opacity: {
+      default: 0,
+      [stylex.when.ancestor(":hover", pictureMarker)]: {
+        default: null,
+        [media.hover]: 1,
+      },
+      [stylex.when.ancestor(":focus-visible", pictureMarker)]: 1,
+    },
+  },
+  overlayLabel: {
+    fontSize: text.meta,
+    fontWeight: weight.medium,
+    lineHeight: leading.none,
+  },
+  removeGlyph: {
+    color: color.red,
+  },
+  fields: {
+    display: "flex",
+    minWidth: 0,
+    flexDirection: "column",
+    gap: space.s6,
+  },
+  hint: {
+    // Supporting copy: selectable, as base.css makes .text-supporting.
+    WebkitUserSelect: "text",
+    userSelect: "text",
+    margin: 0,
+    fontSize: text.label,
+    fontWeight: weight.regular,
+    color: color.dim,
+  },
+  actions: {
+    marginTop: space.s4,
+    display: "flex",
+    justifyContent: "flex-end",
+    gap: space.s8,
+  },
+});

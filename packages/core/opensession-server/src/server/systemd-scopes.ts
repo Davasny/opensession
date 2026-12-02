@@ -44,6 +44,23 @@ export function engineScopeSystemdArgs(env: LimitEnv = process.env): string[] {
   ];
 }
 
+/**
+ * Script runs (start_script) are the sanctioned home for long builds and full
+ * test suites. At the 6G engine budget a parallel `bun run check` or a cargo
+ * test run spent most of its time in memory.high reclaim, so scripts get a
+ * build-sized budget of their own.
+ */
+export function scriptScopeSystemdArgs(env: LimitEnv = process.env): string[] {
+  return [
+    `--slice=${ENGINE_SLICE}`,
+    property("MemoryHigh", value(env, "OPENSESSION_SCRIPT_MEMORY_HIGH", "24G")),
+    property("MemoryMax", value(env, "OPENSESSION_SCRIPT_MEMORY_MAX", "32G")),
+    property("MemorySwapMax", value(env, "OPENSESSION_SCRIPT_SWAP_MAX", "2G")),
+    property("TasksMax", value(env, "OPENSESSION_SCRIPT_TASKS_MAX", "4096")),
+    property("OOMPolicy", "stop"),
+  ];
+}
+
 export function previewScopeSystemdArgs(env: LimitEnv = process.env): string[] {
   return [
     `--slice=${PREVIEW_SLICE}`,
@@ -63,6 +80,40 @@ export function systemdUserEnv(
     PATH: env.PATH || "/usr/local/bin:/usr/bin:/bin",
     XDG_RUNTIME_DIR: env.XDG_RUNTIME_DIR || SYSTEMD_USER_RUNTIME,
   };
+}
+
+/**
+ * systemd 259 expands `$VAR` and `$$` in a scope's command the way ExecStart=
+ * does; earlier releases passed it through. Scoped commands are shell text
+ * (`echo $$`, `$PORT`), so keep them literal where the flag exists (254+).
+ */
+export function literalScopeArgs(systemdVersion: number | null): string[] {
+  return systemdVersion != null && systemdVersion >= 254
+    ? ["--expand-environment=no"]
+    : [];
+}
+
+let systemdRunVersionProbe: Promise<number | null> | undefined;
+/** The installed systemd-run's major version, read once off the event loop. */
+export function systemdRunVersion(): Promise<number | null> {
+  systemdRunVersionProbe ??= (async () => {
+    try {
+      const proc = Bun.spawn(["systemd-run", "--version"], {
+        stdin: "ignore",
+        stdout: "pipe",
+        stderr: "ignore",
+      });
+      const [out] = await Promise.all([
+        new Response(proc.stdout).text(),
+        proc.exited,
+      ]);
+      const version = Number(/^systemd (\d+)/.exec(out)?.[1]);
+      return Number.isFinite(version) ? version : null;
+    } catch {
+      return null;
+    }
+  })();
+  return systemdRunVersionProbe;
 }
 
 export async function systemdUserScopesAvailable(): Promise<boolean> {
@@ -95,6 +146,7 @@ export async function controlPlaneWorkloadCommand(
     env?: LimitEnv;
     cgroup?: string;
     scopesAvailable?: boolean;
+    systemdVersion?: number | null;
   } = {},
 ): Promise<{ command: string[]; env: Record<string, string>; unit?: string }> {
   const env = options.env ?? process.env;
@@ -110,6 +162,11 @@ export async function controlPlaneWorkloadCommand(
       "--collect",
       "--quiet",
       `--unit=${unit}`,
+      ...literalScopeArgs(
+        options.systemdVersion === undefined
+          ? await systemdRunVersion()
+          : options.systemdVersion,
+      ),
       ...engineScopeSystemdArgs(env),
       "--property=TimeoutStopSec=2",
       "--",
@@ -137,12 +194,21 @@ export async function previewScopeCommand(
   command: string[],
   worktreeDir: string,
   portalName: string,
-  options: { env?: LimitEnv; scopesAvailable?: boolean } = {},
+  options: {
+    env?: LimitEnv;
+    scopesAvailable?: boolean;
+    systemdVersion?: number | null;
+  } = {},
 ): Promise<{ command: string[]; env: Record<string, string>; unit?: string }> {
   const env = options.env ?? process.env;
   if (!(options.scopesAvailable ?? (await systemdUserScopesAvailable())))
     return { command, env: env as Record<string, string> };
   const unit = previewScopeUnit(worktreeDir, portalName);
+  const literal = literalScopeArgs(
+    options.systemdVersion === undefined
+      ? await systemdRunVersion()
+      : options.systemdVersion,
+  );
   return {
     command: [
       "systemd-run",
@@ -151,6 +217,7 @@ export async function previewScopeCommand(
       "--collect",
       "--quiet",
       `--unit=${unit}`,
+      ...literal,
       ...previewScopeSystemdArgs(env),
       "--property=TimeoutStopSec=5",
       "--",

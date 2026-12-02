@@ -263,6 +263,9 @@ export interface HostedRunOpts {
   author?: GitIdentity | null;
   user?: string;
   accountUser?: string;
+  steeredBy?: string;
+  /** See RunAgentOpts.automationAccounts. */
+  automationAccounts?: boolean;
   fallbackModel?: string;
   /** Stable provider-account affinity for internal fan-out workers. */
   accountAffinityKey?: string;
@@ -270,8 +273,10 @@ export interface HostedRunOpts {
    *  matching RunHostSpec fields). */
   effort?: string;
   fastMode?: boolean;
-  speed?: SessionSpeed; // unset falls back to fastMode; "ultrafast" needs GPT-6 Astra and a Pro $500 login
+  speed?: SessionSpeed; // unset falls back to fastMode; "ultrafast" needs Astra or Sol and a Pro $500 login
   pstackMode?: boolean;
+  /** See RunAgentOpts.compaction. */
+  compaction?: { atTokens: number; keepRecentTokens: number };
   accountId?: string;
   accountStrict?: boolean;
   usageCredits?: boolean;
@@ -491,12 +496,15 @@ async function* runAgentInProcess(
       author: opts.author,
       user: opts.user,
       accountUser: opts.accountUser,
+      steeredBy: opts.steeredBy,
+      automationAccounts: opts.automationAccounts,
       fallbackModel: opts.fallbackModel,
       accountAffinityKey: opts.accountAffinityKey,
       effort: opts.effort,
       fastMode: opts.fastMode,
       speed: opts.speed,
       pstackMode: opts.pstackMode,
+      compaction: opts.compaction,
       accountId: opts.accountId,
       accountStrict: opts.accountStrict,
       usageCredits: opts.usageCredits,
@@ -626,6 +634,8 @@ function hostedRunRecord(spec: RunHostSpec): ActiveRunRecord {
     linearGrant: spec.linearGrant,
     user: spec.user,
     accountUser: spec.accountUser,
+    steeredBy: spec.steeredBy,
+    automationAccounts: spec.automationAccounts,
     deniedTools: spec.deniedTools,
     publicationPolicy: spec.publicationPolicy,
     confirmTools: spec.confirmTools,
@@ -639,6 +649,7 @@ function hostedRunRecord(spec: RunHostSpec): ActiveRunRecord {
     fastMode: spec.fastMode,
     speed: spec.speed,
     pstackMode: spec.pstackMode,
+    compaction: spec.compaction,
     accountId: spec.accountId,
     accountStrict: spec.accountStrict,
     usageCredits: spec.usageCredits,
@@ -712,12 +723,15 @@ async function spawnHostRun(
     author: opts.author,
     user: opts.user,
     accountUser: opts.accountUser,
+    steeredBy: opts.steeredBy,
+    automationAccounts: opts.automationAccounts,
     fallbackModel: opts.fallbackModel,
     accountAffinityKey: opts.accountAffinityKey,
     effort: opts.effort,
     fastMode: opts.fastMode,
     speed: opts.speed,
     pstackMode: opts.pstackMode,
+    compaction: opts.compaction,
     accountId: opts.accountId,
     accountStrict: opts.accountStrict,
     usageCredits: opts.usageCredits,
@@ -2192,7 +2206,7 @@ export async function* reconcileUncertainHostEvents(
         reportedUncertain = true;
         yield {
           type: "runner_notice",
-          text: `${label} launch outcome remains uncertain. Recovery ownership was retained.`,
+          text: `${label} may still be starting`,
         };
       }
       console.warn(`[host-client] ${label} remains uncertain:`, error);

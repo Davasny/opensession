@@ -144,6 +144,13 @@ export interface RunHostSpec {
   /** Person whose personal provider subscription may serve the run when it
    *  differs from `user` (see agent-runner RunAgentOpts). */
   accountUser?: string;
+  /** Person who steered an automation-owned session's turn; the run's GitHub
+   *  credential follows them (see agent-runner RunAgentOpts). */
+  steeredBy?: string;
+  /** The run belongs to an automation: with no `accountUser`, provider
+   *  accounts come from the Automations group first, shared pool as backup.
+   *  Older hosts ignore it and use the shared pool. */
+  automationAccounts?: boolean;
   fallbackModel?: string;
   /** Stable provider-account affinity for internal fan-out workers. */
   accountAffinityKey?: string;
@@ -151,9 +158,12 @@ export interface RunHostSpec {
   effort?: string;
   /** OpenAI priority service tier for ChatGPT OAuth Codex runs. */
   fastMode?: boolean;
-  speed?: SessionSpeed; // unset falls back to fastMode; "ultrafast" needs GPT-6 Astra and a Pro $500 login
+  speed?: SessionSpeed; // unset falls back to fastMode; "ultrafast" needs Astra or Sol and a Pro $500 login
   /** Pstack mode: the pstack skill family is visible to the model. */
   pstackMode?: boolean;
+  /** Compact early: at `atTokens` of prompt, keeping about
+   *  `keepRecentTokens` of the newest messages (the Desk). Pi runs only. */
+  compaction?: { atTokens: number; keepRecentTokens: number };
   /** Pinned account in the active model provider's pool; pool fallback applies. */
   accountId?: string;
   /** Hard accountId pin — never rotate into the shared pool (cost cap). */

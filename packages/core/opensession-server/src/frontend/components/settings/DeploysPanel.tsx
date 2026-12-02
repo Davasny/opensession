@@ -7,7 +7,6 @@ import {
   setDeployRunning,
   type DeployDto,
 } from "../../lib/api";
-import { PRODUCT_NAME } from "../../lib/brand";
 import { Button } from "../../ui/button";
 import {
   SettingCard,
@@ -18,6 +17,8 @@ import {
 } from "../../ui/settings";
 import { EmptyState, InlineAlert } from "../../ui/state";
 import { SettingRow } from "./shared";
+import * as stylex from "@stylexjs/stylex";
+import { space } from "../../ui/tokens.stylex";
 
 // ── Deploys: internal web apps agents published with opensession-publish.
 // They outlive the session that made them, so this is where a human sees what
@@ -36,12 +37,7 @@ export function DeploysPanel() {
   const act = (p: Promise<unknown>) =>
     p.then(reload).catch((e) => setError(e.message));
 
-  const header = (
-    <SettingsHeader
-      title="Deploys"
-      description={`Web apps published from sessions, served at /d/<name>/ behind the same sign-in as ${PRODUCT_NAME}. They keep running after the session ends. Only $DATA_DIR survives a redeploy.`}
-    />
-  );
+  const header = <SettingsHeader title="Deploys" />;
 
   if (!deploys)
     return (
@@ -63,10 +59,7 @@ export function DeploysPanel() {
       )}
 
       {deploys.length === 0 ? (
-        <EmptyState placement="card">
-          Nothing published yet. Ask a session to build a small internal tool
-          and publish it.
-        </EmptyState>
+        <EmptyState placement="card">Nothing published yet.</EmptyState>
       ) : (
         <SettingCard>
           {deploys.map((d) => (
@@ -80,7 +73,7 @@ export function DeploysPanel() {
                   {d.lastError ? ` · last error: ${d.lastError}` : ""}
                   <br />
                   <a
-                    className="underline"
+                    {...stylex.props(styles.link)}
                     href={`/d/${d.name}/`}
                     target="_blank"
                     rel="noreferrer"
@@ -90,7 +83,10 @@ export function DeploysPanel() {
                   {d.sessionId ? (
                     <>
                       {" · "}
-                      <a className="underline" href={`/session/${d.sessionId}`}>
+                      <a
+                        {...stylex.props(styles.link)}
+                        href={`/session/${d.sessionId}`}
+                      >
                         <AgentName sessionId={d.sessionId} />
                       </a>
                     </>
@@ -98,7 +94,7 @@ export function DeploysPanel() {
                 </>
               }
               control={
-                <div className="flex items-center gap-1">
+                <div {...stylex.props(styles.status)}>
                   {d.currentVersion > 1 && (
                     <Button
                       size="sm"
@@ -133,9 +129,20 @@ export function DeploysPanel() {
         </SettingCard>
       )}
       <SettingsHint>
-        A deploy is agent-authored code running unsandboxed on this box for as
-        long as it is started. Delete anything you don't recognise.
+        Deploys run unsandboxed on this server. Delete any you don&rsquo;t
+        recognise.
       </SettingsHint>
     </SettingsPanel>
   );
 }
+
+const styles = stylex.create({
+  link: {
+    textDecorationLine: "underline",
+  },
+  status: {
+    display: "flex",
+    alignItems: "center",
+    gap: space.s4,
+  },
+});

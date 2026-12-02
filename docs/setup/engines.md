@@ -3,7 +3,7 @@
 Open Session sends every production model turn through the bundled Pi runtime;
 there is no separate `pi` executable to install. Model ids use
 `pi/<provider>/<model>`. Recognized bare ids such as `claude-fable-5-2` and
-`gpt-6.1-sol`, and provider paths such as `openai/gpt-6.1-sol`, normalize to
+`gpt-6.2-sol`, and provider paths such as `openai/gpt-6.2-sol`, normalize to
 that form at dispatch. See the [generated engine catalog](../generated/engines.md)
 for the current routing table.
 
@@ -39,17 +39,53 @@ matching provider credentials exist. New provider model lists are stored in
 Anthropic turns use the native in-process provider by default. Setting
 `"anthropicTransport": "bridge"` selects the loopback bridge as a rollback;
 absent and unrecognized values use the in-process provider.
+`"anthropicTransport": "remote"` keeps the same provider but runs its Claude
+Code processes in a separate Claude host service that never receives an
+account's token; see [claude-host.md](../claude-host.md).
+
+Each turn of a session runs in its own process, and the Claude Agent SDK keeps
+a conversation in its own session files. So that a later turn continues the
+same SDK session, and reads the provider's prompt cache instead of writing the
+whole conversation again, the provider records which SDK session holds the
+conversation in `claude-sdk-sessions.json` beside Pi's session file. The next
+turn resumes it when Pi's history still starts with the messages that session
+has seen and the same account can serve; otherwise, or when the resume fails,
+it replays the conversation into a new SDK session. The file can be deleted at
+any time.
+
+A conversation keeps the system prompt it started with. Pi records a later
+change to its prompt (the run instructions, `AGENTS.md`, the skills list) as a
+new system message in the transcript, and sending the changed prompt would
+make the provider write the whole conversation to its cache again. The
+provider sends the original prompt on every request and delivers each change
+as a short note at its place in the conversation: the lines added to and
+dropped from a section, or the whole section when most of it is new. A
+compaction starts over with the then-current prompt. Tool declarations are
+always the current set, so text that differs between turns or between people
+does not belong in a tool's description or schema.
 
 ## Configure model access
 
 Enabling Pi only opens the engine gate. Add at least one usable account or API
 key under **Settings → Providers**:
 
-- `pi/anthropic/*` uses the Claude account pool. Add a setup token created with
-  `claude setup-token`; a separate Claude sign-in can provide usage and reset
+- `pi/anthropic/*` uses the Claude account pool. **Add account** under
+  Settings → Providers offers **Sign in with Claude**: the server runs
+  `claude setup-token` itself, Claude Code opens the sign-in in a browser on
+  that machine (or you open the link it prints and paste back the code), and
+  the account is added when the token is created. You can also paste a token
+  from `claude setup-token` run elsewhere. A separate Claude sign-in can
+  provide usage and reset
   data.
+- `pi/anthropic/claude-mythos-*` needs a Claude API account: Anthropic offers
+  Mythos to verified API organizations, not to Claude subscriptions. See
+  [Claude API accounts](#claude-api-accounts).
 - `pi/openai/*` uses the OpenAI account pool, which accepts ChatGPT sign-ins or
   OpenAI API keys.
+- `pi/google/*` uses a Gemini API key from Google AI Studio, added under
+  **Gemini**. See [Gemini and Google AI plans](#gemini-and-google-ai-plans).
+- `pi/google-vertex/*` runs Gemini on a Google Cloud project through Vertex AI,
+  added under **Vertex AI**. See [Vertex AI](#vertex-ai).
 - Other providers use one API key, an optional base URL, and the provider's
   model ids under **Your own providers**. `anthropic` and `openai` cannot be
   configured there because they use the account pools.
@@ -63,7 +99,7 @@ The UI writes these files with mode `0600`:
 
 | File                                  | Contents                                                                            |
 | ------------------------------------- | ----------------------------------------------------------------------------------- |
-| `~/.opensession/claude-accounts.json` | Claude setup tokens and optional usage credentials                                  |
+| `~/.opensession/claude-accounts.json` | Claude setup tokens, usage credentials, API keys, and federation IDs                |
 | `~/.opensession/codex-accounts.json`  | ChatGPT sign-ins and OpenAI API keys                                                |
 | `~/.opensession/xai-accounts.json`    | SuperGrok / X Premium sign-ins (xAI OAuth tokens)                                   |
 | `~/.opensession/model-providers.json` | Third-party provider keys, base URLs, picker models, and optional pool restrictions |
@@ -84,10 +120,103 @@ fresh access tokens and no refresh token, so a sandbox can neither rotate nor
 kill the host's sign-in;
 the host keeps every stored token ahead of expiry on its own.
 
+### Gemini and Google AI plans
+
+Gemini runs on a Gemini API key. Create one at
+[aistudio.google.com/apikey](https://aistudio.google.com/apikey) and paste it
+under **Settings → Providers → Gemini**. Saving reads the key's model list from
+the Gemini API (`GET /v1beta/models`), adds the newest chat models to the
+picker as `pi/google/<model>`, and records Google's context and output limits
+for models newer than Pi's bundled catalog. **Discover models** in the row's
+menu reads the list again. The key is stored as the `google` provider in
+`model-providers.json`.
+
+There is no Google AI Pro or Ultra subscription sign-in. Google's terms do not
+allow third-party agents to use the Gemini CLI or Antigravity sign-in, and
+accounts that do can be suspended. Google AI Pro and Ultra plans instead come
+with monthly Google Cloud developer credits that pay for Gemini API usage:
+
+1. Subscribe to the plan as the primary member. Family members cannot use the
+   credits.
+2. In [AI Studio billing](https://aistudio.google.com/billing), create your
+   Google Developer Program profile, claim the credits, and link a Cloud
+   billing account. Credits are issued monthly from the date you first claim
+   them and stay valid for 12 months.
+3. Keep the prepayment balance Google requires for credits to draw down.
+4. Create the API key in that billing project and add it under **Gemini**.
+
+When the credits run out, usage is billed to the linked billing account.
+Set a budget on it if that should not happen.
+
+### Vertex AI
+
+Vertex AI runs Gemini on your own Google Cloud project, under that project's
+quota, billing, and Google Cloud terms. Under **Settings → Providers → Vertex
+AI**, paste one of:
+
+- A service account key file (JSON) for an account with the **Vertex AI
+  User** role (`roles/aiplatform.user`). The project defaults to the key's
+  `project_id`.
+- A Vertex API key, if your organization allows them.
+
+Location defaults to `global`, which serves every Gemini model. Set a region
+such as `us-central1` to keep requests in that region. The credential is
+stored as the `google-vertex` provider in `model-providers.json`. A service
+account key also gets a copy under `~/.opensession/secrets/google-vertex/`
+(mode `0600`), because Pi's Vertex adapter reads service account keys from a
+file.
+
+The picker starts with the Vertex models Pi's catalog describes. Newer models
+run by id (`pi/google-vertex/<model>`). Add them to **Picker models** or type
+the id. A Gemini model missing from Pi's catalog runs with a 1M-token window,
+64K output, image input, and the model's default thinking. Gemini 4 Neon,
+Hydrogen, Carbon, and Argon have built-in price estimates; other unknown ids
+need a catalog row in `model-providers.json` to report costs.
+
+Gemini 4 estimates use Google's standard USD list prices, including cached
+input and reasoning output, with the regional uplift outside `global`.
+They exclude account discounts and invoice credits, including Carbon and
+Argon's introductory credit through November 30, 2026. Neon and Hydrogen
+cache-write rates begin January 12, 2027; the current Pi adapter reports no
+cache writes. See [Google's pricing](https://cloud.google.com/model-garden/pricing).
+Explicit catalog rows override these defaults. Rates apply when a request
+finishes; previously recorded zero-cost usage is not backfilled.
+
 Legacy top-level counterparts such as `~/.opensession-claude-accounts.json`
 remain supported when the grouped path is absent. Run `opensession doctor`
 after setup to verify that the engine and the default model have usable
 capacity.
+
+### Claude API accounts
+
+A Claude API account bills an Anthropic API organization instead of a Claude
+subscription. It serves only Mythos runs, so metered API spend never stands in
+for subscription capacity. Once one exists, Mythos runs use API accounts only.
+An API account has no usage meters; a rate limit sidelines it for a minute, or
+until the reset the error states. When `bridge.accounts` in `model-providers.json`
+limits Claude runs to listed accounts, add each new API account's id there;
+until then it serves nothing and the picker does not offer Mythos.
+
+Add one under **Settings → Providers → Add account → Claude account**, with
+one of two kinds:
+
+- **Workload identity** (recommended; no stored secret). Open Session signs a
+  short-lived ID token with its workload identity issuer and exchanges it for
+  a short-lived Claude API access token, which it refreshes before expiry. In
+  the Claude Console, register this server's issuer (the dialog shows the
+  issuer URL, or an inline JWKS when Anthropic cannot reach the server), then
+  create a service account and a federation rule that matches the dialog's
+  subject and audience. Enter the organization, federation rule, and service
+  account IDs, plus a workspace ID when the rule covers several workspaces.
+  Open Session tests the exchange before saving. A token lifetime of one hour
+  keeps exchanges infrequent. With web sign-in on, only the host operator can
+  add a workload identity account, because it spends whatever organization
+  trusts this server's issuer.
+- **API key**: a static `sk-ant-api…` key. Prefer workload identity where a
+  program limits long-lived keys.
+
+With web sign-in on, only an API account's owner or the host operator can
+rename, reassign, return, or remove it.
 
 ### Custom OpenAI-compatible providers
 
@@ -165,8 +294,8 @@ Haiku-backed runs and derived one-shots instead cross providers to
 `gpt-5.6-luna` when the Claude pool is exhausted or unavailable. Override that
 with `OPENSESSION_HAIKU_FALLBACK_MODEL`, or set it to `none` to disable the
 Haiku-specific fallback. Other one-shots fall over only when their caller
-names a cross-provider chain: the PR merge-risk scorer tries `gpt-6-astra`,
-then `gpt-6.1-sol`, when the review model's pool is dry.
+names a cross-provider chain: the PR merge-risk scorer tries `gpt-6.2-astra`,
+then `gpt-6.2-sol`, when the review model's pool is dry.
 When the current model's whole account pool is unavailable, the runner tries
 configured fallback providers. Equal or stronger hops proceed automatically;
 an interactive downgrade asks first. A cross-provider hop starts a fresh Pi

@@ -1,39 +1,154 @@
-import React, { useEffect, useRef, useState } from "react";
+import * as stylex from "@stylexjs/stylex";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { paneGapStyles } from "../lib/pane-gap-classes";
+import { splitScale } from "../lib/shell.stylex";
+import { appBodyMarker } from "../ui/markers.stylex";
+import { color, layer, media, motion, space } from "../ui/tokens.stylex";
 import { useWebSocket } from "../hooks/useWebSocket";
 import { clampSplitRatio } from "../lib/split-tabs";
+import { trackPointerDrag } from "../lib/pointer-drag";
+import { useShellHole } from "../hooks/useShellHole";
 
 type Socket = ReturnType<typeof useWebSocket>;
 export type SplitSide = "left" | "right";
 
 // The middle column is the divider hairline itself — no gutter around it. Its
 // grab area is a wider ::after overlay (see DIVIDER) so pointing at it stays
-// easy without a channel of background between the two panes.
-const splitColumns = (ratio: number) => `${ratio * 100}% 1px minmax(0, 1fr)`;
+// easy without a channel of background between the two panes. The left share
+// is a variable on the pane rather than a number in this template, so the new
+// layout's window row (SplitTabRow) puts each column's tabs over it from the
+// same value, mid-drag included.
+// The middle track is `--split-gap` wide: the 1px hairline, or in the new
+// layout the strip of window chrome between two separate pages (DIVIDER).
+const SPLIT_COLUMNS =
+  "calc(var(--split-ratio, 0.5) * 100%) var(--split-gap, 1px) minmax(0, 1fr)";
 
-/**
- * A column. `.session-tabs` stays a real class name (SessionViewer's phone
- * chrome and legacy.css both key structural `:has()` rules off it), so the bar
- * still sizes to its content here while everything after it takes the rest.
- */
-const COLUMN =
-  "relative flex min-h-0 min-w-0 flex-col overflow-hidden " +
-  "[&>.session-tabs]:shrink-0 [&>:not(.session-tabs)]:min-h-0 [&>:not(.session-tabs)]:flex-1";
+/** Where the split's share lives: the pane, which holds the window row too. */
+function ratioHost(root: HTMLElement): HTMLElement {
+  return root.parentElement ?? root;
+}
 
-/**
- * The divider IS the seam — one hairline on the same token as every other
- * divider, with the panes butted straight onto it. The grab area is an
- * ::after spilling 4px over both panes, so it takes no layout width of its
- * own. It lights up while hovered and stays lit for the whole drag.
- */
-const DIVIDER =
-  "relative z-[5] cursor-col-resize touch-none bg-line transition-[background-color] " +
-  "after:absolute after:inset-y-0 after:-left-1 after:-right-1 after:content-[''] " +
-  "hover:bg-accent [body.resizing-tab-split_&]:bg-accent";
+const RESIZING = ":is(body.resizing-tab-split *)";
+/** Where the chrome is see-through (the desktop shell's window material) or
+ *  a gradient (Glass), no flat colour matches it, so the panel cuts the gap
+ *  and the corners out of itself instead (WORKSPACE_SHELL, from the gap's
+ *  box measured below). What the divider paints there is cut away with it,
+ *  so the hairlines either side light up in its place. */
+const SEE_THROUGH =
+  ":is(html:is(.material-backdrop, [data-material=glass]) [data-new-layout] *)";
+const lit = <T,>(rest: T, value: T) => ({
+  default: rest,
+  ":hover": { default: null, [media.hover]: value },
+  [RESIZING]: value,
+});
+
+const styles = stylex.create({
+  root: {
+    display: "grid",
+    minHeight: 0,
+    minWidth: 0,
+    flex: 1,
+    // The new layout's gap reaches 1px up onto the window row's bottom line.
+    overflow: {
+      default: "hidden",
+      [stylex.when.ancestor(":is([data-new-layout])", appBodyMarker)]:
+        "visible",
+    },
+    "--split-gap": {
+      default: null,
+      [stylex.when.ancestor(":is([data-new-layout])", appBodyMarker)]:
+        splitScale.gap,
+    },
+  },
+  /**
+   * A column: its own tab bar above its own pane. The bar keeps its height
+   * (the strip does not shrink) and the pane takes the rest.
+   */
+  column: {
+    position: "relative",
+    display: "flex",
+    minHeight: 0,
+    minWidth: 0,
+    flexDirection: "column",
+    overflow: "hidden",
+  },
+  left: { zIndex: 0 },
+  /**
+   * The right page lies over the left one: it casts a shadow across the
+   * divider, so the split reads as two pages rather than one sheet with a
+   * rule down it. The new layout parts them with a gap instead. Each column
+   * is its own stacking context, the right one above the left so the cast
+   * lands on it, and both below the divider so the grab area stays on top.
+   */
+  right: {
+    zIndex: 1,
+    boxShadow: {
+      default: "var(--split-edge-shadow)",
+      [stylex.when.ancestor(":is([data-new-layout])", appBodyMarker)]: "none",
+    },
+  },
+  hidden: { display: "none" },
+  /**
+   * The divider IS the seam: the right page's left edge, with the panes
+   * butted straight onto it, in the tab outline's colour so the right
+   * strip's first tab rises straight up from it. The grab area is an
+   * ::after spilling 4px over both panes, so it takes no layout width. It
+   * lights up while hovered and stays lit for the whole drag.
+   *
+   * The new layout: two pages with the window's chrome between them. The
+   * gap is chrome carried down from the window row, so it starts on the
+   * row's bottom line and paints over the workspace outline where that runs
+   * across it. Each page's inner edge is a hairline either side.
+   */
+  divider: {
+    position: "relative",
+    zIndex: {
+      default: 5,
+      [stylex.when.ancestor(":is([data-new-layout])", appBodyMarker)]:
+        layer.shellOverlay,
+    },
+    cursor: "col-resize",
+    touchAction: "none",
+    marginTop: {
+      default: null,
+      [stylex.when.ancestor(":is([data-new-layout])", appBodyMarker)]:
+        splitScale.lift,
+    },
+    backgroundColor: {
+      ...lit(splitScale.edge, color.accent),
+      [stylex.when.ancestor(":is([data-new-layout])", appBodyMarker)]: lit(
+        color.sidebar,
+        color.accent,
+      ),
+    },
+    boxShadow: {
+      default: null,
+      [stylex.when.ancestor(":is([data-new-layout])", appBodyMarker)]:
+        splitScale.edges,
+      [SEE_THROUGH]: lit(splitScale.edges, splitScale.edgesLit),
+    },
+    transitionProperty: "background-color",
+    transitionDuration: motion.micro,
+    transitionTimingFunction: motion.ease,
+    "::after": {
+      content: '""',
+      position: "absolute",
+      insetBlock: 0,
+      left: `calc(-1 * ${space.s4})`,
+      right: `calc(-1 * ${space.s4})`,
+    },
+  },
+});
 
 interface Props {
   /** Which column holds the focused tab — it owns the shared header chrome. */
   focusedSide: SplitSide;
   ratio: number;
+  /**
+   * The side filling the pane on its own (Focus pane), or null for both. The
+   * other column stays mounted and hidden, so its scroll and draft survive.
+   */
+  zoomedSide?: SplitSide | null;
   onFocusSide: (side: SplitSide) => void;
   onRatioChange: (ratio: number) => void;
   /**
@@ -55,6 +170,7 @@ interface Props {
 export function SessionSplit({
   focusedSide,
   ratio,
+  zoomedSide = null,
   onFocusSide,
   onRatioChange,
   renderColumn,
@@ -65,10 +181,16 @@ export function SessionSplit({
   const leftSocket = useWebSocket(focusedSide === "left");
   const rightSocket = useWebSocket(focusedSide === "right");
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const dividerRef = useRef<HTMLDivElement | null>(null);
   const stopResizeRef = useRef<(() => void) | null>(null);
   const [draftRatio, setDraftRatio] = useState(() => clampSplitRatio(ratio));
 
   useEffect(() => setDraftRatio(clampSplitRatio(ratio)), [ratio]);
+  useLayoutEffect(() => {
+    const root = rootRef.current;
+    if (root)
+      ratioHost(root).style.setProperty("--split-ratio", String(draftRatio));
+  }, [draftRatio]);
   useEffect(
     () => () => {
       stopResizeRef.current?.();
@@ -76,6 +198,13 @@ export function SessionSplit({
     },
     [],
   );
+  useLayoutEffect(() => {
+    const host = rootRef.current && ratioHost(rootRef.current);
+    return () => {
+      host?.style.removeProperty("--split-ratio");
+    };
+  }, []);
+  useShellHole("--split-hole", dividerRef, !zoomedSide);
 
   function startResize(event: React.PointerEvent<HTMLDivElement>) {
     if (event.button !== 0) return;
@@ -84,38 +213,29 @@ export function SessionSplit({
     if (!root) return;
     stopResizeRef.current?.();
     document.body.classList.add("resizing-tab-split");
-    const move = (moveEvent: PointerEvent) => {
-      const rect = root.getBoundingClientRect();
-      const next = clampSplitRatio(
-        (moveEvent.clientX - rect.left) / rect.width,
-      );
-      // Keep Motion's reorder items out of React's layout-projection cycle while
-      // the grid moves, otherwise the right tab visibly trails its pane.
-      root.style.gridTemplateColumns = splitColumns(next);
-    };
+    let next = draftRatio;
     const cleanup = () => {
       document.body.classList.remove("resizing-tab-split");
-      window.removeEventListener("pointermove", move);
-      window.removeEventListener("pointerup", stop);
-      window.removeEventListener("pointercancel", cancel);
       stopResizeRef.current = null;
     };
-    const stop = (upEvent: PointerEvent) => {
-      const rect = root.getBoundingClientRect();
-      const next = clampSplitRatio((upEvent.clientX - rect.left) / rect.width);
-      root.style.gridTemplateColumns = splitColumns(next);
-      setDraftRatio(next);
-      onRatioChange(next);
-      cleanup();
-    };
-    const cancel = () => {
-      root.style.gridTemplateColumns = splitColumns(draftRatio);
-      cleanup();
-    };
-    stopResizeRef.current = cancel;
-    window.addEventListener("pointermove", move);
-    window.addEventListener("pointerup", stop);
-    window.addEventListener("pointercancel", cancel);
+    stopResizeRef.current = trackPointerDrag({
+      move: (moveEvent) => {
+        const rect = root.getBoundingClientRect();
+        next = clampSplitRatio((moveEvent.clientX - rect.left) / rect.width);
+        // Keep Motion's reorder items out of React's layout-projection cycle
+        // while the grid moves, otherwise the right tab visibly trails its pane.
+        ratioHost(root).style.setProperty("--split-ratio", String(next));
+      },
+      end: () => {
+        cleanup();
+        setDraftRatio(next);
+        onRatioChange(next);
+      },
+      cancel: () => {
+        ratioHost(root).style.setProperty("--split-ratio", String(draftRatio));
+        cleanup();
+      },
+    });
   }
 
   const column = (side: SplitSide, socket: Socket) => {
@@ -124,7 +244,11 @@ export function SessionSplit({
     };
     return (
       <div
-        className={COLUMN}
+        {...stylex.props(
+          styles.column,
+          side === "left" ? styles.left : !zoomedSide && styles.right,
+          zoomedSide && zoomedSide !== side && styles.hidden,
+        )}
         onFocusCapture={focus}
         onPointerDownCapture={focus}
       >
@@ -136,17 +260,31 @@ export function SessionSplit({
   return (
     <div
       ref={rootRef}
-      className="grid min-h-0 min-w-0 flex-1 overflow-hidden"
-      style={{ gridTemplateColumns: splitColumns(draftRatio) }}
+      {...stylex.props(styles.root)}
+      // The workspace panel cuts the gap out of itself while it shows.
+      data-tab-split={zoomedSide ? undefined : ""}
+      style={{
+        gridTemplateColumns: zoomedSide ? "minmax(0, 1fr)" : SPLIT_COLUMNS,
+      }}
     >
       {column("left", leftSocket)}
       <div
-        className={DIVIDER}
+        ref={dividerRef}
+        {...stylex.props(styles.divider, zoomedSide && styles.hidden)}
         role="separator"
         aria-orientation="vertical"
         aria-label="Resize split tabs"
         onPointerDown={startResize}
-      />
+      >
+        {/* The pages' inner corners at either end of the gap, shared with
+            the side panel's gap (lib/pane-gap-classes). */}
+        <span
+          {...stylex.props(paneGapStyles.corners, paneGapStyles.cornersTop)}
+        />
+        <span
+          {...stylex.props(paneGapStyles.corners, paneGapStyles.cornersBottom)}
+        />
+      </div>
       {column("right", rightSocket)}
     </div>
   );

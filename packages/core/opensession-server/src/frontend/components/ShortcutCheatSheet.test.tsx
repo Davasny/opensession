@@ -36,11 +36,13 @@ let sheet: typeof import("./ShortcutCheatSheet");
 let mod: typeof import("../lib/shortcuts");
 let chordMod: typeof import("../lib/shortcut-chord");
 
+// The first import compiles the dialog's StyleX graph, which can outlast the
+// default hook timeout on a loaded machine.
 beforeAll(async () => {
   sheet = await import("./ShortcutCheatSheet");
   mod = await import("../lib/shortcuts");
   chordMod = await import("../lib/shortcut-chord");
-});
+}, 30_000);
 
 describe("shortcut cheat sheet", () => {
   test("nothing renders while it is closed", () => {
@@ -74,22 +76,22 @@ describe("shortcut cheat sheet", () => {
   });
 
   test("a rebind is what the card draws, not the shipped default", () => {
-    mod.setShortcutBindings("desk", ["mod+shift+f7"]);
+    mod.setShortcutBindings("sidebar-toggle", ["mod+shift+f7"]);
     const html = renderToStaticMarkup(<sheet.ShortcutCheatSheetBody />);
     // The glyphs, not the stored chord: this is the reader's keyboard.
-    for (const cap of mod.shortcutKeys("desk")[0] ?? []) {
+    for (const cap of mod.shortcutKeys("sidebar-toggle")[0] ?? []) {
       expect(html).toContain(`>${cap}</kbd>`);
     }
     expect(html).toContain("F7");
-    mod.resetShortcutBindings("desk");
+    mod.resetShortcutBindings("sidebar-toggle");
   });
 
   test("an unassigned command still holds its row", () => {
-    mod.setShortcutBindings("desk", []);
+    mod.setShortcutBindings("sidebar-toggle", []);
     const html = renderToStaticMarkup(<sheet.ShortcutCheatSheetBody />);
-    expect(html).toContain("Desk");
+    expect(html).toContain("Toggle sidebar");
     expect(html).toContain("Not set");
-    mod.resetShortcutBindings("desk");
+    mod.resetShortcutBindings("sidebar-toggle");
   });
 });
 

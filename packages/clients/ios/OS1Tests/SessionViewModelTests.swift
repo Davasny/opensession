@@ -200,6 +200,25 @@ final class SessionViewModelTests: XCTestCase {
         XCTAssertEqual(reopened.session.title, "Updated")
     }
 
+    func testResolvedCreateKeepsTheSeededConversation() {
+        let cache = SessionViewModelCache(capacity: 2)
+        let pending = cache.viewModel(
+            for: Session(id: "pending-1"),
+            scope: serverA,
+            seed: SessionViewModel.OptimisticSeed(prompt: "Fix the bug", images: [])
+        )
+
+        cache.rekey(from: "pending-1", to: Session(id: "bks-9"))
+        let resolved = cache.viewModel(for: Session(id: "bks-9"), scope: serverA)
+
+        XCTAssertTrue(pending === resolved, "the chat on screen is not rebuilt")
+        XCTAssertEqual(resolved.session.id, "bks-9")
+        XCTAssertEqual(resolved.actionCards.sessionId, "bks-9")
+        XCTAssertEqual(resolved.localFolders.sessionId, "bks-9")
+        XCTAssertEqual(resolved.entries.map(\.text), ["Fix the bug"])
+        XCTAssertEqual(cache.cachedSessionIds, ["bks-9"])
+    }
+
     func testPageCacheEvictsLeastRecentlyUsedConversation() {
         let cache = SessionViewModelCache(capacity: 2)
         _ = cache.viewModel(for: Session(id: "bks-1"), scope: serverA)
@@ -290,6 +309,30 @@ final class SessionViewModelTests: XCTestCase {
         }
         XCTAssertEqual(noticed.notice?.title, "App update paused. No action needed.")
         XCTAssertEqual(noticed.notice?.tone, NoticeTone.warn.rawValue)
+    }
+
+    /// The server's tone wins over the wording, and a detail line stays
+    /// behind the title rather than in it.
+    func testServerNoticeToneAndDetail() {
+        let viewModel = makeViewModel()
+        viewModel.handle(.transcriptInit(
+            sessionId: "bks-1",
+            entries: [entry("e1", "assistant", text: "Had a look")],
+            cursor: .empty
+        ))
+
+        viewModel.handle(.notice(
+            "Sandbox unavailable · prompt not run\nconnection refused",
+            tone: .error
+        ))
+
+        guard case .message(let noticed)? = viewModel.displayBlocks.last else {
+            return XCTFail("expected the notice to render as its own block")
+        }
+        XCTAssertEqual(noticed.notice?.title, "Sandbox unavailable · prompt not run")
+        XCTAssertEqual(noticed.notice?.tone, NoticeTone.error.rawValue)
+        XCTAssertEqual(noticed.notice?.body, "collapsed")
+        XCTAssertEqual(noticed.text, "connection refused")
     }
 
     /// A socket dropping is not an event in the session's history, and it
@@ -693,6 +736,86 @@ final class SessionViewModelTests: XCTestCase {
         XCTAssertEqual(requested, ["bks-1", "bks-1", "bks-1", "bks-1"])
     }
 
+    /// A merged PR whose link waits on production is re-fetched on the web's
+    /// cadence while the session is on screen; production arriving, the app
+    /// leaving the foreground, or the view closing ends the poll.
+    func testMergedPrPollsUntilProductionArrives() async {
+        func merged(_ staging: String) -> PrDetails {
+            try! JSONDecoder().decode(
+                PrDetails.self,
+                from: Data(#"{"number":7,"state":"MERGED","staging":\#(staging)}"#.utf8)
+            )
+        }
+        let awaiting = merged(#"{"url":"https://preview.example.test","awaitingProduction":true}"#)
+        let deployed = merged(#"{"url":"https://example.test","production":true}"#)
+        let clock = ManualClock()
+        var answers = [awaiting, awaiting, deployed]
+        var loads = 0
+        let viewModel = SessionViewModel(
+            session: Session(id: "bks-1"),
+            socketFactory: { MockSocket() },
+            clock: clock,
+            prLoader: { _ in
+                loads += 1
+                return answers.isEmpty ? deployed : answers.removeFirst()
+            }
+        )
+        func settle() async { for _ in 0..<8 { await Task.yield() } }
+        func tick() async {
+            await settle()
+            clock.advance(by: SessionViewModel.productionPollInterval)
+            await settle()
+        }
+        XCTAssertEqual(SessionViewModel.productionPollInterval, .seconds(60))
+
+        // Land the handshake so the connection grace holds no sleeper: the
+        // clock's only sleeper is then the poll.
+        viewModel.start()
+        viewModel.handle(.hello(bootId: "boot-1"))
+        viewModel.handle(.transcriptInit(
+            sessionId: "bks-1",
+            entries: [TranscriptEntry(id: "e1", type: "assistant", content: "hi")],
+            cursor: .empty
+        ))
+        await settle()
+        XCTAssertEqual(viewModel.connectionState, .connected)
+        XCTAssertEqual(loads, 1)
+        XCTAssertEqual(viewModel.prDetails?.staging?.awaitingProduction, true)
+        XCTAssertEqual(clock.pendingSleepers, 1, "awaiting production arms the poll")
+
+        // Backgrounded: no polling; coming back refetches and re-arms.
+        viewModel.appDidEnterBackground()
+        await settle()
+        XCTAssertEqual(clock.pendingSleepers, 0)
+        clock.advance(by: SessionViewModel.productionPollInterval)
+        await settle()
+        XCTAssertEqual(loads, 1)
+        viewModel.appDidBecomeActive()
+        await settle()
+        XCTAssertEqual(loads, 2)
+        XCTAssertEqual(clock.pendingSleepers, 1)
+
+        await tick()
+        XCTAssertEqual(loads, 3)
+        XCTAssertEqual(viewModel.prDetails?.staging?.production, true)
+        XCTAssertNil(viewModel.prDetails?.staging?.awaitingProduction)
+        XCTAssertEqual(clock.pendingSleepers, 0, "production ends the poll")
+        await tick()
+        XCTAssertEqual(loads, 3)
+
+        // Closing the view stops a poll that is still armed.
+        answers = [awaiting]
+        viewModel.loadPr()
+        await settle()
+        XCTAssertEqual(loads, 4)
+        XCTAssertEqual(clock.pendingSleepers, 1)
+        viewModel.stop()
+        await settle()
+        XCTAssertEqual(clock.pendingSleepers, 0)
+        await tick()
+        XCTAssertEqual(loads, 4)
+    }
+
     /// Presence for another session must not repaint this one's pile.
     func testPresenceForAnotherSessionIsIgnored() {
         let viewModel = makeViewModel()
@@ -780,7 +903,12 @@ final class SessionViewModelTests: XCTestCase {
         )
 
         viewModel.start()
-        try? await Task.sleep(for: .milliseconds(50))
+        // The deadline runs on the main actor, and a busy CI runner can hold
+        // it well past a fixed 50ms. Wait for the failure, with a cap.
+        let deadline = Date().addingTimeInterval(2)
+        while viewModel.isLoadingConversation, Date() < deadline {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
 
         XCTAssertFalse(viewModel.isLoadingConversation)
         XCTAssertNotNil(viewModel.conversationLoadError)

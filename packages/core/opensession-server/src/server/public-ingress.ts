@@ -63,6 +63,10 @@ import {
 import { configuredIngress } from "./config";
 import { publicIngressConfig } from "./sandbox/config";
 import { handleWorkloadIdentityRequest } from "./workload-identity";
+import {
+  GITHUB_CREDENTIAL_PATH,
+  handleGithubCredentialRequest,
+} from "./sandbox/github-credential-broker";
 import { handleWebhookRequest } from "./webhook-server";
 
 const g = globalThis as any;
@@ -166,6 +170,17 @@ async function ingressFetch(
       headers: { "retry-after": String(Math.ceil(WINDOW_MS / 1000)) },
     });
   }
+  if (path === GITHUB_CREDENTIAL_PATH) {
+    // git and gh in a Sandbox call this on every GitHub operation, so only
+    // refused leases spend the per-IP budget.
+    const response = await handleGithubCredentialRequest(req);
+    if (response?.status === 401 && rateLimited(clientIp(req, server)))
+      return new Response(null, {
+        status: 429,
+        headers: { "retry-after": String(Math.ceil(WINDOW_MS / 1000)) },
+      });
+    return response;
+  }
   const workloadIdentity = await handleWorkloadIdentityRequest(req);
   if (workloadIdentity) return workloadIdentity;
   if (path === "/sandbox-portal-ws") {
@@ -225,6 +240,14 @@ export interface PublicIngressHandle {
   stop(closeActive?: boolean): void;
 }
 
+/** A launcher that picks this instance's ports itself (the desktop app's
+ * local server) names the listener's port here, so two instances on one
+ * machine never contend for the default. */
+function publicIngressPortFromEnv(): number | undefined {
+  const port = Number(process.env.OPENSESSION_PUBLIC_INGRESS_PORT);
+  return Number.isInteger(port) && port > 0 && port < 65536 ? port : undefined;
+}
+
 /**
  * Start (or reuse) the public ingress listener per the publicIngress config
  * block. Returns null when disabled. `overrides` exist for the test/verify
@@ -242,7 +265,7 @@ export function startPublicIngress(overrides?: {
   const existing = g.__publicIngressServer as PublicIngressHandle | undefined;
   if (existing) return existing;
   const server = Bun.serve({
-    port: overrides?.port ?? cfg.port,
+    port: overrides?.port ?? publicIngressPortFromEnv() ?? cfg.port,
     hostname: overrides?.host ?? cfg.host,
     fetch(req, srv) {
       return live().ingressFetch(req, srv as unknown as IngressServer);

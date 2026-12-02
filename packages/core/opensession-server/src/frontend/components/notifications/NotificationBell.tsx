@@ -2,15 +2,15 @@ import { useEffect, useRef, useState } from "react";
 import { useNotifications } from "../../hooks/useNotifications";
 import { useShortcutKeys } from "../../hooks/useShortcutBindings";
 import {
-  INBOX_BADGE,
-  INBOX_BELL,
   INBOX_POPUP,
   INBOX_POPUP_FOOTER,
   INBOX_POPUP_HEADER,
   INBOX_POPUP_LIST,
+  INBOX_POPUP_FILTERS,
   INBOX_POPUP_TITLE,
 } from "../../lib/inbox-classes";
 import {
+  markAllNotificationsDone,
   markAllNotificationsRead,
   openInAppUrl,
   unreadNotificationCount,
@@ -19,13 +19,15 @@ import {
 import { matchesShortcut } from "../../lib/shortcuts";
 import { Button } from "../../ui/button";
 import { Popover } from "../../ui/popover";
+import { toast } from "../../ui/toast";
 import { Tooltip } from "../../ui/tooltip";
-import { IconBell, IconGear } from "../icons";
-import { InboxFilterControl, NotificationList } from "./NotificationList";
+import { IconExpand, IconGear } from "../icons";
+import { BellGlyph } from "./BellGlyph";
+import { InboxFilterPills, NotificationList } from "./NotificationList";
 
 /**
- * The bell in the sidebar's top row: the unread count, and a popover with
- * the inbox in it. The Inbox page (/inbox) is the same list at full size,
+ * The bell in the sidebar's top row: a dot while anything is unread, and a
+ * popover with the inbox in it. The Inbox page (/inbox) is the same list at full size,
  * and where the shortcut goes when this row is hidden.
  */
 export function NotificationBell() {
@@ -49,6 +51,12 @@ export function NotificationBell() {
   }, []);
 
   const label = unread ? `Notifications, ${unread} unread` : "Notifications";
+  const anyOpen = threads.some((thread) => !thread.done);
+  const markAllDone = () => {
+    const undo = markAllNotificationsDone();
+    if (undo)
+      toast("Marked all as done", { action: { label: "Undo", onClick: undo } });
+  };
 
   return (
     <Popover.Root
@@ -62,16 +70,14 @@ export function NotificationBell() {
       <Tooltip label="Notifications" side="bottom" shortcut={keys ?? undefined}>
         <Popover.Trigger
           ref={trigger}
-          className={INBOX_BELL}
-          aria-label={label}
-        >
-          <IconBell size={22} />
-          {unread > 0 && (
-            <span className={INBOX_BADGE} aria-hidden="true">
-              {unread > 99 ? "99+" : unread}
-            </span>
-          )}
-        </Popover.Trigger>
+          render={
+            <Button
+              variant="ghost"
+              icon={<BellGlyph unread={unread > 0} />}
+              aria-label={label}
+            />
+          }
+        />
       </Tooltip>
       <Popover.Popup
         side="bottom"
@@ -83,50 +89,62 @@ export function NotificationBell() {
       >
         <div className={INBOX_POPUP_HEADER}>
           <span className={INBOX_POPUP_TITLE}>Notifications</span>
-          <InboxFilterControl
-            value={filter}
-            onChange={setFilter}
-            unread={unread}
-          />
-        </div>
-        <div className={INBOX_POPUP_LIST}>
-          <NotificationList filter={filter} onOpen={() => setOpen(false)} />
-        </div>
-        <div className={INBOX_POPUP_FOOTER}>
-          <Button
-            size="sm"
-            variant="ghost"
-            disabled={!unread}
-            onClick={markAllNotificationsRead}
-          >
-            Mark all as read
-          </Button>
-          <div className="flex items-center gap-1">
-            <Tooltip label="Notification settings" side="top">
-              <Button
-                size="sm"
-                variant="ghost"
-                aria-label="Notification settings"
-                onClick={() => {
-                  setOpen(false);
-                  openInAppUrl("/settings/notifications");
-                }}
-              >
-                <IconGear size={18} />
-              </Button>
-            </Tooltip>
+          <Tooltip label="Notification settings" side="top">
             <Button
               size="sm"
               variant="ghost"
+              aria-label="Notification settings"
+              icon={<IconGear size={20} />}
+              onClick={() => {
+                setOpen(false);
+                openInAppUrl("/settings/notifications");
+              }}
+            />
+          </Tooltip>
+          <Tooltip label="Open inbox" side="top">
+            <Button
+              size="sm"
+              variant="ghost"
+              aria-label="Open inbox"
+              icon={<IconExpand size={20} />}
               onClick={() => {
                 setOpen(false);
                 openInAppUrl("/inbox");
               }}
-            >
-              Open inbox
-            </Button>
-          </div>
+            />
+          </Tooltip>
         </div>
+        <InboxFilterPills
+          value={filter}
+          onChange={setFilter}
+          unread={unread}
+          className={INBOX_POPUP_FILTERS}
+        />
+        <div className={INBOX_POPUP_LIST}>
+          <NotificationList
+            filter={filter}
+            dense
+            onOpen={() => setOpen(false)}
+          />
+        </div>
+        {(unread > 0 || anyOpen) && (
+          <div className={INBOX_POPUP_FOOTER}>
+            {unread > 0 && (
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={markAllNotificationsRead}
+              >
+                Mark all as read
+              </Button>
+            )}
+            {anyOpen && (
+              <Button size="sm" variant="ghost" onClick={markAllDone}>
+                Mark all as done
+              </Button>
+            )}
+          </div>
+        )}
       </Popover.Popup>
     </Popover.Root>
   );

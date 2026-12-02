@@ -64,6 +64,24 @@ describe("parseRoute", () => {
 
 describe("routePath", () => {
   const routes: Route[] = [
+    { view: "channels" },
+    { view: "channels", id: "C0123ABCD" },
+    { view: "channels", id: "C0123ABCD", thread: "1700000000.000100" },
+    { view: "channels", id: "C0123ABCD", meetings: true },
+    { view: "meetings" },
+    { view: "meetings", id: "a1-b2" },
+    { view: "library" },
+    { view: "roadmap" },
+    { view: "roadmap", tab: "ideas" },
+    { view: "roadmap", id: "ini-0193" },
+    { view: "roadmap", tab: "ideas", id: "idea-0193" },
+    { view: "channels", id: "C0123ABCD", meetings: true, note: "a1-b2" },
+    { view: "channels", page: "threads" },
+    { view: "channels", page: "drafts" },
+    { view: "channels", page: "search" },
+    { view: "channels", page: "activity" },
+    { view: "channels", page: "browse" },
+    { view: "channels", page: "search", query: "in:#design onboarding/v2" },
     { view: "session", id: "os/1", subagent: ["agent/a"] },
     { view: "session", id: "os-1", asset: "reports/summary.html" },
     { view: "workspace", id: "workspace 1", tab: "conversation" },
@@ -76,6 +94,7 @@ describe("routePath", () => {
     { view: "automations", id: "daily check" },
     { view: "goals", id: "goal/1" },
     { view: "settings", section: "preferences" },
+    { view: "settings", section: "repos", repo: "acme/web app" },
     { view: "reviews", id: "review/1" },
   ];
 
@@ -124,4 +143,40 @@ describe("issues route", () => {
     expect(parseRoute("/issues")).toEqual({ view: "issues" });
     expect(routePath({ view: "issues" })).toBe(`${BASE_PATH}/issues`);
   });
+});
+
+test("Needs you has its own page", () => {
+  expect(parseRoute("/needs-you")).toEqual({ view: "needsyou" });
+  expect(routePath({ view: "needsyou" })).toBe(`${BASE_PATH}/needs-you`);
+});
+
+test("the Board has its own page", () => {
+  expect(parseRoute("/board")).toEqual({ view: "board" });
+  expect(routePath({ view: "board" })).toBe(`${BASE_PATH}/board`);
+});
+
+test("Search keeps its tab in the path", () => {
+  expect(parseRoute("/channels/search/launch%20plan/files")).toEqual({
+    view: "channels",
+    page: "search",
+    query: "launch plan",
+    searchTab: "files",
+  });
+  expect(parseRoute("/channels/search/launch")).toEqual({
+    view: "channels",
+    page: "search",
+    query: "launch",
+  });
+  expect(parseRoute("/channels/search")).toEqual({
+    view: "channels",
+    page: "search",
+  });
+  expect(
+    routePath({
+      view: "channels",
+      page: "search",
+      query: "a b",
+      searchTab: "people",
+    }),
+  ).toBe(`${BASE_PATH}/channels/search/a%20b/people`);
 });

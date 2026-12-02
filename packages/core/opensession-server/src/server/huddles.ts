@@ -59,6 +59,8 @@ interface Room {
   startedAt: number;
   notes: boolean;
   transcript: NoteLine[];
+  /** Everyone who was in the call at some point, in order of arrival. */
+  attendees: Set<string>;
   chat: HuddleChatMessage[];
   members: Map<HuddleSocket, HuddleMember>;
   /** Bumped each time the room empties; a stale close timer sees it moved. */
@@ -84,7 +86,7 @@ const MAX_CHAT_CHARS = 2_000;
 /** How long an emptied room with notes waits for its last clips. */
 export const NOTES_GRACE_MS = 30_000;
 
-const ROOM_ID = /^(session|workspace):[\w.-]{1,128}$/;
+const ROOM_ID = /^(session|workspace|channel):[\w.-]{1,128}$/;
 
 const iceServerSchema = z.array(
   z.object({
@@ -178,7 +180,11 @@ export interface HuddleDeps {
   /** Every connected socket, to reach an invitee and announce rooms. */
   clients: () => Iterable<HuddleSocket>;
   /** Write a finished call's notes; best effort. */
-  summarize: (room: HuddleRoomState, transcript: NoteLine[]) => Promise<void>;
+  summarize: (
+    room: HuddleRoomState,
+    transcript: NoteLine[],
+    attendees: string[],
+  ) => Promise<void>;
   /** Put an invite in the invitee's notifications; best effort. */
   notifyInvite: (invite: {
     to: string;
@@ -255,7 +261,7 @@ export function createHuddles(deps: HuddleDeps) {
     if (room.generation !== generation || closing.get(room.id) !== room) return;
     closing.delete(room.id);
     void deps
-      .summarize(state(room), room.transcript)
+      .summarize(state(room), room.transcript, [...room.attendees])
       .catch((error) =>
         console.warn(
           "[huddles] summary failed:",
@@ -291,6 +297,7 @@ export function createHuddles(deps: HuddleDeps) {
         startedAt: deps.now(),
         notes: false,
         transcript: [],
+        attendees: new Set(),
         chat: [],
         members: new Map(),
         generation: 0,
@@ -306,6 +313,7 @@ export function createHuddles(deps: HuddleDeps) {
     };
     const peers = [...room.members.values()].map((m) => m.peerId);
     room.members.set(ws, member);
+    room.attendees.add(member.user);
     roomOf.set(ws, room);
     lastRoom.set(ws, room);
     // The newcomer calls everyone already inside, so two offers never cross.

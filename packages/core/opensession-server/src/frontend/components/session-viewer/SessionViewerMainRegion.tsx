@@ -1,4 +1,9 @@
+import { MenuLabel, PlainMenuItem } from "../../ui/menu";
+import { FullPageFileDropOverlay } from "../FullPageFileDropOverlay";
+import { FloatingPillButton } from "../../ui/floating-pill-button";
+import type { TabStripPlacement } from "../../lib/split-tabs";
 import { useSessionVoice } from "../../hooks/useSessionVoice";
+import { useScrollEdge } from "../../hooks/useScrollEdge";
 import { useComposerAutocompleteEnabled } from "../../hooks/useComposerAutocomplete";
 import { composerCompleteApi } from "../../lib/api/composer-autocomplete";
 import { SessionVoiceStatus } from "../SessionVoiceStatus";
@@ -11,13 +16,29 @@ import type {
   RefObject,
   SetStateAction,
 } from "react";
-import { createPortal } from "react-dom";
-import { AnimatePresence, motion } from "motion/react";
-import { duration, ease } from "../../ui/motion";
+import { useMemo, useState } from "react";
+import { AnimatePresence } from "motion/react";
 import { EmptyState, InlineAlert } from "../../ui/state";
+import * as stylex from "@stylexjs/stylex";
+import { sx, type Styles } from "../../ui/sx";
+import {
+  color,
+  geometry,
+  media,
+  motion,
+  space,
+  stroke,
+} from "../../ui/tokens.stylex";
+import {
+  floatingPillMarker,
+  transcript,
+  viewerScrim,
+} from "../../lib/viewer.stylex";
 import { AGENT_NAME } from "../../lib/brand";
 import { withQuotes, type Quote } from "../../lib/quotes";
 import { messageLink } from "../../lib/message-link";
+import { runFailureText } from "../../lib/run-failure";
+import { closeLightbox } from "../../lib/media-lightbox";
 import {
   fetchFileMentions,
   fetchMentionSuggestions,
@@ -35,17 +56,20 @@ import { FeedWebPane } from "../FeedWebPane";
 import { ShellPanel } from "../TerminalPanel";
 import { PrPanel } from "../PrPanel";
 import { QuoteSelection } from "../QuoteSelection";
+import { StickyActivePrompt } from "../StickyActivePrompt";
 import {
-  WorkspaceSetup,
   ConversationLoading,
   BusyInline,
   TranscriptSyncing,
   WorkspaceWaiting,
 } from "./busy-indicators";
-import { Button } from "../../ui/button";
+import { LiveRunStatusContext, type LiveRunStatus } from "./live-run-status";
 import { PhoneTopBarAction } from "../../ui/top-bar";
 import { IconChevronLeft } from "../icons";
 import { NextUnreadButton } from "../NextUnreadButton";
+import { DeskEmptyState } from "../DeskEmptyState";
+import { DeskLead } from "../DeskLead";
+import { deskLatestExchange } from "../../lib/desk";
 import { TranscriptView } from "../session/TranscriptView";
 import { SessionSafetyNotice } from "../SessionSafetyNotice";
 import { AskCard } from "../AskCard";
@@ -53,7 +77,6 @@ import { LocalFilesRequestCard } from "../LocalFilesRequestCard";
 import { ForceMergeCard } from "../ForceMergeCard";
 import { CredentialRegistrationCard } from "../CredentialRegistrationCard";
 import { KeychainAskCard } from "../KeychainAskCard";
-import { ScriptRunsCard } from "../ScriptRunsCard";
 import {
   ShippedChangeComposer,
   SlackSentNotice,
@@ -67,47 +90,35 @@ import { TypingIndicator } from "../TypingIndicator";
 import { Composer } from "../Composer";
 import { SchedulePromptButton } from "../SchedulePrompt";
 import { BrandMark } from "../BrandMark";
-import { UsageMeter } from "../UsageMeter";
 import { cn } from "../../ui/cn";
 import { BrowserLoading } from "../BrowserPane";
-import { composerMenuIcon, composerMenuItem } from "../../lib/composer-classes";
+
 import {
   IconArrowDown,
   IconArrowRight,
   IconArrowUp,
-  IconArrowUpToLine,
-  IconCheck,
   IconChevronRight,
   IconEye,
-  IconMessage,
-  IconPlus,
-  IconSparkle,
-  IconTerminal,
-  IconArchive,
 } from "../icons";
 import { TURN_SPACER } from "../../lib/app-shell-classes";
-import { MOBILE_CONTROL_GLASS } from "../../lib/app-header-classes";
 import {
-  PILL_CENTRED,
-  TRANSCRIPT_ICON_BUTTON,
-  TRANSCRIPT_PILL_BUTTON,
+  SUMMARY_STEP_ATTR,
   TRANSCRIPT_PILL_TOP,
   VIEWER_ACTION_ROW,
   VIEWER_ACTION_ROW_WITH_SCROLL,
   VIEWER_INPUT,
   VIEWER_MESSAGES,
-  VIEWER_MESSAGES_REGION,
   VIEWER_REVIEW_MAIN,
+  VIEWER_REVIEW_MAIN_RELATIVE,
+  VIEWER_REVIEW_MAIN_SAFE_TOP,
   VIEWER_SUGGESTIONS,
-  VIEWER_SUGGESTIONS_ROW,
-  VIEWER_SUMMARY_STEP,
+  viewerStyles,
 } from "../../lib/session-viewer-classes";
 import type { UnifiedSession } from "../../lib/types";
 import type { SessionComments } from "../../lib/comment-threads";
 import { InlineComments } from "../comments/InlineComments";
 import { MessageCommentsPane } from "../comments/MessageCommentsPane";
 import { CoordinatorMenuItems } from "../threads/CoordinatorMenuItems";
-import { ThreadSplit } from "../threads/ThreadSplit";
 import { WorkspaceSettingsHost } from "../WorkspaceSettingsDialog";
 import { anchorFromRange } from "../../lib/comment-anchor";
 import { requestCommentDraft } from "../../lib/comment-draft";
@@ -117,6 +128,7 @@ import type { TypingPresence } from "../../lib/typing";
 import type { SessionViewerProps } from "../../lib/session-viewer-bindings";
 import type { QueueReceipt } from "../../lib/session-queue";
 import type { FileAttachment } from "../../lib/images";
+import type { QuickAction } from "../../lib/quick-actions";
 import type { ReplySuggestion } from "../../lib/reply-suggestions";
 import type { PrFocus } from "../../lib/pr-focus";
 import type { PrReviewPage } from "../PrPanel";
@@ -202,6 +214,167 @@ interface PaneRegion {
   previewStatus: PreviewStatus | null;
 }
 
+/** The phone keyboard is up (hooks/useAppDocumentInteractions). */
+const KB_OPEN = ":is(body.kb-open *)";
+
+const styles = stylex.create({
+  /** The session column. `--session-under` is what the composer overlaps
+   *  the transcript by, read by the transcript's bottom padding and by the
+   *  scroll-to-bottom pill's offset. */
+  sessionColumn: {
+    display: "flex",
+    minHeight: 0,
+    minWidth: 0,
+    flex: 1,
+    flexDirection: "column",
+    "--session-under": space.s16,
+  },
+  /** The span a floating pill rides in: the hover target for its glyph. */
+  pillHost: { display: "inline-flex" },
+  pillHostLive: { pointerEvents: "auto" },
+  /** The glyph in a floating pill, nudged toward where the pill goes. */
+  pillGlyph: {
+    color: color.dim,
+    transitionProperty: "transform, translate, scale, rotate",
+    transitionTimingFunction: motion.ease,
+    transitionDuration: motion.micro,
+  },
+  pillGlyphDown: {
+    translate: {
+      default: null,
+      [stylex.when.ancestor(":hover", floatingPillMarker)]: {
+        default: null,
+        [media.hover]: `0 ${stroke.hairline}`,
+      },
+    },
+  },
+  pillGlyphUp: {
+    translate: {
+      default: null,
+      [stylex.when.ancestor(":hover", floatingPillMarker)]: {
+        default: null,
+        [media.hover]: `0 calc(-1 * ${stroke.hairline})`,
+      },
+    },
+  },
+  /** The phone scroll arrow when it floats alone over the transcript. */
+  scrollFloat: {
+    position: "absolute",
+    bottom: transcript.scrollActionBottom,
+    left: "50%",
+    zIndex: 5,
+  },
+  /** With Next up the arrow rides in the lane beside it, and floats alone
+   *  only while the keyboard hides that row. */
+  scrollFloatBesideNext: {
+    display: {
+      default: "none",
+      [media.phone]: { default: "none", [KB_OPEN]: "inline-flex" },
+    },
+  },
+  /** Quick replies in the desktop grid's first track. */
+  repliesInGrid: {
+    gridColumnStart: { default: null, [media.desktop]: 1 },
+    gridRowStart: { default: null, [media.desktop]: 1 },
+    width: { default: null, [media.desktop]: "100%" },
+  },
+  /** Phone: quick replies span the stacked band. */
+  repliesPhone: { width: "100%", flex: "none", alignSelf: "stretch" },
+  /** The reading action, centred in the desktop grid's middle track. */
+  scrollSlot: {
+    pointerEvents: "auto",
+    gridColumnStart: 2,
+    gridRowStart: 1,
+    flexShrink: 0,
+    justifySelf: "center",
+  },
+  /** Next, at the desktop row's end. */
+  nextSlot: {
+    pointerEvents: "auto",
+    gridColumnStart: 3,
+    gridRowStart: 1,
+    display: "flex",
+    minWidth: 0,
+    justifyContent: "flex-end",
+    justifySelf: "end",
+  },
+  /** Phone: Next centred over the composer with the scroll arrow in a lane
+   *  on its left; the matching right lane keeps the pill centred whether or
+   *  not the arrow is up. The keyboard hides the row. */
+  phoneActions: {
+    display: {
+      default: "grid",
+      [media.phone]: { default: "grid", [KB_OPEN]: "none" },
+    },
+    width: "100%",
+    gridTemplateColumns: transcript.phoneActionColumns,
+    alignItems: "center",
+    justifyContent: "center",
+    gap: space.s8,
+  },
+  phoneScrollSlot: {
+    pointerEvents: "auto",
+    gridColumnStart: 1,
+    gridRowStart: 1,
+    justifySelf: "center",
+  },
+  phoneNextSlot: {
+    pointerEvents: "auto",
+    gridColumnStart: 2,
+    gridRowStart: 1,
+    display: "flex",
+    minWidth: 0,
+    justifyContent: "center",
+  },
+  /** The soft edge under the bar: an eased page-colour fade. */
+  topFadeScrim: { backgroundImage: viewerScrim.toTop },
+  /** A soft edge under the bar once the transcript scrolls
+   *  (`data-scrolled`, useScrollEdge). It stops short of the scrollbar. */
+  topFade: {
+    pointerEvents: "none",
+    position: "absolute",
+    left: 0,
+    right: space.s14,
+    top: 0,
+    zIndex: 1,
+    height: space.s24,
+    opacity: { default: 0, ":is([data-scrolled])": 1 },
+    transitionProperty: { default: "opacity", [media.reducedMotion]: "none" },
+    transitionDuration: motion.micro,
+    transitionTimingFunction: motion.ease,
+    display: { default: null, [media.phone]: "none" },
+  },
+  findScope: {
+    position: "relative",
+    display: "flex",
+    minHeight: 0,
+    flex: "1",
+    flexDirection: "column",
+  },
+  fill: { minHeight: "100%" },
+  // On the transcript's reading column, like the turns around it.
+  column: {
+    marginInline: "auto",
+    width: "100%",
+    maxWidth: geometry.sessionColumn,
+  },
+  // As wide as the composer it sits on, not the whole pane.
+  forkNotice: {
+    marginInline: "auto",
+    marginBottom: space.s8,
+    width: "100%",
+    maxWidth: geometry.sessionColumnPadded,
+  },
+  typing: {
+    marginInline: "auto",
+    marginBottom: space.s4,
+    width: "100%",
+    maxWidth: geometry.sessionColumnPadded,
+    paddingInline: space.s20,
+  },
+  hidden: { display: "none" },
+});
+
 export interface ReviewRegion {
   openPr: PrPanelProps["onOpenPr"];
   allSessions: SessionViewerProps["workspace"]["allSessions"];
@@ -250,7 +423,9 @@ interface TranscriptContent {
   ask: AskState;
   busySince: ComponentProps<typeof BusyInline>["since"];
   stopRequestedAt: ComponentProps<typeof BusyInline>["stoppingSince"];
-  settingUpWorkspace: boolean;
+  /** A new session's environment is still being prepared. Sends join the
+   *  conversation right away instead of queueing behind the opening turn. */
+  workspacePreparing: boolean;
   transcriptIndexExpected: boolean;
   historyTruncated: boolean;
   atTop: boolean;
@@ -312,15 +487,6 @@ interface SlackRegion {
   undoComposedSlackMessage: (sent: SlackSent) => void | Promise<void>;
 }
 
-interface EmptyConversationRegion {
-  workspaceName?: string;
-  contextSessionOptions: UnifiedSession[];
-  contextSessions: string[];
-  setContextSessions: Dispatch<SetStateAction<string[]>>;
-  showAllContextSessions: boolean;
-  setShowAllContextSessions: Dispatch<SetStateAction<boolean>>;
-}
-
 interface ActionBandRegion {
   actionBand: boolean;
   quickReplies: boolean;
@@ -328,13 +494,10 @@ interface ActionBandRegion {
   scrollAction: boolean;
   isPhone: boolean;
   replySuggestions: ReplySuggestion[];
+  quickActions?: QuickAction[];
   pickReplySuggestion: (text: string) => void;
   prediction: string | null;
   transcriptDownKeys: string[] | null;
-  archiving: boolean;
-  handleArchive: () => void | Promise<void>;
-  setMobileActionMenuEl: (node: HTMLDivElement | null) => void;
-  openNewWorkspace?: () => void;
 }
 
 interface ComposerState {
@@ -360,6 +523,7 @@ interface ComposerStanding {
 interface ComposerConfiguration {
   stopRequestedAt: number | null;
   stopRequest: number;
+  escStopRequest: number;
   composerPrefill: ComposerProps["config"]["prefill"];
   models: ComposerProps["config"]["models"];
   defaultModel: string;
@@ -409,7 +573,7 @@ interface LayoutRegion {
   summaryStep: number;
   summaryStepStyle?: CSSProperties;
   summaryVisible: boolean;
-  tabStripVisible: boolean | undefined;
+  tabStripVisible: TabStripPlacement | undefined;
   setViewerInput: (node: HTMLDivElement | null) => void;
   leaveLatest: ComponentProps<typeof MessageRail>["leaveLatest"];
 }
@@ -435,7 +599,6 @@ interface SessionViewerMainRegionProps {
   review: ReviewRegion;
   transcript: TranscriptRegion;
   slack: SlackRegion;
-  emptyConversation: EmptyConversationRegion;
   actionBand: ActionBandRegion;
   composer: ComposerRegion;
   layout: LayoutRegion;
@@ -450,7 +613,6 @@ export function SessionViewerMainRegion({
   review,
   transcript,
   slack,
-  emptyConversation,
   actionBand,
   composer,
   layout,
@@ -534,13 +696,17 @@ export function SessionViewerMainRegion({
     ask,
     busySince,
     stopRequestedAt,
-    settingUpWorkspace,
+    workspacePreparing,
     transcriptIndexExpected,
     historyTruncated,
     atTop,
     loadingHistory,
     syncing,
   } = transcript.content;
+  const liveRunStatus = useMemo<LiveRunStatus>(
+    () => ({ store: liveTurnStore }),
+    [liveTurnStore],
+  );
   const {
     openAssetFromTranscript,
     onTranscriptRender,
@@ -581,28 +747,18 @@ export function SessionViewerMainRegion({
     undoComposedSlackMessage,
   } = slack;
   const {
-    workspaceName,
-    contextSessionOptions,
-    contextSessions,
-    setContextSessions,
-    showAllContextSessions,
-    setShowAllContextSessions,
-  } = emptyConversation;
-  const {
     actionBand: hasActionBand,
     quickReplies,
     nextAction,
-    scrollAction,
+    scrollAction: scrollReady,
     isPhone,
     replySuggestions,
+    quickActions,
     pickReplySuggestion,
     prediction,
     transcriptDownKeys,
-    archiving,
-    handleArchive,
-    setMobileActionMenuEl,
-    openNewWorkspace,
   } = actionBand;
+  const scrollAction = scrollReady;
   const {
     forkFrom,
     composerResetSeq,
@@ -618,6 +774,7 @@ export function SessionViewerMainRegion({
   const {
     stopRequestedAt: composerStopRequestedAt,
     stopRequest,
+    escStopRequest,
     composerPrefill,
     models,
     defaultModel,
@@ -660,6 +817,7 @@ export function SessionViewerMainRegion({
     actionClearance,
     summaryStep,
     summaryStepStyle,
+    summaryVisible,
     tabStripVisible,
     setViewerInput,
     leaveLatest,
@@ -682,6 +840,19 @@ export function SessionViewerMainRegion({
     !showVideo &&
     !showTerminal;
   const autocompleteEnabled = useComposerAutocompleteEnabled();
+  const [topFade, setTopFade] = useState<HTMLDivElement | null>(null);
+  // The Desk shows its latest exchange under the board; older turns are
+  // compacted out of its context and stay one click away (lib/desk).
+  const [deskShowAll, setDeskShowAll] = useState(false);
+  const deskExchange =
+    session.desk && !deskShowAll
+      ? deskLatestExchange(entries, transcriptIndex ?? undefined)
+      : {
+          entries,
+          index: transcriptIndex ?? undefined,
+          trimmed: false,
+        };
+  useScrollEdge(topFade, ".viewer-messages");
   const sessionWorkspaceId = session.workspaceId;
   const linkToMessage = (entryId: string) =>
     messageLink({ id: session.id, workspaceId: sessionWorkspaceId }, entryId);
@@ -698,6 +869,34 @@ export function SessionViewerMainRegion({
     entries,
   });
 
+  // The slot places the circle (and, in the phone lane beside Next up,
+  // grows it to the lane's 44px); the circle's look is the primitive's.
+  const scrollToBottom = (place?: Styles, touch = false) => (
+    <Tooltip
+      label="Scroll to the bottom"
+      shortcut={transcriptDownKeys ?? undefined}
+    >
+      <span {...stylex.props(floatingPillMarker, styles.pillHost, place)}>
+        <FloatingPillButton
+          kind="icon"
+          // A 44px touch target in the phone lane.
+          touch={touch}
+          aria-label="Scroll to the bottom"
+          onClick={() => {
+            cancelIndexAnchorHold();
+            scrollToLatest("auto");
+          }}
+        >
+          <IconArrowDown
+            size={20}
+            {...stylex.props(styles.pillGlyph, styles.pillGlyphDown)}
+            aria-hidden
+          />
+        </FloatingPillButton>
+      </span>
+    </Tooltip>
+  );
+
   return (
     <>
       <div
@@ -705,7 +904,7 @@ export function SessionViewerMainRegion({
 					   by the transcript's bottom padding and by the scroll-to-bottom
 					   pill's offset. Set here so both read one value. */
         className={cn(
-          "flex min-h-0 min-w-0 flex-1 flex-col [--session-under:16px]",
+          stylex.props(styles.sessionColumn).className,
           actionClearance,
         )}
       >
@@ -742,7 +941,7 @@ export function SessionViewerMainRegion({
           // The Browser tab is in front but its page is not known yet: the PR's
           // preview is still loading. Hold the tab's place rather than show the
           // chat under it; the tab closes itself if no preview turns up.
-          <div className={cn(VIEWER_REVIEW_MAIN, "relative")}>
+          <div className={VIEWER_REVIEW_MAIN_RELATIVE}>
             <BrowserLoading name="Browser" />
           </div>
         ) : showAssets ? (
@@ -807,12 +1006,11 @@ export function SessionViewerMainRegion({
           ) : null
         ) : showReview && hasWorkspace ? (
           <div
-            className={cn(
-              VIEWER_REVIEW_MAIN,
-              isPhone &&
-                !tabStripVisible &&
-                "phone:pt-[env(safe-area-inset-top,0px)]",
-            )}
+            className={
+              isPhone && !tabStripVisible
+                ? VIEWER_REVIEW_MAIN_SAFE_TOP
+                : VIEWER_REVIEW_MAIN
+            }
           >
             <PrPanel
               onOpenPr={openPr}
@@ -836,6 +1034,7 @@ export function SessionViewerMainRegion({
               repos={panelReviewRepos}
               linkedPrs={session.linkedPrs}
               discoveredPrs={discoveredPrs}
+              prRefs={session.prs}
               focusTarget={reviewFocus}
               linkable
               walkthrough={session.walkthrough}
@@ -856,43 +1055,12 @@ export function SessionViewerMainRegion({
         ) : (
           // data-session-find-scope: where ⌘F means "find in this session"
           // (TranscriptFind). Focus anywhere else keeps the browser's find.
-          <div
-            className="relative flex min-h-0 flex-1 flex-col"
-            data-session-find-scope
-          >
-            {fileDragActive &&
-              createPortal(
-                <>
-                  <motion.div
-                    className="pointer-events-none fixed inset-0 z-[12000] flex flex-col items-center justify-center bg-[color-mix(in_srgb,var(--bg-panel)_68%,transparent)] px-6 text-center"
-                    initial={{ opacity: 0 }}
-                    animate={{ opacity: 1 }}
-                    transition={{
-                      type: "tween",
-                      duration: duration.base,
-                      ease,
-                    }}
-                    aria-hidden="true"
-                    data-file-drop-overlay
-                  >
-                    <IconArrowUpToLine size={40} className="text-fg" />
-                    <div className="mt-4 text-title font-semibold text-fg">
-                      Add files
-                    </div>
-                    <div className="mt-1 text-label text-dim">
-                      Drop here to attach them to your message.
-                    </div>
-                  </motion.div>
-                  <span className="sr-only" role="status">
-                    Drop files to attach
-                  </span>
-                </>,
-                document.body,
-              )}
+          <div {...stylex.props(styles.findScope)} data-session-find-scope>
+            <FullPageFileDropOverlay active={fileDragActive} />
             {/* The step lives here rather than on the scroller alone, so the
 					    pills floating beside it inherit it too and stay on the reading
 					    column instead of the middle of the pane. */}
-            <div className={VIEWER_MESSAGES_REGION} style={summaryStepStyle}>
+            <div {...stylex.props(styles.findScope)} style={summaryStepStyle}>
               {/* Selecting transcript text offers actions without changing either
 						    composer until the person chooses where to use it. */}
               {linkMenu.element}
@@ -917,27 +1085,35 @@ export function SessionViewerMainRegion({
                 }}
               />
               <div
-                className={cn(
-                  VIEWER_MESSAGES,
-                  // The open card and the reading column share the pane, so the
-                  // messages take a visible step left instead of staying under
-                  // the card's side of the composition.
-                  summaryStep > 0 && VIEWER_SUMMARY_STEP,
-                )}
+                ref={setTopFade}
+                {...stylex.props(styles.topFade, styles.topFadeScrim)}
+                aria-hidden
+              />
+              <StickyActivePrompt
+                containerRef={messagesRef}
+                entries={entries}
+                sessionId={session.id}
+              />
+              <div
+                className={VIEWER_MESSAGES}
+                // The open card and the reading column share the pane, so the
+                // messages take a visible step left instead of staying under
+                // the card's side of the composition.
+                {...{ [SUMMARY_STEP_ATTR]: summaryStep > 0 || undefined }}
                 ref={setMessagesRef}
                 data-lightbox-session-id={session.id}
                 onScroll={handleMessagesScroll}
                 onClick={handleMessagesClick}
                 onContextMenu={linkMenu.onContextMenu}
               >
-                {/* The outgoing setup/loading canvas owns min-h-full. Waiting for its
+                {/* The outgoing loading canvas owns min-h-full. Waiting for its
 							    short fade before mounting transcript rows prevents both surfaces
 							    occupying the phone scroller for one frame and pushing a just-sent
-							    message from the composer edge to the top. */}
+							    message from the composer edge to the top. A new session's
+							    workspace setup has no canvas of its own: the opening message
+							    is already the first bubble and the busy row sits under it. */}
                 <AnimatePresence initial={false} mode="wait">
-                  {settingUpWorkspace ? (
-                    <WorkspaceSetup key="workspace-setup" />
-                  ) : loading ? (
+                  {loading ? (
                     <ConversationLoading key="conversation-loading" />
                   ) : entries.length === 0 &&
                     !hasLiveConversation &&
@@ -951,156 +1127,112 @@ export function SessionViewerMainRegion({
                     // entry lands, so a live conversation reads as "no transcript"
                     // unless it wins here. A session with anything live falls
                     // through to the transcript below, which is where the sent
-                    // bubble and the streaming reply render. When the workspace has
-                    // sibling sessions, the canvas offers their transcripts as
-                    // attachable context for the first message.
+                    // bubble and the streaming reply render.
                     session.ran ? (
-                      <div className="py-10 text-center text-faint">
+                      <EmptyState>
                         No transcript available for this session
-                      </div>
-                    ) : contextSessionOptions.length > 0 ? (
-                      // Simple centered empty state: the whole region centers the
-                      // heading + attachable-context chips so a fresh session reads as a
-                      // calm blank canvas rather than a top-left form.
-                      <div className="min-h-full flex flex-col items-center justify-center text-center w-full max-w-[840px] mx-auto px-4">
-                        <div className="mb-4">
-                          <div className="text-label font-medium text-dim">
-                            New session in
-                          </div>
-                          <div className="max-w-[340px] mx-auto text-item-title font-semibold leading-snug text-fg">
-                            {workspaceName ||
-                              session.branch ||
-                              "this workspace"}
-                          </div>
-                        </div>
-                        <div className="text-dim mb-3">
-                          Add session transcripts
-                        </div>
-                        <div className="flex flex-wrap items-center justify-center gap-2">
-                          {(showAllContextSessions
-                            ? contextSessionOptions
-                            : contextSessionOptions.slice(0, 4)
-                          ).map((c) => {
-                            const selected = contextSessions.includes(c.id);
-                            const codex =
-                              (c.model || "").startsWith("gpt") ||
-                              (c.model || "").startsWith("codex");
-                            const ChipIcon = selected
-                              ? IconCheck
-                              : codex
-                                ? IconTerminal
-                                : IconSparkle;
-                            return (
-                              <Button
-                                key={c.id}
-                                variant="ghost"
-                                icon={
-                                  <ChipIcon
-                                    size={16}
-                                    className={
-                                      selected ? "text-green" : undefined
-                                    }
-                                  />
-                                }
-                                onClick={() =>
-                                  setContextSessions((prev) =>
-                                    prev.includes(c.id)
-                                      ? prev.filter((id) => id !== c.id)
-                                      : [...prev, c.id],
-                                  )
-                                }
-                                title={
-                                  selected
-                                    ? "Attached · its transcript rides along with your first message"
-                                    : "Attach this session's transcript as context"
-                                }
-                                className={
-                                  selected
-                                    ? "bg-pressed text-fg hover:bg-pressed"
-                                    : "bg-hover/50"
-                                }
-                              >
-                                <span className="max-w-[200px] truncate">
-                                  {c.title || "Untitled session"}
-                                </span>
-                              </Button>
-                            );
-                          })}
-                          {!showAllContextSessions &&
-                            contextSessionOptions.length > 4 && (
-                              <Button
-                                variant="ghost"
-                                onClick={() => setShowAllContextSessions(true)}
-                              >
-                                +{contextSessionOptions.length - 4} more
-                              </Button>
-                            )}
-                        </div>
-                      </div>
-                    ) : (
-                      <EmptyState
-                        icon={<IconMessage size={22} />}
-                        title="Start a conversation"
-                        className="min-h-full px-4"
-                      >
-                        Ask a question or describe your task.
                       </EmptyState>
+                    ) : session.desk ? (
+                      <DeskLead refreshKey={isBusy}>
+                        <DeskEmptyState
+                          onPick={(text) =>
+                            setComposerPrefill((p) => ({
+                              seq: (p?.seq ?? 0) + 1,
+                              text,
+                              replace: true,
+                            }))
+                          }
+                        />
+                      </DeskLead>
+                    ) : (
+                      // The composer below is the whole UI of a fresh session.
+                      // The agent learns the workspace's other sessions on its
+                      // own (server workspace-siblings.ts), so nothing to pick.
+                      <div {...stylex.props(styles.fill)} />
                     )
                   ) : entries.length === 0 &&
                     !hasLiveConversation &&
                     !inlineRunFailure ? (
-                    <div className="py-10 text-center text-faint">
-                      Empty transcript
-                    </div>
+                    <EmptyState>Empty transcript</EmptyState>
                   ) : (
-                    <TranscriptView
-                      openSettlePending={openSettlePending}
-                      assetPaths={assetPaths}
-                      toolPathRoots={toolPathRoots}
-                      liveSubagents={liveSubagents}
-                      openAsset={openAssetFromTranscript}
-                      messageLink={linkToMessage}
-                      onRender={onTranscriptRender}
-                      entries={entries}
-                      optimisticEntries={optimisticTranscriptEntries}
-                      pendingDeliveryIds={pendingTranscriptDeliveryIds}
-                      transcriptIndex={transcriptIndex ?? undefined}
-                      historyLoading={loadingHistory}
-                      transcriptRangeRetryGeneration={
-                        transcriptRangeRetryGeneration
-                      }
-                      onLoadTranscriptRanges={loadTranscriptRanges}
-                      onVisibleRangesSettled={onVisibleRangesSettled}
-                      live={isBusy}
-                      sessionId={session.id}
-                      liveTurnStore={liveTurnStore}
-                      shouldMaintainEnd={shouldMaintainEnd}
-                      onLayout={relayout}
-                      reviewResult={reviewResult}
-                      onEditMessage={editSentMessageInComposer}
-                      // Same gate the composer sends under: a busy session
-                      // is already continuing, and one you cannot type into
-                      // must not offer a button that types for you.
-                      onContinue={
-                        connected && !isBusy && !noEngine
-                          ? continueAfterFailure
-                          : undefined
-                      }
-                      notes={notes}
-                      slackShare={shippedChangeShare}
-                      onFork={canForkSession ? handleFork : undefined}
-                      onOpenSubagent={openSubagent}
-                      // For automation-owned sessions (e.g. a GitHub PR run), the
-                      // automation never *types* a user turn — humans steer them.
-                      // So don't credit un-attributed turns to the automation
-                      // ("GitHub (automation)"); leave the owner unset so they read
-                      // as "You" (explicit [Name] steers still show the teammate).
-                      owner={
-                        session.automation
-                          ? undefined
-                          : session.startedBy || undefined
-                      }
-                    />
+                    <LiveRunStatusContext.Provider value={liveRunStatus}>
+                      {session.desk && (
+                        <DeskLead
+                          refreshKey={isBusy}
+                          history={
+                            deskExchange.trimmed || deskShowAll
+                              ? {
+                                  showing: deskShowAll,
+                                  onToggle: () => setDeskShowAll((on) => !on),
+                                }
+                              : undefined
+                          }
+                        />
+                      )}
+                      <TranscriptView
+                        openSettlePending={openSettlePending}
+                        assetPaths={assetPaths}
+                        toolPathRoots={toolPathRoots}
+                        liveSubagents={liveSubagents}
+                        openAsset={openAssetFromTranscript}
+                        messageLink={linkToMessage}
+                        onRender={onTranscriptRender}
+                        entries={deskExchange.entries}
+                        optimisticEntries={optimisticTranscriptEntries}
+                        pendingDeliveryIds={pendingTranscriptDeliveryIds}
+                        transcriptIndex={deskExchange.index}
+                        historyLoading={loadingHistory}
+                        transcriptRangeRetryGeneration={
+                          transcriptRangeRetryGeneration
+                        }
+                        onLoadTranscriptRanges={loadTranscriptRanges}
+                        onVisibleRangesSettled={onVisibleRangesSettled}
+                        live={isBusy}
+                        sessionId={session.id}
+                        liveTurnStore={liveTurnStore}
+                        shouldMaintainEnd={shouldMaintainEnd}
+                        onLayout={relayout}
+                        reviewResult={reviewResult}
+                        onEditMessage={editSentMessageInComposer}
+                        onDeletePendingMessage={(entryId) =>
+                          send({
+                            type: "delete_queued_prompt",
+                            sessionId: session.id,
+                            entryId,
+                          })
+                        }
+                        onEditPendingMessage={(entryId) =>
+                          send({
+                            type: "take_queued_prompt",
+                            sessionId: session.id,
+                            queueId: entryId,
+                            entryId,
+                          })
+                        }
+                        // Same gate the composer sends under: a busy session
+                        // is already continuing, and one you cannot type into
+                        // must not offer a button that types for you.
+                        onContinue={
+                          connected && !isBusy && !noEngine
+                            ? continueAfterFailure
+                            : undefined
+                        }
+                        notes={notes}
+                        slackShare={shippedChangeShare}
+                        onFork={canForkSession ? handleFork : undefined}
+                        onOpenSubagent={openSubagent}
+                        // For automation-owned sessions (e.g. a GitHub PR run), the
+                        // automation never *types* a user turn — humans steer them.
+                        // So don't credit un-attributed turns to the automation
+                        // ("GitHub (automation)"); leave the owner unset so they read
+                        // as "You" (explicit [Name] steers still show the teammate).
+                        owner={
+                          session.automation
+                            ? undefined
+                            : session.startedBy || undefined
+                        }
+                      />
+                    </LiveRunStatusContext.Provider>
                   )}
                 </AnimatePresence>
 
@@ -1112,17 +1244,19 @@ export function SessionViewerMainRegion({
                   />
                 )}
 
-                {inlineRunFailure && (
+                {/* The failure belongs after the conversation it ended. Shown
+                    under the loading ghosts, it reads as all the session has. */}
+                {inlineRunFailure && !loading && (
                   <InlineAlert
                     title="Run failed"
-                    className="mx-auto mt-3 max-w-2xl rounded-2xl border-0 text-center [&>div>div]:leading-snug [&>div>div+div]:mt-0"
+                    {...stylex.props(styles.column)}
                   >
-                    {inlineRunFailure.message}
+                    {runFailureText(inlineRunFailure.message)}
                   </InlineAlert>
                 )}
 
                 <AnimatePresence initial={false}>
-                  {isBusy && !settingUpWorkspace && (
+                  {isBusy && (
                     <BusyInline
                       key="busy"
                       since={busySince}
@@ -1172,8 +1306,6 @@ export function SessionViewerMainRegion({
                 <KeychainAskCard sessionId={session.id} />
 
                 <ForceMergeCard sessionId={session.id} />
-
-                <ScriptRunsCard sessionId={session.id} />
 
                 {slackComposer && (
                   <ShippedChangeComposer
@@ -1252,6 +1384,7 @@ export function SessionViewerMainRegion({
                   entries={entries}
                   containerRef={messagesRef}
                   leaveLatest={leaveLatest}
+                  besideSummary={summaryVisible}
                   onLoadAll={
                     !transcriptIndexExpected &&
                     historyTruncated &&
@@ -1269,178 +1402,143 @@ export function SessionViewerMainRegion({
                 atTop &&
                 !loadingHistory && (
                   <div className={TRANSCRIPT_PILL_TOP}>
-                    <button
-                      type="button"
-                      onClick={loadAllHistory}
-                      className={cn(
-                        TRANSCRIPT_PILL_BUTTON,
-                        "pointer-events-auto",
+                    <span
+                      {...stylex.props(
+                        floatingPillMarker,
+                        styles.pillHost,
+                        styles.pillHostLive,
                       )}
                     >
-                      <IconArrowUp
-                        size={13}
-                        className="text-dim transition-transform group-hover:-translate-y-px"
-                        aria-hidden
-                      />
-                      Load all
-                    </button>
+                      <FloatingPillButton onClick={loadAllHistory}>
+                        <IconArrowUp
+                          size={20}
+                          {...stylex.props(
+                            styles.pillGlyph,
+                            styles.pillGlyphUp,
+                          )}
+                          aria-hidden
+                        />
+                        Load all
+                      </FloatingPillButton>
+                    </span>
                   </div>
                 )}
 
+              {/* The grey catch-up dot steps aside for the busy row's working
+                  dot: one dot at a time, and "working" already says live. */}
               <AnimatePresence initial={false}>
-                {syncing && !loading && !settingUpWorkspace && (
+                {syncing && !isBusy && !loading && !workspacePreparing && (
                   <TranscriptSyncing key="transcript-syncing" />
                 )}
               </AnimatePresence>
 
-              {scrollAction && isPhone && (
-                /* Phone keeps this above its stacked action rows. Desktop
-								   places the same control inside the shared row below. */
-                <Tooltip
-                  label="Scroll to the bottom"
-                  shortcut={transcriptDownKeys ?? undefined}
-                >
-                  <button
-                    className={cn(
-                      TRANSCRIPT_ICON_BUTTON,
-                      `absolute bottom-[calc(24px+var(--suggestions-under,0px))] left-1/2 z-[5] ${PILL_CENTRED}`,
-                    )}
-                    type="button"
-                    aria-label="Scroll to the bottom"
-                    onClick={() => {
-                      cancelIndexAnchorHold();
-                      scrollToLatest("auto");
-                    }}
-                  >
-                    <IconArrowDown
-                      size={13}
-                      className="text-dim transition-transform group-hover:translate-y-px"
-                      aria-hidden
-                    />
-                  </button>
-                </Tooltip>
-              )}
+              {scrollAction &&
+                isPhone &&
+                /* With Next up, the arrow rides in the lane beside it and only
+								   floats alone while the keyboard hides that row, as in the
+								   native app. Without Next it always floats here. */
+                scrollToBottom([
+                  styles.scrollFloat,
+                  viewerStyles.pillCentred,
+                  nextAction && styles.scrollFloatBesideNext,
+                ])}
             </div>
 
             <div
               ref={setViewerInput}
-              className={cn(
-                VIEWER_INPUT,
-                // Moves with the transcript above it, or the composer would
-                // sit off the column it belongs to.
-                summaryStep > 0 && VIEWER_SUMMARY_STEP,
-              )}
+              data-lightbox-composer-host=""
+              className={VIEWER_INPUT}
+              // Moves with the transcript above it, or the composer would
+              // sit off the column it belongs to.
+              {...{ [SUMMARY_STEP_ATTR]: summaryStep > 0 || undefined }}
               style={summaryStepStyle}
             >
               {noEngine ? (
-                <div className="mx-auto max-w-[var(--session-col)] text-label text-faint">
+                <EmptyState placement="row" {...stylex.props(styles.column)}>
                   No engine session to resume
-                </div>
+                </EmptyState>
               ) : (
                 <>
                   {forkFrom && (
-                    <div className="mb-2 flex items-center justify-between gap-3 rounded-control border border-[color-mix(in_srgb,var(--accent)_40%,transparent)] bg-[color-mix(in_srgb,var(--accent)_12%,transparent)] px-3 py-[7px] text-supporting text-fg">
-                      <span>
-                        {forkFrom.kind === "tip"
-                          ? "Duplicating this session from the current context. Type the new direction."
-                          : "Duplicating this session from the selected message. Type the new direction."}
-                      </span>
-                      <button
-                        className="cursor-pointer bg-transparent text-label text-dim hover:text-fg"
-                        onClick={() => setForkFrom(null)}
-                      >
-                        Cancel
-                      </button>
-                    </div>
+                    <InlineAlert
+                      variant="info"
+                      role="status"
+                      retryLabel="Cancel"
+                      onRetry={() => setForkFrom(null)}
+                      {...stylex.props(styles.forkNotice)}
+                    >
+                      {forkFrom.kind === "tip"
+                        ? "Duplicating this session from the current context. Type the new direction."
+                        : "Duplicating this session from the selected message. Type the new direction."}
+                    </InlineAlert>
                   )}
-                  {/* Reading and reply actions float above the composer. The
-                    unread destination belongs to the attached composer flaps. */}
+                  {/* Reading, reply and unread actions float above the composer. */}
                   {hasActionBand && (
                     <div className={VIEWER_SUGGESTIONS}>
                       <div
-                        className={cn(
-                          VIEWER_ACTION_ROW,
-                          scrollAction && VIEWER_ACTION_ROW_WITH_SCROLL,
-                        )}
+                        className={
+                          scrollAction
+                            ? VIEWER_ACTION_ROW_WITH_SCROLL
+                            : VIEWER_ACTION_ROW
+                        }
                       >
                         {quickReplies && (
                           <ReplySuggestions
-                            className={cn(
-                              VIEWER_SUGGESTIONS_ROW,
-                              "desktop:col-start-1 desktop:row-start-1 desktop:w-full",
-                              isPhone && "w-full flex-none self-stretch",
-                            )}
+                            className={
+                              stylex.props(
+                                viewerStyles.suggestionsRow,
+                                styles.repliesInGrid,
+                                isPhone && styles.repliesPhone,
+                              ).className
+                            }
                             suggestions={replySuggestions}
+                            quickActions={quickActions}
                             onPick={pickReplySuggestion}
                           />
                         )}
                         {scrollAction && !isPhone && (
-                          <div className="pointer-events-auto col-start-2 row-start-1 shrink-0 justify-self-center">
-                            <Tooltip
-                              label="Scroll to the bottom"
-                              shortcut={transcriptDownKeys ?? undefined}
-                            >
-                              <button
-                                className={TRANSCRIPT_ICON_BUTTON}
-                                type="button"
-                                aria-label="Scroll to the bottom"
-                                onClick={() => {
-                                  cancelIndexAnchorHold();
-                                  scrollToLatest("auto");
-                                }}
-                              >
-                                <IconArrowDown
-                                  size={13}
-                                  className="text-dim transition-transform group-hover:translate-y-px"
-                                  aria-hidden
-                                />
-                              </button>
-                            </Tooltip>
-                          </div>
-                        )}
-                        {isPhone && (
                           <div
-                            className={cn(
-                              "pointer-events-auto mx-auto hidden h-12 shrink-0 items-center rounded-full border border-[color:var(--mobile-header-control-border)] px-0.5 text-dim shadow-[var(--mobile-header-control-shadow)] phone:flex phone:[body.kb-open_&]:hidden",
-                              MOBILE_CONTROL_GLASS,
+                            {...stylex.props(
+                              styles.scrollSlot,
+                              quickReplies && viewerStyles.besideReplies,
                             )}
                           >
-                            {!session.archived && (
-                              <Button
-                                variant="ghost"
-                                size="lg"
-                                className="size-11 min-h-11 rounded-control [corner-shape:squircle]"
-                                icon={<IconArchive size={22} aria-hidden />}
-                                aria-label="Archive and open next chat"
-                                disabled={archiving}
-                                onClick={() => void handleArchive()}
-                              />
-                            )}
-                            <div
-                              ref={setMobileActionMenuEl}
-                              className="inline-flex size-11"
-                            />
-                            <span
-                              className="mx-0.5 h-5 w-px shrink-0 bg-divider"
-                              aria-hidden
-                            />
-                            <Button
-                              variant="ghost"
-                              size="lg"
-                              className="size-11 min-h-11 rounded-control [corner-shape:squircle]"
-                              icon={<IconPlus size={22} aria-hidden />}
-                              aria-label="New workspace"
-                              disabled={!openNewWorkspace}
-                              onClick={openNewWorkspace}
-                            />
+                            {scrollToBottom()}
                           </div>
                         )}
+                        {nextAction && !isPhone && (
+                          <div
+                            {...stylex.props(
+                              styles.nextSlot,
+                              quickReplies && viewerStyles.besideReplies,
+                            )}
+                          >
+                            <NextUnreadButton key={session.id} />
+                          </div>
+                        )}
+                        {isPhone &&
+                          nextAction && (
+                            // Next centred over the composer with the scroll
+                            // arrow in a lane on its left. The matching right
+                            // lane keeps the pill centred whether or not the
+                            // arrow is up. The keyboard hides the row.
+                            <div {...stylex.props(styles.phoneActions)}>
+                              {scrollAction && (
+                                <div {...stylex.props(styles.phoneScrollSlot)}>
+                                  {scrollToBottom(undefined, true)}
+                                </div>
+                              )}
+                              <div {...stylex.props(styles.phoneNextSlot)}>
+                                <NextUnreadButton key={session.id} phone />
+                              </div>
+                            </div>
+                          )}
                       </div>
                     </div>
                   )}
                   <TypingIndicator
                     presence={typingPresence}
-                    className="mx-auto mb-1 w-full max-w-[calc(var(--session-col)+40px)] px-5"
+                    className={stylex.props(styles.typing).className}
                   />
                   <Composer
                     // Uncontrolled: the draft lives in the Composer (persisted
@@ -1465,16 +1563,16 @@ export function SessionViewerMainRegion({
                       quote,
                       placeholder: safety
                         ? "Paused for safety"
-                        : settingUpWorkspace
-                          ? "Queue while workspace sets up…"
-                          : !connected
-                            ? "Send when reconnected…"
-                            : forkFrom
-                              ? "New direction…"
-                              : promoting
-                                ? "Setting up code workspace…"
-                                : isBusy
-                                  ? "Queue for when it finishes…"
+                        : !connected
+                          ? "Send when reconnected…"
+                          : forkFrom
+                            ? "New direction…"
+                            : promoting
+                              ? "Setting up code workspace…"
+                              : isBusy && !workspacePreparing
+                                ? "Queue for when it finishes…"
+                                : session.desk
+                                  ? "Ask about your sessions…"
                                   : isAsk
                                     ? `Ask ${AGENT_NAME}, read-only…`
                                     : `Ask ${AGENT_NAME}…`,
@@ -1503,9 +1601,10 @@ export function SessionViewerMainRegion({
                           images.length === 0 &&
                           (noteMode || files.length === 0) &&
                           !forkFrom),
-                      // Tints the composer green and names the mode in a chip above
-                      // the field. Only opensession sessions can promote.
-                      askMode: isAsk,
+                      // Names the mode in a green chip above
+                      // the field. Only opensession sessions can promote. The
+                      // Desk is always read-only, with no code to switch to.
+                      askMode: isAsk && !session.desk,
                       askExitPending: promoting,
                       // Team notes post to the human transcript, never to the agent.
                       noteMode,
@@ -1514,6 +1613,7 @@ export function SessionViewerMainRegion({
                       // Bumped by the ⌘. listener above; the composer opens the
                       // same confirmation Escape does.
                       stopRequest,
+                      escStopRequest,
                       prefill: composerPrefill,
                       models,
                       defaultModel,
@@ -1540,7 +1640,12 @@ export function SessionViewerMainRegion({
                       textareaRef: composerRef,
                     }}
                     actions={{
-                      onSend: handleSend,
+                      // Sent from beside an open image: close it so the
+                      // turn it starts is in view.
+                      onSend: (...args) => {
+                        closeLightbox();
+                        return handleSend(...args);
+                      },
                       onToggleCall: voiceAvailable ? voice.toggle : undefined,
                       onImagesChange: setImages,
                       onFilesChange: setFiles,
@@ -1549,7 +1654,9 @@ export function SessionViewerMainRegion({
                       onRemovePendingFile: cancelPendingFile,
                       onQuoteClear: clearQuote,
                       onAskModeExit:
-                        isAsk && session.source === "opensession"
+                        isAsk &&
+                        session.source === "opensession" &&
+                        !session.desk
                           ? () => void handlePromote()
                           : undefined,
                       onNoteModeChange: setNoteMode,
@@ -1587,9 +1694,8 @@ export function SessionViewerMainRegion({
                     // code surfaces that are waiting for it.
                     menuExtra={({ close }) => (
                       <>
-                        <button
-                          type="button"
-                          className={composerMenuItem}
+                        <PlainMenuItem
+                          icon={<BrandMark name="slack" size={16} />}
                           disabled={!!slackComposer}
                           title="Review a message before sending it to Slack"
                           onClick={() => {
@@ -1597,13 +1703,8 @@ export function SessionViewerMainRegion({
                             void handleOpenSlackComposer();
                           }}
                         >
-                          <span className={composerMenuIcon}>
-                            <BrandMark name="slack" size={16} />
-                          </span>
-                          <span className="grow whitespace-nowrap">
-                            Send to Slack…
-                          </span>
-                        </button>
+                          <MenuLabel>Send to Slack…</MenuLabel>
+                        </PlainMenuItem>
                         {session.source === "opensession" && !session.desk && (
                           <CoordinatorMenuItems
                             session={session}
@@ -1617,20 +1718,18 @@ export function SessionViewerMainRegion({
                           />
                         )}
                         {isAsk && session.source === "opensession" && (
-                          <button
-                            type="button"
-                            className={composerMenuItem}
+                          <PlainMenuItem
+                            icon={<IconEye size={20} />}
                             disabled={promoting}
                             title="Ask mode: this session can read the code but not change it"
                             onClick={() => void handlePromote(close)}
                           >
-                            <span className={composerMenuIcon}>
-                              <IconEye size={22} />
-                            </span>
-                            {promoting
-                              ? "Switching to code…"
-                              : "Switch to code"}
-                          </button>
+                            <MenuLabel>
+                              {promoting
+                                ? "Switching to code…"
+                                : "Switch to code"}
+                            </MenuLabel>
+                          </PlainMenuItem>
                         )}
                       </>
                     )}
@@ -1649,11 +1748,6 @@ export function SessionViewerMainRegion({
                       ) : (
                         attachedComposer
                       )
-                    }
-                    attachedAction={
-                      nextAction ? (
-                        <NextUnreadButton key={session.id} phone={isPhone} />
-                      ) : null
                     }
                     sendMenu={
                       session.source === "opensession"
@@ -1682,17 +1776,16 @@ export function SessionViewerMainRegion({
 					    surface is in front. Closing the tab unmounts them, which is what
 					    tears the PTYs down; they also die with the socket. */}
         {hasWorkspace && !waitingForWorkspace && terminalTabOpen ? (
-          <div className={showTerminal ? VIEWER_REVIEW_MAIN : "hidden"}>
+          <div
+            {...sx(
+              !showTerminal && styles.hidden,
+              showTerminal ? VIEWER_REVIEW_MAIN : undefined,
+            )}
+          >
             <ShellPanel sessionId={session.id} visible={showTerminal} />
           </div>
         ) : null}
       </div>
-      {/* A thread opened from a card: a column beside the conversation. */}
-      <ThreadSplit
-        rootId={session.id}
-        onOpenSession={navigation.openSession}
-        catalog={{ connected, models, defaultModel, accounts, send }}
-      />
     </>
   );
 }

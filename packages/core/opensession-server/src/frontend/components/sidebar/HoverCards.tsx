@@ -1,4 +1,10 @@
-import { loopScheduleLabel } from "../SessionBanners";
+import * as stylex from "@stylexjs/stylex";
+import { SELECTABLE } from "../../ui/dialog-styles";
+import { sheetGlyph } from "../../ui/sheet-glyph";
+import { card } from "../../ui/hover-card";
+import { sx } from "../../ui/sx";
+import { StatusDot, type StatusDotState } from "../../ui/status";
+import { loopScheduleLabel } from "../../lib/session-loop";
 import { workspaceBranchList } from "../../lib/pr-workspace";
 import type { WorkspaceOverview } from "../../lib/api";
 import { providerFromUrl } from "../../lib/provider";
@@ -16,11 +22,7 @@ import {
   wsPrInfo,
   type WsCardRow,
 } from "../../lib/sidebar-hover";
-import {
-  SIDEBAR_STATUS_DOT,
-  SIDEBAR_WS_SNOOZE,
-  SIDEBAR_WS_TICKER,
-} from "../../lib/sidebar-classes";
+import { SIDEBAR_WS_TICKER, sidebarStyles } from "../../lib/sidebar-classes";
 import {
   frontingPrSession,
   mineStatus,
@@ -36,9 +38,25 @@ import {
 } from "../../lib/snoozes";
 import { elapsedSince, fullTime } from "../../lib/time";
 import { ROW_COLORS } from "../../lib/row-colors";
+import { repoLabel } from "../../lib/repo-label";
+import { NO_REPO } from "../../lib/session-repo";
 import type { UnifiedSession, Workspace } from "../../lib/types";
 import { Button } from "../../ui/button";
-import { cn } from "../../ui/cn";
+import { popup } from "../../ui/popup-styles";
+import {
+  color,
+  corner,
+  leading,
+  opacity,
+  radius,
+  space,
+  stroke,
+  text,
+  tint,
+  weight,
+} from "../../ui/tokens.stylex";
+import { hoverCardScale } from "../../lib/sidebar.stylex";
+import { CAP_LABEL } from "../../lib/cap-label";
 import {
   BottomSheet,
   SheetBody,
@@ -57,6 +75,7 @@ import { openLightbox } from "../../lib/media-lightbox";
 import { sessionPrTone } from "../../lib/pr-refs";
 import {
   CardFooter,
+  CardRows,
   CardPrChip,
   checksLabel,
   osReviewLabel,
@@ -64,22 +83,187 @@ import {
 import {
   IconArrowUpRight,
   IconBranches,
+  IconCheck,
   IconClock,
   IconGitMerge,
   IconInbox,
   IconLink,
   IconMail,
   IconMoon,
-  IconPencil,
   IconPalette,
+  IconPencil,
   IconPeople,
   IconPin,
   IconPullRequest,
+  type IconSize,
 } from "../icons";
 import { useWorkspaceCollaborators } from "../WorkspaceCollaborators";
 import { UserAvatar } from "../UserAvatar";
-import { MenuCheck } from "../../ui/menu";
 import React, { useEffect, useState } from "react";
+import { InlineAlert } from "../../ui/state";
+import { ListRow } from "../../ui/list-row";
+
+import { DimCheck } from "./DimCheck";
+
+const styles = stylex.create({
+  refId: { fontSize: hoverCardScale.refText },
+  headLead: {
+    minWidth: 0,
+    flex: "1 1 0%",
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+    fontSize: text.meta,
+    fontWeight: weight.regular,
+  },
+  headDiff: { flexShrink: 0, fontSize: text.meta, fontWeight: weight.regular },
+  headVerdict: {
+    minWidth: 0,
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+    textAlign: "right",
+    fontSize: text.meta,
+    fontWeight: weight.regular,
+  },
+  verdictFill: { flex: "1 1 0%" },
+  truncate: {
+    minWidth: 0,
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+  },
+  fill: { flex: "1 1 0%" },
+  green: { color: color.green },
+  red: { color: color.red },
+  yellow: { color: color.yellow },
+  purple: { color: color.purple },
+  faint: { color: color.faint },
+  dim: { color: color.dim },
+  mark: { display: "flex", alignItems: "center" },
+  slot: {
+    display: "flex",
+    flexShrink: 0,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  strip: {
+    marginTop: space.s8,
+    marginRight: `calc(-1 * ${space.s12})`,
+    display: "flex",
+    scrollSnapType: "x mandatory",
+    gap: space.s6,
+    overflowX: "auto",
+    paddingRight: space.s12,
+    scrollbarWidth: "none",
+    "::-webkit-scrollbar": { display: "none" },
+  },
+  frame: {
+    position: "relative",
+    display: "block",
+    aspectRatio: "16 / 9",
+    width: hoverCardScale.thumb,
+    flexShrink: 0,
+    scrollSnapAlign: "start",
+    overflow: "hidden",
+    borderRadius: radius.sm,
+    ["cornerShape"]: corner.squircle,
+    borderStyle: "solid",
+    borderWidth: stroke.hairline,
+    borderColor: color.line,
+    backgroundColor: color.page,
+    padding: space.s0,
+  },
+  frameMedia: { width: "100%", height: "100%", objectFit: "contain" },
+  overlay: {
+    position: "absolute",
+    inset: space.s0,
+    display: "grid",
+    placeItems: "center",
+    color: color.onScrim,
+  },
+  play: {
+    pointerEvents: "none",
+    fontSize: text.label,
+    lineHeight: leading.label,
+    filter: hoverCardScale.playShadow,
+  },
+  more: {
+    backgroundColor: tint.black55,
+    fontSize: text.label,
+    lineHeight: leading.small,
+    fontWeight: weight.strong,
+  },
+  footerAfterList: { marginTop: space.s8 },
+  arrow: { opacity: opacity.glyphOnTone },
+  number: {
+    marginLeft: space.s6,
+    fontVariantNumeric: "tabular-nums",
+    opacity: opacity.quiet,
+  },
+  statusBits: {
+    minWidth: 0,
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+    fontSize: text.meta,
+    fontWeight: weight.regular,
+    color: color.faint,
+  },
+  swatchSlot: {
+    display: "flex",
+    width: hoverCardScale.swatchSlot,
+    height: hoverCardScale.swatchSlot,
+    flexShrink: 0,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  swatch: {
+    width: hoverCardScale.swatch,
+    height: hoverCardScale.swatch,
+    borderRadius: radius.pill,
+  },
+  swatchNone: {
+    width: hoverCardScale.swatchSlot,
+    height: hoverCardScale.swatchSlot,
+    flexShrink: 0,
+  },
+  sheetInfo: {
+    paddingInline: space.s8,
+    paddingBottom: space.s10,
+    paddingTop: space.s4,
+  },
+  sheetBits: {
+    marginTop: space.s8,
+    display: "flex",
+    minWidth: 0,
+    alignItems: "center",
+    gap: space.s8,
+    fontSize: text.meta,
+    fontWeight: weight.regular,
+    color: color.faint,
+  },
+  sheetNumber: {
+    flexShrink: 0,
+    fontSize: hoverCardScale.refText,
+    fontWeight: weight.strong,
+  },
+  empty: {
+    paddingInline: space.s16,
+    paddingBlock: space.s12,
+    fontSize: text.meta,
+    fontWeight: weight.regular,
+    color: color.faint,
+  },
+  alert: { paddingInline: space.s16, paddingBlock: space.s8 },
+  snoozeGap: { marginLeft: space.s6 },
+});
+
+/** The phone sheet's check, in the sheet's dim ink rather than the menu's
+ *  accent. */
+function SheetCheck({ on }: { on: boolean }) {
+  return <DimCheck on={on} size={22} />;
+}
 
 // The session card, in the shape the workspace card already proved: what the
 // session is, where it stands, what it last said, and the stills it produced.
@@ -88,7 +272,15 @@ import React, { useEffect, useState } from "react";
 // thing worth reading (the latest message) off the bottom. What survives as a
 // row is what changes what you do next: who is behind it, a Linear issue, an
 // autonomous goal or loop, and the PR's review and checks.
-export function SessionCardBody({ session: s }: { session: UnifiedSession }) {
+export function SessionCardBody({
+  session: s,
+  showRepo = false,
+}: {
+  session: UnifiedSession;
+  /** Name the repo. Off where the row already sits under its repo's band;
+   *  on where nothing around the row says it (Team's one list). */
+  showRepo?: boolean;
+}) {
   const state = hoverState(s);
   const ov = useSessionOverview(s);
   const attentionDetail =
@@ -100,12 +292,14 @@ export function SessionCardBody({ session: s }: { session: UnifiedSession }) {
 
   const owner = s.automation || s.startedBy;
   if (owner) rows.push([s.automation ? "Automation" : "Started by", owner]);
+  if (showRepo && s.repo && s.repo !== NO_REPO)
+    rows.push(["Repo", repoLabel(s.repo)]);
 
   if (s.linearIssue)
     rows.push([
       "Linear",
       <span>
-        <span className="text-[0.95em]">{s.linearIssue.identifier}</span>{" "}
+        <span {...stylex.props(styles.refId)}>{s.linearIssue.identifier}</span>{" "}
         {s.linearIssue.title}
       </span>,
     ]);
@@ -126,77 +320,63 @@ export function SessionCardBody({ session: s }: { session: UnifiedSession }) {
 			    show, which spent the card's first line naming the band the row
 			    was already filed under. */}
       {hasHead && (
-        <div className="flex min-w-0 items-center gap-[7px]">
-          <span className="min-w-0 flex-1 truncate text-meta">
+        <div {...stylex.props(card.head)}>
+          <span {...stylex.props(styles.headLead)}>
             {s.prAdditions != null && s.prDeletions != null && (
               <>
-                <span className="text-green">+{compactNum(s.prAdditions)}</span>{" "}
-                <span className="text-red">-{compactNum(s.prDeletions)}</span>
+                <span {...stylex.props(styles.green)}>
+                  +{compactNum(s.prAdditions)}
+                </span>{" "}
+                <span {...stylex.props(styles.red)}>
+                  -{compactNum(s.prDeletions)}
+                </span>
               </>
             )}
           </span>
           {/* What the automated review made of this session's PR, in the same
 					    place the workspace card puts it. */}
           {s.prOsReview && (
-            <span className="min-w-0 shrink truncate text-right text-meta">
-              <span className="text-faint">OS review </span>
+            <span {...stylex.props(styles.headVerdict)}>
+              <span {...stylex.props(styles.faint)}>OS review </span>
               {osReviewLabel(s.prOsReview)}
             </span>
           )}
         </div>
       )}
 
-      <div
-        className={cn(
-          "flex min-w-0 items-center gap-[7px] text-label font-semibold leading-[1.3]",
-          hasHead && "mt-[5px]",
-        )}
-      >
-        {s.isRunning && (
-          <span className={`size-2 shrink-0 rounded-full ${state.dotClass}`} />
-        )}
-        <span className="min-w-0 truncate">{s.title}</span>
+      <div {...stylex.props(card.title, hasHead && card.afterHead)}>
+        {s.isRunning && <StatusDot state={state.dot ?? "running"} />}
+        <span {...stylex.props(styles.truncate)}>{s.title}</span>
       </div>
 
       {!runNeedsAttention(s) && (
-        <div
-          className={`mt-[3px] text-meta font-medium ${TONE_TEXT[state.tone]}`}
-        >
+        <div {...stylex.props(card.status, TONE_TEXT[state.tone])}>
           {state.label}
         </div>
       )}
 
       {s.waitingForInput && (
-        <div className="mt-[7px] rounded-md bg-accent-soft px-2 py-[5px] text-meta leading-snug text-dim">
+        <div {...stylex.props(card.callout)}>
           Blocked on a question. Open the session to answer.
         </div>
       )}
       {!s.waitingForInput && attentionDetail && (
         <div
-          className="mt-[7px] rounded-md bg-accent-soft px-2 py-[5px] text-meta leading-snug text-dim line-clamp-2"
+          {...stylex.props(card.callout, card.clamp2)}
           title={attentionDetail}
         >
           {cardRunErrorDetail(attentionDetail)}
         </div>
       )}
       {!s.waitingForInput && (s.queuedCount ?? 0) > 0 && (
-        <div className="mt-[7px] rounded-md bg-accent-soft px-2 py-[5px] text-meta leading-snug text-dim">
+        <div {...stylex.props(card.callout)}>
           {s.queuedCount} prompt{s.queuedCount === 1 ? "" : "s"} queued.
         </div>
       )}
 
       <CardOverview ov={ov} />
 
-      {rows.length > 0 && (
-        <div className="mt-[9px] flex flex-col gap-[3px]">
-          {rows.map(([label, value], i) => (
-            <div className="flex gap-2 text-meta leading-[1.35]" key={i}>
-              <span className="w-[74px] shrink-0 text-faint">{label}</span>
-              <span className="min-w-0 truncate text-dim">{value}</span>
-            </div>
-          ))}
-        </div>
-      )}
+      <CardRows rows={rows} />
 
       <CardFooter>
         {s.prUrl && (
@@ -244,12 +424,12 @@ export function RunTicker({ startMs }: { startMs: number }) {
 // for the countdown.
 export function SnoozeBadge({
   until,
-  className,
+  offset,
 }: {
   until: string;
-  /** The row hands this the left margin: the badge pins itself to the right
-	    edge, unless a ticker ahead of it already did that pushing. */
-  className?: string;
+  /** The badge pins itself to the right edge; `gap` sits it 6px after a
+	    ticker that already did that pushing. */
+  offset?: "gap";
 }) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -258,7 +438,10 @@ export function SnoozeBadge({
   }, []);
   return (
     <span
-      className={cn(SIDEBAR_WS_SNOOZE, className)}
+      {...stylex.props(
+        sidebarStyles.snooze,
+        offset === "gap" && styles.snoozeGap,
+      )}
       title={
         until === SNOOZE_SOMEDAY
           ? "Snoozed: Someday"
@@ -269,6 +452,13 @@ export function SnoozeBadge({
       {formatRemaining(until, now)}
     </span>
   );
+}
+
+/** The glyph a status mark draws in its `size`-wide slot. The scale's
+ *  smallest icon is 20, so an 18px slot (the workspace row's) holds a glyph
+ *  that overhangs it by a pixel each side, as it always has. */
+function markGlyph(slot: number): IconSize {
+  return slot >= 22 ? 22 : 20;
 }
 
 export function WsPrStatusMark({
@@ -287,13 +477,14 @@ export function WsPrStatusMark({
   /** This work lands on the default branch, so an absent PR is not missing work. */
   shipsDirectlyToMain?: boolean;
 }) {
+  const glyph = markGlyph(size);
   // Read the authoritative multi-PR projection before the legacy flat fields.
   // A Slack session can own a discovered PR through `prs[]` while `prUrl` and
   // `prState` stay empty, and that landed work still needs the merged mark.
   if (sessions.some(sessionPrMerged)) {
     return (
-      <span className="flex items-center" title="PR merged">
-        <IconPullRequest size={size} className="text-purple" />
+      <span {...stylex.props(styles.mark)} title="PR merged">
+        <IconPullRequest size={glyph} {...stylex.props(styles.purple)} />
       </span>
     );
   }
@@ -313,13 +504,13 @@ export function WsPrStatusMark({
     if (!canPr) {
       if (workspace?.draft)
         return (
-          <span className="flex items-center" title="Draft">
-            <IconPencil size={size} className="text-faint" />
+          <span {...stylex.props(styles.mark)} title="Draft">
+            <IconPencil size={glyph} {...stylex.props(styles.faint)} />
           </span>
         );
       return (
         <span
-          className="flex shrink-0 items-center justify-center"
+          {...stylex.props(styles.slot)}
           style={{ width: size, height: size }}
         />
       );
@@ -330,33 +521,31 @@ export function WsPrStatusMark({
     if (shipsDirectlyToMain)
       return (
         <span
-          className="flex shrink-0 items-center justify-center"
+          {...stylex.props(styles.slot)}
           style={{ width: size, height: size }}
         >
-          <span
-            className={`size-2 shrink-0 rounded-full ${SIDEBAR_STATUS_DOT.idle}`}
-          />
+          <StatusDot state="idle" />
         </span>
       );
     // A branch with no PR yet shows a branch glyph. A grey PR glyph read as
     // a PR that exists or is missing; the PR glyph now always means a real PR.
     return (
-      <span className="flex items-center" title="Branch, no pull request">
-        <IconBranches size={size} className="text-faint" />
+      <span {...stylex.props(styles.mark)} title="Branch, no pull request">
+        <IconBranches size={glyph} {...stylex.props(styles.faint)} />
       </span>
     );
   }
   const failed = (pr.checks?.failed || 0) > 0;
   const pending = (pr.checks?.pending || 0) > 0;
   const changesRequested = pr.reviewDecision === "CHANGES_REQUESTED";
-  const className =
+  const tone =
     pr.state === "CLOSED" || failed || changesRequested
-      ? "text-red"
+      ? styles.red
       : pending
-        ? "text-yellow"
+        ? styles.yellow
         : pr.isDraft
-          ? "text-faint"
-          : "text-green";
+          ? styles.faint
+          : styles.green;
   const label =
     pr.state === "CLOSED"
       ? "PR closed"
@@ -372,8 +561,8 @@ export function WsPrStatusMark({
                 ? "PR approved"
                 : "PR open";
   return (
-    <span className="flex items-center" title={label}>
-      <IconPullRequest size={size} className={className} />
+    <span {...stylex.props(styles.mark)} title={label}>
+      <IconPullRequest size={glyph} {...stylex.props(tone)} />
     </span>
   );
 }
@@ -390,33 +579,29 @@ export function WsStatusMark({
   };
   size?: number;
 }) {
+  const glyph = markGlyph(size);
   // Every mark rides in the same `size`-wide (20px) flex slot so #number/title
   // line up at one x whichever mark the row carries. It also gives the icons a
   // real CSS box: an SVG sized only by its width/height *attributes* collapses
   // to a 0 flex-basis in iOS Safari and paints on top of the title — the slot's
   // inline-styled span dodges that (the dots were always immune for this reason).
   const slot = (child: React.ReactNode) => (
-    <span
-      className="flex shrink-0 items-center justify-center"
-      style={{ width: size, height: size }}
-    >
+    <span {...stylex.props(styles.slot)} style={{ width: size, height: size }}>
       {child}
     </span>
   );
-  const dot = (cls: string) =>
-    slot(<span className={`size-2 shrink-0 rounded-full ${cls}`} />);
+  const dot = (state: StatusDotState) => slot(<StatusDot state={state} />);
   if (row.sessions.some((session) => session.waitingForInput))
-    return dot(SIDEBAR_STATUS_DOT.waiting);
-  if (workspaceRunNeedingAttention(row.sessions))
-    return dot(SIDEBAR_STATUS_DOT.failed);
-  if (row.status === "needsinput") return dot(SIDEBAR_STATUS_DOT.waiting);
-  if (row.running) return dot(SIDEBAR_STATUS_DOT.running);
+    return dot("waiting");
+  if (workspaceRunNeedingAttention(row.sessions)) return dot("failed");
+  if (row.status === "needsinput") return dot("waiting");
+  if (row.running) return dot("running");
   // A draft workspace has no session and so no PR to show. The flat-repo
   // grouping's mark stands in for WsPrStatusMark's own draft branch above.
   if (row.workspace?.draft && row.sessions.length === 0)
     return (
-      <span className="flex items-center" title="Draft">
-        <IconPencil size={size} className="text-faint" />
+      <span {...stylex.props(styles.mark)} title="Draft">
+        <IconPencil size={glyph} {...stylex.props(styles.faint)} />
       </span>
     );
   if (row.status === "review") {
@@ -424,13 +609,13 @@ export function WsStatusMark({
     const allDraft = open.length > 0 && open.every((c) => c.prIsDraft);
     return slot(
       <IconPullRequest
-        size={size}
-        className={allDraft ? "text-faint" : "text-green"}
+        size={glyph}
+        {...stylex.props(allDraft ? styles.faint : styles.green)}
       />,
     );
   }
   if (row.status === "merged")
-    return slot(<IconGitMerge size={size} className="text-purple" />);
+    return slot(<IconGitMerge size={glyph} {...stylex.props(styles.purple)} />);
   // A landed PR files its idle row under Done (prLaneForSessions), but a
   // human-pinned lane wins, so a row parked in Backlog stays there after its
   // PR merges. Its mark should carry the PR lifecycle anyway, like the
@@ -438,8 +623,8 @@ export function WsStatusMark({
   // reads as "no PR".
   const prSession = frontingPrSession(row.sessions);
   if (row.status === "pending" && prSession && sessionPrMerged(prSession))
-    return slot(<IconGitMerge size={size} className="text-purple" />);
-  return dot(SIDEBAR_STATUS_DOT.idle);
+    return slot(<IconGitMerge size={glyph} {...stylex.props(styles.purple)} />);
+  return dot("idle");
 }
 
 /**
@@ -455,11 +640,7 @@ export function CardOverview({ ov }: { ov: WorkspaceOverview | null }) {
   const media = ov?.media || [];
   return (
     <>
-      {desc && (
-        <div className="selectable mt-1 text-meta leading-snug text-dim line-clamp-2">
-          {desc}
-        </div>
-      )}
+      {desc && <div {...sx([card.line, card.clamp2], SELECTABLE)}>{desc}</div>}
 
       {media.length > 0 && (
         // A filmstrip, like the info panel's screenshots: a 62px square
@@ -468,13 +649,14 @@ export function CardOverview({ ov }: { ov: WorkspaceOverview | null }) {
         // everything is reachable instead of hidden behind a "+3". Bleed
         // through the card's right inset so the carousel peek is clipped
         // at the card edge rather than stopping inside its padding.
-        <div className="mt-2 -mr-[13px] flex snap-x snap-mandatory gap-1.5 overflow-x-auto pr-[13px] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+        <div {...stylex.props(styles.strip)}>
           {media.slice(0, MAX_HOVERCARD_MEDIA).map((m, i) => (
-            <button
+            <ListRow
+              variant="bare"
               key={`${m.sessionId}:${m.at}:${i}`}
               type="button"
               onClick={() => openLightbox(media, i)}
-              className="relative block aspect-video w-[124px] shrink-0 snap-start overflow-hidden rounded-sm border border-line bg-surface p-0"
+              className={stylex.props(styles.frame).className}
               title={[m.sessionTitle, fullTime(m.at)]
                 .filter(Boolean)
                 .join(" · ")}
@@ -484,7 +666,7 @@ export function CardOverview({ ov }: { ov: WorkspaceOverview | null }) {
                   src={m.src}
                   alt=""
                   loading="lazy"
-                  className="h-full w-full object-contain"
+                  {...stylex.props(styles.frameMedia)}
                 />
               ) : (
                 <>
@@ -493,20 +675,18 @@ export function CardOverview({ ov }: { ov: WorkspaceOverview | null }) {
                     muted
                     playsInline
                     preload="metadata"
-                    className="h-full w-full object-contain"
+                    {...stylex.props(styles.frameMedia)}
                   />
-                  <span className="pointer-events-none absolute inset-0 grid place-items-center text-sm text-white drop-shadow">
-                    ▶
-                  </span>
+                  <span {...stylex.props(styles.overlay, styles.play)}>▶</span>
                 </>
               )}
               {i === MAX_HOVERCARD_MEDIA - 1 &&
                 media.length > MAX_HOVERCARD_MEDIA && (
-                  <span className="absolute inset-0 grid place-items-center bg-black/55 text-xs font-semibold text-white">
+                  <span {...stylex.props(styles.overlay, styles.more)}>
                     +{media.length - MAX_HOVERCARD_MEDIA + 1}
                   </span>
                 )}
-            </button>
+            </ListRow>
           ))}
         </div>
       )}
@@ -543,17 +723,17 @@ function WsOverviewInfo({
 			    verdict reads better here than under the title, where it sat between
 			    the name and the description and pushed them apart. */}
       {hasHead && (
-        <div className="flex min-w-0 items-center gap-[7px]">
+        <div {...stylex.props(card.head)}>
           {/* The diff is two short numbers and never truncates; the verdict is
 					    the variable-length half, so it takes the slack and gives it back. */}
-          <span className="shrink-0 text-meta">
+          <span {...stylex.props(styles.headDiff)}>
             {prSession?.prAdditions != null &&
               prSession?.prDeletions != null && (
                 <>
-                  <span className="text-green">
+                  <span {...stylex.props(styles.green)}>
                     +{compactNum(prSession.prAdditions)}
                   </span>{" "}
-                  <span className="text-red">
+                  <span {...stylex.props(styles.red)}>
                     -{compactNum(prSession.prDeletions)}
                   </span>
                 </>
@@ -562,37 +742,28 @@ function WsOverviewInfo({
           {/* What os-review made of this PR: the question a Ready-to-merge row
 					    raises, answered without opening GitHub. */}
           {prSession?.prOsReview && (
-            <span className="min-w-0 flex-1 truncate text-right text-meta">
-              <span className="text-faint">OS review </span>
+            <span {...stylex.props(styles.headVerdict, styles.verdictFill)}>
+              <span {...stylex.props(styles.faint)}>OS review </span>
               {osReviewLabel(prSession.prOsReview)}
             </span>
           )}
         </div>
       )}
 
-      <div
-        className={cn(
-          "flex min-w-0 items-center gap-[7px] text-label font-semibold leading-[1.3]",
-          hasHead && "mt-[5px]",
-        )}
-      >
-        {row.running && (
-          <span
-            className={`size-2 shrink-0 rounded-full ${SIDEBAR_STATUS_DOT.running}`}
-          />
-        )}
-        <span className="min-w-0 truncate">{row.name}</span>
+      <div {...stylex.props(card.title, hasHead && card.afterHead)}>
+        {row.running && <StatusDot state="running" />}
+        <span {...stylex.props(styles.truncate)}>{row.name}</span>
       </div>
       <WsBranchesLine workspace={row.workspace} />
 
       {row.status === "needsinput" &&
         (row.sessions.some((c) => c.waitingForInput) ? (
-          <div className="mt-[7px] rounded-md bg-accent-soft px-2 py-[5px] text-meta leading-snug text-dim">
+          <div {...stylex.props(card.callout)}>
             Blocked on a question. Open to answer.
           </div>
         ) : (
           <div
-            className="mt-[7px] rounded-md bg-accent-soft px-2 py-[5px] text-meta leading-snug text-dim line-clamp-2"
+            {...stylex.props(card.callout, card.clamp2)}
             title={attentionDetail}
           >
             {cardRunErrorDetail(attentionDetail)}
@@ -613,30 +784,42 @@ export function WsCardBody({
   snoozed,
   onToggleSnooze,
   onOpen,
+  details,
 }: {
   row: WsCardRow;
   snoozed: boolean;
   onToggleSnooze: () => void;
   /** Open a session (the "Answer" action jumps to the blocked one). */
   onOpen: (session: UnifiedSession) => void;
+  /** The workspace's facts under the overview (the new layout's WsDetails). */
+  details?: React.ReactNode;
 }) {
   const ov = useWsOverview(row);
   const { prSession, prReady, prStatusBits } = wsPrInfo(row);
+  // The PR's link when the card's main action is to merge or review it.
+  const prAction =
+    !snoozed && row.status === "review" ? prSession?.prUrl : undefined;
+  // Once merged or closed, the review and checks no longer matter: the state
+  // rides inside the PR chip and the footer is that one pill.
+  const settled =
+    prSession?.prState === "MERGED"
+      ? "merged"
+      : prSession?.prState === "CLOSED"
+        ? "closed"
+        : undefined;
+  const statusBits = prAction || !settled ? prStatusBits : [];
 
   return (
     <>
       <WsOverviewInfo row={row} ov={ov} />
+      {details}
 
-      <CardFooter>
+      {/* The details end on list rows that pad themselves. */}
+      <CardFooter xstyle={details ? styles.footerAfterList : undefined}>
         {/* The single main action follows what the workspace needs next.
 				    Unsnooze is always immediate; Snooze stays on the row and menu. */}
         {snoozed ? (
-          <Button
-            size="sm"
-            variant="soft"
-            icon={<IconMoon size={20} />}
-            onClick={onToggleSnooze}
-          >
+          <Button size="sm" variant="soft" onClick={onToggleSnooze}>
             Unsnooze
           </Button>
         ) : row.status === "needsinput" && row.sessions.length > 0 ? (
@@ -653,32 +836,41 @@ export function WsCardBody({
           >
             {row.sessions.some((c) => c.waitingForInput) ? "Answer" : "Open"}
           </Button>
-        ) : row.status === "review" && prSession?.prUrl ? (
+        ) : prAction ? (
+          // The action and the PR it acts on are one link: both open the
+          // same page, so the number rides inside the pill as its object.
           <Button
             size="sm"
             variant={prReady ? "success-strong" : "soft"}
-            trailing={<IconArrowUpRight size={15} className="opacity-80" />}
+            trailing={
+              <IconArrowUpRight size={20} {...stylex.props(styles.arrow)} />
+            }
+            title={`Open on ${providerFromUrl(prAction).name}`}
             render={
-              <a
-                href={prSession.prUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-              />
+              <a href={prAction} target="_blank" rel="noopener noreferrer" />
             }
           >
-            {prReady ? "Merge" : "Review"}
+            <span className={CAP_LABEL}>
+              {prReady ? "Merge" : "Review"}
+              {prSession?.prNumber != null && (
+                <span {...stylex.props(styles.number)}>
+                  #{prSession.prNumber}
+                </span>
+              )}
+            </span>
           </Button>
         ) : null}
-        {prSession?.prUrl && (
+        {prSession?.prUrl && !prAction && (
           <CardPrChip
             url={prSession.prUrl}
             number={prSession.prNumber}
             tone={sessionPrTone(prSession)}
+            state={settled}
           />
         )}
-        {prStatusBits.length > 0 && (
-          <span className="min-w-0 truncate text-meta text-faint">
-            {prStatusBits.join(" · ")}
+        {statusBits.length > 0 && (
+          <span {...stylex.props(styles.statusBits)}>
+            {statusBits.join(" · ")}
           </span>
         )}
       </CardFooter>
@@ -762,6 +954,8 @@ export function WsMobileSheet({
   }, []);
   const archiveGlyph = (
     <svg
+      // A sheet row's glyph (ui/sheet-glyph).
+      {...stylex.props(sheetGlyph.danger)}
       width="20"
       height="20"
       viewBox="0 0 16 16"
@@ -815,30 +1009,24 @@ export function WsMobileSheet({
                     key={swatch.key}
                     onClick={closing(() => onSetColor(swatch.key))}
                   >
-                    <span className="flex size-[22px] shrink-0 items-center justify-center">
+                    <span {...stylex.props(styles.swatchSlot)}>
                       <span
-                        className="size-3.5 rounded-full"
+                        {...stylex.props(styles.swatch)}
                         style={{ background: swatch.hex }}
                       />
                     </span>
-                    <span className="min-w-0 flex-1 truncate">
+                    <span {...stylex.props(styles.truncate, styles.fill)}>
                       {swatch.label}
                     </span>
-                    <MenuCheck
-                      on={color === swatch.key}
-                      size={22}
-                      className="text-dim"
-                    />
+                    <SheetCheck on={color === swatch.key} />
                   </SheetItem>
                 ))}
                 <SheetItem onClick={closing(() => onSetColor(null))}>
-                  <span className="size-[22px] shrink-0" />
-                  <span className="min-w-0 flex-1 truncate">None</span>
-                  <MenuCheck
-                    on={color === null}
-                    size={22}
-                    className="text-dim"
-                  />
+                  <span {...stylex.props(styles.swatchNone)} />
+                  <span {...stylex.props(styles.truncate, styles.fill)}>
+                    None
+                  </span>
+                  <SheetCheck on={color === null} />
                 </SheetItem>
               </SheetBody>
             </>
@@ -873,18 +1061,18 @@ export function WsMobileSheet({
         }
         return (
           <SheetBody>
-            <div className="px-2 pb-2.5 pt-1">
+            <div {...stylex.props(styles.sheetInfo)}>
               <WsOverviewInfo row={row} ov={ov} />
               {prStatusBits.length > 0 && (
-                <div className="mt-2 flex min-w-0 items-center gap-2 text-meta text-faint">
+                <div {...stylex.props(styles.sheetBits)}>
                   {prSession?.prNumber != null && (
                     <span
-                      className={`shrink-0 text-[0.95em] font-semibold ${prTone(prSession)}`}
+                      {...stylex.props(styles.sheetNumber, prTone(prSession))}
                     >
                       #{prSession.prNumber}
                     </span>
                   )}
-                  <span className="min-w-0 truncate">
+                  <span {...stylex.props(styles.truncate)}>
                     {prStatusBits.join(" · ")}
                   </span>
                 </div>
@@ -961,6 +1149,8 @@ export function WsMobileSheet({
             </SheetItem>
             <SheetItem onClick={closing(onRename)}>
               <svg
+                // A sheet row's glyph (ui/sheet-glyph).
+                {...stylex.props(sheetGlyph.default)}
                 width="20"
                 height="20"
                 viewBox="0 0 16 16"
@@ -1024,6 +1214,8 @@ export function WsMobileSheet({
             {onDelete && (
               <SheetItem tone="danger" onClick={closing(onDelete)}>
                 <svg
+                  // A sheet row's glyph (ui/sheet-glyph).
+                  {...stylex.props(sheetGlyph.danger)}
                   width="20"
                   height="20"
                   viewBox="0 0 16 16"
@@ -1064,17 +1256,19 @@ function CollaboratorsSheetPage({
           state.candidates.map((name) => (
             <SheetItem key={name} onClick={() => state.toggle(name)}>
               <UserAvatar name={name} size={22} edge={false} />
-              <span className="min-w-0 flex-1 truncate">{name}</span>
-              <MenuCheck on={state.isOn(name)} size={22} className="text-dim" />
+              <span {...stylex.props(styles.truncate, styles.fill)}>
+                {name}
+              </span>
+              <SheetCheck on={state.isOn(name)} />
             </SheetItem>
           ))
         ) : (
-          <div className="px-4 py-3 text-meta text-faint">No teammates</div>
+          <div {...stylex.props(styles.empty)}>No teammates</div>
         )}
         {state?.error && (
-          <div className="px-4 py-2 text-meta font-medium text-red">
+          <InlineAlert appearance="plain" xstyle={styles.alert}>
             {state.error}
-          </div>
+          </InlineAlert>
         )}
       </SheetBody>
     </>
@@ -1089,7 +1283,7 @@ function WsBranchesLine({ workspace }: { workspace: Workspace | null }) {
   if (branches.length < 2) return null;
   const names = branches.map((b) => b.branch).join(", ");
   return (
-    <div className="mt-[3px] truncate text-meta text-faint" title={names}>
+    <div {...stylex.props(card.line, card.faint, card.truncate)} title={names}>
       {branches.length} branches: {names}
     </div>
   );

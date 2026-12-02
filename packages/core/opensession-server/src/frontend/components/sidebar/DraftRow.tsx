@@ -1,14 +1,19 @@
+import * as stylex from "@stylexjs/stylex";
 import React, { useEffect, useState } from "react";
 import { hasDraft, onDraftsChanged } from "../../lib/drafts";
 import {
-  SIDEBAR_HOVER_LAYER,
   SIDEBAR_RAIL,
-  SIDEBAR_WS_DRAFT,
-  SIDEBAR_WS_ROW,
+  SIDEBAR_ROW_TITLE,
+  sidebarStyles,
 } from "../../lib/sidebar-classes";
-import { cn } from "../../ui/cn";
+import { color, space } from "../../ui/tokens.stylex";
 import { IconPencil, IconPlus } from "../icons";
-import { SIDEBAR_ROW, SIDEBAR_ROW_TITLE } from "./SidebarItem";
+import { SidebarRowButton } from "./SidebarRowButton";
+
+const styles = stylex.create({
+  glyph: { flexShrink: 0, color: color.faint },
+  draftGap: { marginLeft: space.s6 },
+});
 
 /**
  * The session that hasn't started yet.
@@ -41,31 +46,26 @@ export function DraftRow({
   const [draft, setDraft] = useState(() => hasDraft("new-session"));
   useEffect(() => onDraftsChanged(() => setDraft(hasDraft("new-session"))), []);
   return (
-    <button
-      className={cn(
-        SIDEBAR_ROW,
-        SIDEBAR_WS_ROW,
-        SIDEBAR_HOVER_LAYER,
-        active && "bg-selected",
-      )}
+    <SidebarRowButton
+      row={{ layout: "rail", selected: active, chips: 3 }}
       data-sidebar-row=""
       data-selected={active || undefined}
       onClick={onClick}
       aria-label="New session, not started yet"
     >
       <span className={SIDEBAR_RAIL}>
-        <IconPlus className="shrink-0 text-faint" size={16} />
+        <IconPlus {...stylex.props(styles.glyph)} size={20} />
       </span>
       <span className={SIDEBAR_ROW_TITLE}>New session</span>
       {draft && (
         <span
-          className={cn(SIDEBAR_WS_DRAFT, "ml-1.5")}
+          {...stylex.props(sidebarStyles.draft, styles.draftGap)}
           data-ws-draft=""
           aria-label="Unsent draft"
         >
           <IconPencil size={20} />
         </span>
       )}
-    </button>
+    </SidebarRowButton>
   );
 }

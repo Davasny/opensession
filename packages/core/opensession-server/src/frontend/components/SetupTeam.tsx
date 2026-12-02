@@ -1,3 +1,4 @@
+import * as stylex from "@stylexjs/stylex";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { BASE_PATH } from "../lib/base";
 import { githubLoginFromInput } from "../lib/github-login";
@@ -11,7 +12,7 @@ import { MENU_ICON, Menu } from "../ui/menu";
 import { Modal } from "../ui/modal";
 import { EmptyState, InlineAlert } from "../ui/state";
 import {
-  rowMenuTriggerClasses,
+  RowMenuButton,
   SettingCard,
   SettingCardSkeleton,
   SettingRow,
@@ -23,22 +24,49 @@ import {
   SettingsHint,
 } from "../ui/settings";
 import { toast } from "../ui/toast";
-import {
-  IconCheck,
-  IconDotsHorizontal,
-  IconLink,
-  IconPencil,
-  IconPlus,
-  IconTrash,
-} from "./icons";
-import { setupRequest, type TeamMember } from "./setup-shared";
+import { color, font, space, text, weight } from "../ui/tokens.stylex";
+import { OptionSelect } from "../ui/select";
+import { IconLink, IconLogOut, IconPencil, IconTrash } from "./icons";
+import { setupRequest, type MemberRole, type TeamMember } from "./setup-shared";
 import { UserAvatar } from "./UserAvatar";
-import { useAuthStatus } from "./UserPicker";
+import { useAuthStatus, useManagesOrganization } from "./UserPicker";
 
 // Settings → Setup → Team: the manageable roster. The identity table drives
 // commit attribution, `allowedUsers` MCP scoping, and GitHub sign-in, so each
 // member row stays concise while every identifier remains available in the
 // edit dialog. Add/edit go through a small dialog; remove is confirmed.
+
+const ROLE_LABEL: Record<MemberRole, string> = {
+  owner: "Owner",
+  admin: "Admin",
+  member: "Member",
+};
+
+/** Who is looking, and whether the server checks roles at all (it does
+ *  only with GitHub sign-in, where people can be told apart). */
+type Viewer = { name: string | null; role: MemberRole | null };
+
+/** What the viewer may do to a member, mirroring server/roles.ts so the
+ *  page offers only what the server would accept. */
+function permissions(
+  viewer: Viewer,
+  member: TeamMember,
+  members: TeamMember[],
+) {
+  const manages = viewer.role === "owner" || viewer.role === "admin";
+  const target = member.role ?? "admin";
+  const owners = members.filter((m) => m.role === "owner").length;
+  const changes = manages && (target !== "owner" || viewer.role === "owner");
+  return {
+    // A Member edits only their own entry (routes/setup-team.ts).
+    edit: member.name === viewer.name || manages,
+    changeRole: changes && !(target === "owner" && owners <= 1),
+    // The first owner may be named by an admin; after that only owners.
+    makeOwner: viewer.role === "owner" || (manages && owners === 0),
+    remove: changes && !(target === "owner" && owners <= 1),
+    signOut: member.name === viewer.name || changes,
+  };
+}
 
 type TeamMemberUpdate = Partial<{
   name: string;
@@ -52,7 +80,6 @@ export function TeamSection({
   onChanged,
   title,
   addLabel = "Add member",
-  onboarding = false,
   syncGithubOrganization = false,
   compact = false,
   showCount = false,
@@ -62,8 +89,6 @@ export function TeamSection({
   title?: React.ReactNode;
   /** Action copy for the add flow. */
   addLabel?: string;
-  /** Use the roomier, quiet action treatment in first-run onboarding. */
-  onboarding?: boolean;
   /** Import an organization roster before showing the editable identity table. */
   syncGithubOrganization?: boolean;
   compact?: boolean;
@@ -71,8 +96,11 @@ export function TeamSection({
   showCount?: boolean;
 }) {
   const auth = useAuthStatus();
+  const managesTeam = useManagesOrganization();
   const githubAuth = auth?.required === true;
   const [members, setMembers] = useState<TeamMember[] | null>(null);
+  const [viewer, setViewer] = useState<Viewer>({ name: null, role: null });
+  const [rolesEnforced, setRolesEnforced] = useState(false);
   const [loadFailed, setLoadFailed] = useState(false);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [inviteCopied, setInviteCopied] = useState(false);
@@ -84,10 +112,14 @@ export function TeamSection({
 
   const load = useCallback(async () => {
     try {
-      const body = await setupRequest<{ members: TeamMember[] }>(
-        "/api/setup/team",
-      );
+      const body = await setupRequest<{
+        members: TeamMember[];
+        viewer?: Viewer;
+        rolesEnforced?: boolean;
+      }>("/api/setup/team");
       setMembers(body.members);
+      if (body.viewer) setViewer(body.viewer);
+      setRolesEnforced(body.rolesEnforced === true);
       setLoadFailed(false);
     } catch {
       setLoadFailed(true);
@@ -106,6 +138,9 @@ export function TeamSection({
       }>("/api/setup/team/sync-github", { method: "POST" });
       setMembers(body.members);
       setLoadFailed(false);
+      // The import answers with the roster only; who is looking comes from
+      // the ordinary read.
+      void load();
       setGithubOrganization(body.synced ? body.organization : null);
       setGithubSyncError(body.error ?? null);
     } catch {
@@ -136,37 +171,24 @@ export function TeamSection({
   return (
     <>
       <SettingsGroupLabel
-        className={title ? undefined : "mt-0"}
+        // A group with no page title above it sits flush at the top.
+        xstyle={!title && styles.flush}
         actions={
           <>
-            <Button
-              size="sm"
-              variant="default"
-              className={
-                onboarding || githubAuth ? "phone:min-h-11" : undefined
-              }
-              icon={<IconPlus size={16} />}
-              onClick={() => {
-                setEditing(null);
-                setDialogOpen(true);
-              }}
-            >
-              {addLabel}
-            </Button>
-            {githubAuth && (
+            {managesTeam && (
               <Button
                 size="sm"
                 variant="default"
-                className="phone:min-h-11"
-                icon={
-                  inviteCopied ? (
-                    <IconCheck size={16} />
-                  ) : (
-                    <IconLink size={16} />
-                  )
-                }
-                onClick={copyInviteLink}
+                onClick={() => {
+                  setEditing(null);
+                  setDialogOpen(true);
+                }}
               >
+                {addLabel}
+              </Button>
+            )}
+            {githubAuth && (
+              <Button size="sm" variant="default" onClick={copyInviteLink}>
                 {inviteCopied ? "Invite link copied" : "Copy invite link"}
               </Button>
             )}
@@ -203,13 +225,16 @@ export function TeamSection({
             <EmptyState placement="row">
               {githubAuth
                 ? "No teammates yet. Share the invite link so they can sign in with GitHub."
-                : "No teammates yet. Add everyone who uses this instance so commits and sessions attribute to real people."}
+                : "No teammates yet."}
             </EmptyState>
           ) : (
             members.map((m) => (
               <MemberRow
                 key={m.name}
                 member={m}
+                can={permissions(viewer, m, members)}
+                signInOn={rolesEnforced}
+                onChanged={handleMutated}
                 compact={compact}
                 onEdit={() => {
                   setEditing(m);
@@ -223,10 +248,10 @@ export function TeamSection({
       )}
       <SettingsHint>
         {githubAuth
-          ? "Anyone who can reach this server can join by signing in with GitHub. Every member can manage the workspace."
+          ? "Anyone with GitHub who can reach this server can join as a member. Admins manage members."
           : githubOrganization
-            ? `Members were imported from the ${githubOrganization} GitHub organization. Only a name is required when you add someone manually.`
-            : "Only a name is required. Add a GitHub login or other identities when sign-in and attribution should resolve to this member."}
+            ? `Imported from the ${githubOrganization} GitHub organization.`
+            : "Only a name is required. Roles apply once GitHub sign-in is on."}
       </SettingsHint>
       <MemberDialog
         open={dialogOpen}
@@ -243,17 +268,45 @@ export function TeamSection({
   );
 }
 
+type MemberPermissions = ReturnType<typeof permissions>;
+
 function MemberRow({
   member,
+  can,
+  signInOn,
+  onChanged,
   compact,
   onEdit,
   onRemoved,
 }: {
   member: TeamMember;
+  can: MemberPermissions;
+  /** GitHub sign-in is on, so there are sessions to sign out of. */
+  signInOn: boolean;
+  onChanged: () => void | Promise<void>;
   compact: boolean;
   onEdit: () => void;
   onRemoved: () => void | Promise<void>;
 }) {
+  const role = member.role ?? "admin";
+  const [saving, setSaving] = useState(false);
+  async function changeRole(next: MemberRole) {
+    if (next === role) return;
+    setSaving(true);
+    try {
+      await setupRequest(`/api/setup/team/${encodeURIComponent(member.name)}`, {
+        method: "PUT",
+        json: { role: next },
+      });
+      toast(`${member.name} is now ${ROLE_LABEL[next].toLowerCase()}`);
+      await onChanged();
+    } catch (error) {
+      toast(errorMessage(error, "Could not change the role"), {
+        variant: "error",
+      });
+    }
+    setSaving(false);
+  }
   const details = [member.email, member.github && `@${member.github}`].filter(
     Boolean,
   );
@@ -268,13 +321,36 @@ function MemberRow({
       <SettingRowText>
         <SettingRowTitle>{member.name}</SettingRowTitle>
         {!compact && details.length > 0 && (
-          <SettingRowDescription className="truncate">
+          <SettingRowDescription xstyle={styles.truncate}>
             {details.join(" · ")}
           </SettingRowDescription>
         )}
       </SettingRowText>
-      <SettingRowControl>
-        <MemberActions member={member} onEdit={onEdit} onRemoved={onRemoved} />
+      <SettingRowControl xstyle={styles.controls}>
+        {can.changeRole ? (
+          <OptionSelect
+            label={`Role for ${member.name}`}
+            value={role}
+            disabled={saving}
+            options={(["owner", "admin", "member"] as const).map((value) => ({
+              value,
+              label: ROLE_LABEL[value],
+              disabled: value === "owner" && !can.makeOwner,
+            }))}
+            onChange={(next) => void changeRole(next)}
+          />
+        ) : (
+          <span {...stylex.props(styles.role)}>{ROLE_LABEL[role]}</span>
+        )}
+        {(can.edit || can.remove || (signInOn && can.signOut)) && (
+          <MemberActions
+            member={member}
+            can={can}
+            signInOn={signInOn}
+            onEdit={onEdit}
+            onRemoved={onRemoved}
+          />
+        )}
       </SettingRowControl>
     </SettingRow>
   );
@@ -282,10 +358,14 @@ function MemberRow({
 
 function MemberActions({
   member,
+  can,
+  signInOn,
   onEdit,
   onRemoved,
 }: {
   member: TeamMember;
+  can: MemberPermissions;
+  signInOn: boolean;
   onEdit: () => void;
   onRemoved: () => void | Promise<void>;
 }) {
@@ -312,27 +392,44 @@ function MemberActions({
     }
   }
 
+  async function signOutEverywhere() {
+    try {
+      await setupRequest(
+        `/api/setup/team/${encodeURIComponent(member.name)}/sign-out`,
+        { method: "POST" },
+      );
+      toast(`${member.name} is signed out everywhere`);
+    } catch (error) {
+      toast(errorMessage(error, "Could not sign out"), { variant: "error" });
+    }
+  }
+
   return (
     <>
       <Menu.Root>
         <Menu.Trigger
-          className={rowMenuTriggerClasses}
           aria-label={`Manage ${member.name}`}
-        >
-          <IconDotsHorizontal size={18} />
-        </Menu.Trigger>
+          render={<RowMenuButton />}
+        />
         <Menu.Popup align="end" sideOffset={4}>
-          <Menu.Item onClick={onEdit}>
-            <IconPencil size={16} className={MENU_ICON} />
-            Edit member
-          </Menu.Item>
-          <Menu.Item
-            className="text-red data-[highlighted]:bg-red-soft data-[highlighted]:text-red"
-            onClick={() => setConfirmOpen(true)}
-          >
-            <IconTrash size={16} />
-            Remove member
-          </Menu.Item>
+          {can.edit && (
+            <Menu.Item onClick={onEdit}>
+              <IconPencil size={20} className={MENU_ICON} />
+              Edit member
+            </Menu.Item>
+          )}
+          {signInOn && can.signOut && (
+            <Menu.Item onClick={() => void signOutEverywhere()}>
+              <IconLogOut size={20} className={MENU_ICON} />
+              Sign out everywhere
+            </Menu.Item>
+          )}
+          {can.remove && (
+            <Menu.Item tone="danger" onClick={() => setConfirmOpen(true)}>
+              <IconTrash size={20} />
+              Remove member
+            </Menu.Item>
+          )}
         </Menu.Popup>
       </Menu.Root>
       <Modal.Root
@@ -433,7 +530,7 @@ export function GithubMemberDialog({
               : "They can sign in with this GitHub account."
           }
         />
-        <form className="flex flex-col gap-3" onSubmit={submit}>
+        <form {...stylex.props(styles.form)} onSubmit={submit}>
           <Field label="GitHub username or profile link">
             <Input
               ref={githubRef}
@@ -450,24 +547,24 @@ export function GithubMemberDialog({
           <Button
             variant="primary"
             type="submit"
-            className="w-full phone:min-h-11"
+            xstyle={styles.fullWidth}
             disabled={!github.trim() || saving}
           >
             {saving ? "Adding…" : actionLabel}
           </Button>
           {inviteUrl && (
             <>
-              <div className="text-center text-supporting text-faint">Or</div>
+              <div {...stylex.props(styles.or)}>Or</div>
               <Button
                 variant="primary"
                 type="button"
-                className="w-full phone:min-h-11"
+                xstyle={styles.fullWidth}
                 icon={
                   <CopyCheck
                     copied={inviteCopy.copied}
-                    idle={<IconLink size={16} />}
+                    idle={<IconLink size={20} />}
                     size={16}
-                    checkClassName="text-on-accent"
+                    checkClassName={stylex.props(styles.onAccent).className}
                   />
                 }
                 onClick={() =>
@@ -601,7 +698,7 @@ function MemberDialog({
               : "Commits, sessions, and access grants resolve through this person."
           }
         />
-        <form className="flex flex-col gap-3" onSubmit={submit}>
+        <form {...stylex.props(styles.form)} onSubmit={submit}>
           <Field label="Full name">
             <Input
               ref={nameRef}
@@ -635,7 +732,7 @@ function MemberDialog({
             </Field>
             <Field label="Slack member id">
               <Input
-                className="font-mono"
+                xstyle={styles.mono}
                 value={slackId}
                 onChange={(e) => setSlackId(e.target.value)}
                 placeholder="U01ABCDEF"
@@ -675,3 +772,31 @@ function MemberDialog({
     </Modal.Root>
   );
 }
+
+const styles = stylex.create({
+  flush: { marginTop: 0 },
+  // A role the viewer cannot change: read, not a control.
+  role: { fontSize: text.label, color: color.dim },
+  // The role and the row menu sit on one line, centred on each other.
+  controls: {
+    display: "flex",
+    flexDirection: "row",
+    alignItems: "center",
+    gap: space.s8,
+  },
+  truncate: {
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+  },
+  form: { display: "flex", flexDirection: "column", gap: space.s12 },
+  fullWidth: { width: "100%" },
+  or: {
+    textAlign: "center",
+    fontSize: text.label,
+    fontWeight: weight.regular,
+    color: color.faint,
+  },
+  onAccent: { color: color.onAccent },
+  mono: { fontFamily: font.mono },
+});

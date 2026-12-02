@@ -1,5 +1,7 @@
 import type { AssetViewMode } from "../lib/asset-view-mode";
-import { cn } from "../ui/cn";
+import { Button } from "../ui/button";
+import * as stylex from "@stylexjs/stylex";
+import { space } from "../ui/tokens.stylex";
 import { IconViewGrid, IconViewList } from "./icons";
 
 const OPTIONS = [
@@ -11,40 +13,26 @@ const OPTIONS = [
  * Pictures or rows, for the two places a session's assets are shown: the
  * workspace summary card and the Workspace panel.
  *
- * It rides in the Assets heading and waits for a hover, because the answer is
- * usually already right: captures want the pictures, a folder of reports wants
- * the names. A control standing up permanently would make a decision out of
- * something most people never touch, in a heading whose job is to label the
- * band under it. Focus brings it back for the keyboard, and a touch client has
- * no hover to wait for, so there it stays up.
- *
- * The parent heading carries `group/assets`; this is what the hover is read
- * from, so the whole heading is the target rather than the 40px the two
- * buttons occupy.
+ * It stays up in the Assets heading like any row's own action: a control
+ * that appears only under the pointer can't be found on touch or at a glance.
  */
 export function AssetViewToggle({
   mode,
   onChange,
-  className,
 }: {
   mode: AssetViewMode;
   onChange: (mode: AssetViewMode) => void;
-  className?: string;
 }) {
   return (
-    <span
-      className={cn(
-        "flex shrink-0 items-center gap-px opacity-0 transition-opacity",
-        "focus-within:opacity-100 group-hover/assets:opacity-100 phone:opacity-100",
-        className,
-      )}
-    >
+    <span {...stylex.props(styles.toggle)}>
       {OPTIONS.map((option) => {
         const active = option.mode === mode;
         return (
-          <button
+          <Button
             key={option.mode}
-            type="button"
+            variant="quiet"
+            size="sm"
+            icon={<option.icon size={20} />}
             aria-pressed={active}
             aria-label={option.label}
             title={option.label}
@@ -54,15 +42,18 @@ export function AssetViewToggle({
               event.stopPropagation();
               onChange(option.mode);
             }}
-            className={cn(
-              "focus-ring grid size-5 place-items-center rounded-control transition-colors",
-              active ? "bg-hover text-fg" : "text-faint hover:text-dim",
-            )}
-          >
-            <option.icon size={16} />
-          </button>
+          />
         );
       })}
     </span>
   );
 }
+
+const styles = stylex.create({
+  toggle: {
+    display: "flex",
+    flexShrink: 0,
+    alignItems: "center",
+    gap: space.s2,
+  },
+});

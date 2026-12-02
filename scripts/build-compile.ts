@@ -142,7 +142,9 @@ function dirBytes(p: string): number {
 // single-executable install. The latter are requested directly by index.html,
 // the sign-in gate, the PWA manifest and the service worker, so treating them
 // as optional leaves a clean installation with broken images and HTTP 500s.
-const ASSET_RE = /\.(?:js|css|map|wasm)$/;
+// Files the bundle imports (guide SVGs, the avatar initials font) come out
+// content-hashed beside the JS, so they travel with it.
+const ASSET_RE = /\.(?:js|css|map|wasm|svg|woff2)$/;
 const STATIC_ASSET_RE = /\.(?:png|webp|mp4)$/;
 
 function staticFrontendAssets(
@@ -204,7 +206,7 @@ async function buildFrontendDist(): Promise<{
 
 /**
  * Build the simulator Portal viewer from source into a clean dist so the
- * compiled binary serves it without a frontend tree or Tailwind CLI on disk.
+ * compiled binary serves it without a frontend tree on disk.
  */
 async function buildSimulatorViewerDist(): Promise<string> {
   const { buildSimulatorViewerFromSource } =
@@ -378,6 +380,9 @@ async function buildSharpSidecar(
     for (const d of readdirSync(imgDir))
       if (foreign(d)) rmSync(join(imgDir, d), { recursive: true, force: true });
   }
+  // Command shims nothing runs. Copied, each becomes an absolute link into
+  // this build's temporary folder, which dangles on every other machine.
+  rmSync(join(tmp, "node_modules", ".bin"), { recursive: true, force: true });
   cpSync(join(tmp, "node_modules"), join(stage, "node_modules"), {
     recursive: true,
   });

@@ -1,8 +1,49 @@
 import type { CSSProperties } from "react";
-import { cn } from "./cn";
+import * as stylex from "@stylexjs/stylex";
+import { sx, type Styles } from "./sx";
+import { space } from "./tokens.stylex";
+
+const BAND =
+  "linear-gradient(90deg, transparent 25%, black 45%, black 55%, transparent 75%)";
+
+// The masked window and its duplicate text move in opposite directions: the
+// transforms cancel for the glyphs, so they stay registered with the label
+// while the mask crosses it on a compositor layer, with no repaint per frame.
+const sweepWindow = stylex.keyframes({
+  from: { transform: "translateX(-100%)" },
+  to: { transform: "translateX(100%)" },
+});
+const sweepCopy = stylex.keyframes({
+  from: { transform: "translateX(100%)" },
+  to: { transform: "translateX(-100%)" },
+});
+
+const styles = stylex.create({
+  root: { position: "relative", display: "inline-block", contain: "paint" },
+  highlight: {
+    pointerEvents: "none",
+    position: "absolute",
+    inset: space.s0,
+    userSelect: "none",
+    color: "var(--text-shimmer-highlight)",
+    maskImage: BAND,
+    maskRepeat: "no-repeat",
+    maskSize: "100% 100%",
+    willChange: "transform",
+  },
+  copy: { display: "block", width: "100%", willChange: "transform" },
+  /** One line with an ellipsis; the band's copy of the words truncates too,
+   *  so the sweep never uncovers the glyphs the ellipsis hides. */
+  truncate: {
+    minWidth: 0,
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+  },
+});
 
 const sweepAnimation: CSSProperties = {
-  animationName: "text-shimmer-window",
+  animationName: sweepWindow,
   animationDuration: "var(--text-shimmer-duration, 2s)",
   animationTimingFunction: "var(--text-shimmer-easing, linear)",
   animationDelay: "var(--text-shimmer-delay, 0s)",
@@ -12,7 +53,7 @@ const sweepAnimation: CSSProperties = {
 
 const copyAnimation: CSSProperties = {
   ...sweepAnimation,
-  animationName: "text-shimmer-copy",
+  animationName: sweepCopy,
 };
 
 /**
@@ -25,24 +66,31 @@ const copyAnimation: CSSProperties = {
  */
 export function TextShimmer({
   children,
+  truncate = false,
   className,
+  xstyle,
 }: {
   children: string;
+  /** Hold to one line with an ellipsis, the sweep included. */
+  truncate?: boolean;
   className?: string;
+  /** StyleX merged last in the primitive's own stylex.props call, so it wins
+   *  by argument order. Never pass StyleX through `className`. */
+  xstyle?: Styles;
 }) {
   return (
     <span
-      className={cn("relative inline-block [contain:paint]", className)}
+      {...sx([styles.root, truncate && styles.truncate, xstyle], className)}
       data-text-shimmer=""
     >
       <span>{children}</span>
       <span
         aria-hidden="true"
-        className="pointer-events-none absolute inset-0 select-none text-[var(--text-shimmer-highlight)] [mask-image:linear-gradient(90deg,transparent_25%,black_45%,black_55%,transparent_75%)] [mask-repeat:no-repeat] [mask-size:100%_100%] [will-change:transform] [-webkit-mask-image:linear-gradient(90deg,transparent_25%,black_45%,black_55%,transparent_75%)] [-webkit-mask-repeat:no-repeat] [-webkit-mask-size:100%_100%]"
+        {...stylex.props(styles.highlight)}
         style={sweepAnimation}
       >
         <span
-          className="block w-full [will-change:transform]"
+          {...stylex.props(styles.copy, truncate && styles.truncate)}
           style={copyAnimation}
         >
           {children}

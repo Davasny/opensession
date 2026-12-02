@@ -278,7 +278,7 @@ test("creates an app with a scoped scratch automation, updates it, then removes 
       id: app.automation.id,
       prompt: "Handle this task.",
       mode: "ask",
-      model: "pi/openai/gpt-6.1-sol",
+      model: "pi/openai/gpt-6.2-sol",
       effort: "high",
       enabled: false,
     },
@@ -390,8 +390,8 @@ test("agent settings choose all connectors or the built-in Linear connector", as
   const badEffort = await update({ effort: "ultra" });
   expect(badEffort?.status).toBe(400);
   const badCombo = await update({
-    model: "pi/openai/gpt-6-astra",
-    effort: "max",
+    model: "pi/openai/gpt-6.2-astra",
+    effort: "none",
   });
   expect(badCombo?.status).toBe(400);
   expect(

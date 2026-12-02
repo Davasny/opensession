@@ -17,6 +17,8 @@ import {
   type PushState,
 } from "../../lib/push";
 import { Button } from "../../ui/button";
+import { IconSpeaker } from "../icons";
+import { useIsPhone } from "../../hooks/useIsPhone";
 import {
   SettingCard,
   SettingsGroupLabel,
@@ -33,6 +35,9 @@ import {
 } from "../../lib/notifications";
 import { getCurrentUser } from "../UserPicker";
 import { Select, SettingRow } from "./shared";
+import * as stylex from "@stylexjs/stylex";
+import { color, space } from "../../ui/tokens.stylex";
+import { settingsMedia } from "../../lib/settings.stylex";
 
 // ── Notifications ──────────────────────────────────────────────────────────
 
@@ -69,10 +74,10 @@ function PushRow() {
       desc={
         error ||
         (state === "unsupported"
-          ? "Push needs an HTTPS origin. It isn't available on plain http."
+          ? "Needs HTTPS."
           : state === "denied"
-            ? "Notifications are blocked for this site. Allow them in your browser to enable push."
-            : "Alerts even when the app is closed. Turn it on separately on each device.")
+            ? "Blocked for this site. Allow it in your browser."
+            : "Alerts when the app is closed. Set per device.")
       }
       control={
         <Switch
@@ -88,39 +93,37 @@ function PushRow() {
 const ALERT_ROWS: {
   group: keyof NotificationAlerts;
   title: string;
-  desc: string;
+  desc?: string;
 }[] = [
   {
     group: "reviews",
     title: "Reviews",
-    desc: "Someone asks you for a review, or finishes one you asked for",
+    desc: "Requests for you, and reviews of your work.",
   },
   {
     group: "teamReviews",
     title: "Team review requests",
-    desc: "A team you're on is asked to review, like code owners",
+    desc: "Like code owners.",
   },
   {
     group: "mentions",
     title: "Mentions and comments",
-    desc: "Someone tags you, assigns you a comment, or replies to one you're in",
   },
   {
     group: "collaborators",
     title: "Added to a workspace",
-    desc: "Someone adds you as a collaborator",
   },
   {
     group: "huddles",
     title: "Huddle invites",
-    desc: "Someone invites you to a huddle",
   },
-  { group: "reminders", title: "Reminders", desc: "Desk task reminders" },
+  { group: "reminders", title: "Reminders", desc: "From your tasks." },
 ];
 
 export function NotificationsPanel() {
   const [s, setS] = useState<NotifSettings>(getNotifSettings);
   const { alerts } = useNotifications();
+  const isPhone = useIsPhone();
   const [alertError, setAlertError] = useState<string | null>(null);
   useEffect(() => onNotifSettingsChanged(() => setS(getNotifSettings())), []);
 
@@ -151,35 +154,26 @@ export function NotificationsPanel() {
         <SettingRow
           title="Sound"
           control={
-            <div className="flex items-center gap-2">
+            <div {...stylex.props(styles.soundControl)}>
               <Select
                 label="Sound"
                 value={s.sound}
                 options={SOUND_OPTIONS}
                 onChange={(v) => patch({ sound: v })}
               />
+              {/* On a phone the row's control half holds the picker and this
+                  button together, so the button drops its word: with it the
+                  picker shrank to its first letter. */}
               <Button
-                size="sm"
                 variant="ghost"
+                icon={<IconSpeaker size={20} />}
                 onClick={() => playSound(s.sound)}
                 disabled={s.sound === "none"}
                 title="Play sound"
+                aria-label={isPhone ? "Play sound" : undefined}
+                xstyle={styles.playButton}
               >
-                <svg width="20" height="20" viewBox="0 0 16 16" fill="none">
-                  <path
-                    d="M3 6v4h2.5L9 13V3L5.5 6H3z"
-                    stroke="currentColor"
-                    strokeWidth="1.3"
-                    strokeLinejoin="round"
-                  />
-                  <path
-                    d="M11 6.2c.6.5.9 1.1.9 1.8s-.3 1.3-.9 1.8"
-                    stroke="currentColor"
-                    strokeWidth="1.3"
-                    strokeLinecap="round"
-                  />
-                </svg>
-                Test
+                {isPhone ? undefined : "Test"}
               </Button>
             </div>
           }
@@ -222,10 +216,23 @@ export function NotificationsPanel() {
           />
         ))}
       </SettingCard>
-      <SettingsHint className={alertError ? "text-red" : undefined}>
-        {alertError ||
-          "Everything still lands in your inbox. These choose what also sends a banner, a sound and a push, on every device."}
+      <SettingsHint xstyle={alertError ? styles.hintError : null}>
+        {alertError || "Everything still lands in your inbox."}
       </SettingsHint>
     </SettingsPanel>
   );
 }
+
+const styles = stylex.create({
+  soundControl: {
+    display: "flex",
+    alignItems: "center",
+    gap: space.s8,
+  },
+  playButton: {
+    flexShrink: 0,
+  },
+  hintError: {
+    color: color.red,
+  },
+});

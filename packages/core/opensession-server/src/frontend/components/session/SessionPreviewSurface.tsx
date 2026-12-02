@@ -1,10 +1,20 @@
 import type { ComponentProps } from "react";
+import * as stylex from "@stylexjs/stylex";
 import { VIEWER_REVIEW_MAIN } from "../../lib/session-viewer-classes";
 import { IconArrowUpRight, IconCopy, IconGlobe } from "../icons";
 import { Button } from "../../ui/button";
 import { BrowserPane } from "../BrowserPane";
 import { keptFrameKey } from "../../lib/kept-frames";
+import { LINK_FRAME, PREVIEW_FRAME } from "../../lib/preview-url";
 import { PortalPane } from "../PortalPane";
+import {
+  color,
+  geometry,
+  leading,
+  space,
+  text,
+  weight,
+} from "../../ui/tokens.stylex";
 
 interface StagingDeployment {
   status: string;
@@ -37,14 +47,20 @@ type PreviewSurface =
 export function SessionPreviewSurface({
   surface,
   frameScope,
+  inPanel = false,
   commentSessionId,
 }: {
   surface: PreviewSurface;
   /** Keeps the page loaded across tab and session switches; see BrowserPane. */
   frameScope?: string;
+  /** The side panel's Browser tab, whose page is kept apart from the main
+   *  strip's: the two can hold different pages. */
+  inPanel?: boolean;
   /** Where a comment on the page goes; see BrowserAnnotationLayer. */
   commentSessionId?: string;
 }) {
+  const browserKey =
+    frameScope && keptFrameKey(inPanel ? "panel" : "staging", frameScope);
   switch (surface.kind) {
     case "portal":
       return (
@@ -63,12 +79,12 @@ export function SessionPreviewSurface({
         <div className={VIEWER_REVIEW_MAIN}>
           <BrowserPane
             url={surface.url}
-            name="Browser"
-            frameTitle="Browser"
-            keepAliveKey={frameScope && keptFrameKey("staging", frameScope)}
+            name={LINK_FRAME.name}
+            frameTitle={LINK_FRAME.title}
+            keepAliveKey={browserKey}
             commentSessionId={commentSessionId}
-            allow="clipboard-read; clipboard-write; fullscreen; autoplay"
-            sandbox="allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox allow-forms allow-modals allow-downloads"
+            allow={LINK_FRAME.allow}
+            sandbox={LINK_FRAME.sandbox}
           />
         </div>
       );
@@ -78,7 +94,7 @@ export function SessionPreviewSurface({
           deployment={surface.deployment}
           url={surface.url}
           shareLink={surface.shareLink}
-          keepAliveKey={frameScope && keptFrameKey("staging", frameScope)}
+          keepAliveKey={browserKey}
           commentSessionId={commentSessionId}
         />
       );
@@ -109,23 +125,21 @@ function SessionStagingPane({
       <div className={VIEWER_REVIEW_MAIN}>
         <BrowserPane
           url={url}
-          name="Preview environment"
+          name={PREVIEW_FRAME.name}
           keepAliveKey={keepAliveKey}
           commentSessionId={commentSessionId}
-          frameTitle="Preview environment"
-          allow="camera; microphone; display-capture; fullscreen; autoplay; clipboard-write"
+          frameTitle={PREVIEW_FRAME.title}
+          allow={PREVIEW_FRAME.allow}
           leading={
             deployment.status !== "Ready" ? (
-              <span className="mr-1 shrink-0 text-xs text-dim">
-                {deployment.status}…
-              </span>
+              <span {...stylex.props(styles.status)}>{deployment.status}…</span>
             ) : undefined
           }
           actions={
             <Button
               variant="ghost"
               size="md"
-              icon={<IconCopy size={16} />}
+              icon={<IconCopy size={20} />}
               onClick={() => shareLink(url, { toast: "Link copied" })}
               aria-label="Copy preview link"
               title="Copy link"
@@ -141,40 +155,71 @@ function SessionStagingPane({
   // than show a blocked frame.
   return (
     <div className={VIEWER_REVIEW_MAIN}>
-      <div className="flex flex-1 flex-col items-center justify-center gap-4 p-8 text-center">
-        <IconGlobe size={40} className="text-dim" />
-        <div className="flex flex-col items-center gap-1">
-          <div className="text-base font-medium text-fg">
-            Preview environment
-          </div>
-          <div className="text-xs text-dim">
+      <div {...stylex.props(styles.fallback)}>
+        <IconGlobe size={40} {...stylex.props(styles.dim)} />
+        <div {...stylex.props(styles.heading)}>
+          <div {...stylex.props(styles.title)}>Preview environment</div>
+          <div {...stylex.props(styles.small, styles.dim)}>
             {deployment?.status === "Ready"
               ? "Test this PR on real infra"
               : `Deploy is ${(deployment?.status ?? "building").toLowerCase()}…`}
           </div>
         </div>
-        <a
-          href={url}
-          target="_blank"
-          rel="noopener"
-          className="inline-flex items-center gap-2 rounded-md border border-line bg-surface px-4 py-2 text-sm font-medium text-fg transition-colors hover:bg-panel"
+        <Button
+          variant="default"
+          size="md"
+          icon={<IconGlobe size={20} />}
+          trailing={<IconArrowUpRight size={20} />}
+          render={<a href={url} target="_blank" rel="noopener" />}
         >
-          <IconGlobe size={16} />
           Open staging
-          <IconArrowUpRight size={16} />
-        </a>
-        <button
-          type="button"
+        </Button>
+        <Button
+          variant="ghost"
+          icon={<IconCopy size={20} />}
           onClick={() => shareLink(url, { toast: "Link copied" })}
-          className="inline-flex items-center gap-1.5 text-xs text-dim transition-colors hover:text-fg"
         >
-          <IconCopy size={14} />
           Copy link
-        </button>
-        <div className="max-w-xs text-xs leading-relaxed text-dim">
+        </Button>
+        <div {...stylex.props(styles.small, styles.note, styles.dim)}>
           Opens in a new tab. This deploy isn&apos;t set up to embed here yet.
         </div>
       </div>
     </div>
   );
 }
+
+const styles = stylex.create({
+  status: {
+    marginRight: space.s4,
+    flexShrink: 0,
+    fontSize: text.label,
+    lineHeight: leading.small,
+    color: color.dim,
+  },
+  fallback: {
+    display: "flex",
+    flex: 1,
+    flexDirection: "column",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: space.s16,
+    padding: space.s32,
+    textAlign: "center",
+  },
+  dim: { color: color.dim },
+  heading: {
+    display: "flex",
+    flexDirection: "column",
+    alignItems: "center",
+    gap: space.s4,
+  },
+  title: {
+    fontSize: text.body,
+    lineHeight: leading.body,
+    fontWeight: weight.medium,
+    color: color.fg,
+  },
+  small: { fontSize: text.label, lineHeight: leading.small },
+  note: { maxWidth: geometry.measureNarrow, lineHeight: leading.relaxed },
+});

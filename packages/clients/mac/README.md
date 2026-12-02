@@ -97,6 +97,141 @@ the first-run screen offers with `opensession.defaultServer` in `package.json`
 (or `OS1_CLOUD_URL`); a profile that already worked keeps using it and is never
 asked.
 
+## This Mac
+
+A build that carries the compiled server can run it itself, so the app works
+with no server set up anywhere. The first-run screen and **Add organization…**
+then offer **Use this Mac**, which adds one organization named "This Mac" next
+to any others. Its sessions, repositories and transcripts exist only on this
+computer. Model requests still go to the model provider.
+
+`src/local-server.js` owns the server. It runs while the app runs: started at
+launch when the "This Mac" organization exists, restarted if a process dies
+(three times in ten minutes, then reported), and stopped on quit. Nothing is
+installed as a background service. It starts the release the way
+`opensession start --foreground` does (session kernel, catalog seed, gateway)
+with these differences, all so it can never collide with a server installed
+from the command line on the same machine:
+
+| What                   | Where                                                         |
+| ---------------------- | ------------------------------------------------------------- |
+| State, config and logs | `~/.opensession-app/` (`logs/` holds one file per process)    |
+| Repositories           | `~/OpenSession/repos/` (`paths.reposDir`)                     |
+| Session workspaces     | `~/OpenSession/workspaces/` (`paths.worktreesDir`)            |
+| Ports                  | 47850 (app), 47849 (session kernel), 47860 (webhook listener) |
+| Gateway ownership lock | `~/.opensession-app/deploy/`                                  |
+| Model tools it fetched | `~/.opensession-app/tools/` (see below)                       |
+
+The two folders are chosen at the first launch and written to the config. A
+Mac's file system ignores case, so `~/OpenSession` is also `~/opensession`; when
+that folder already holds something else (a clone of this repository, say), the
+app uses `~/OpenSessionLocal` instead and leaves it alone.
+
+The ports are chosen once and kept in `~/.opensession-app/app.json`, because
+the web app stores preferences and drafts per origin. A port something else
+holds is replaced by a free one, and the stored organization follows. The first
+launch writes a config with the two folders, switches the engine on and creates
+a `scratch` repository; later launches leave the config alone, so settings
+changed in the app stay.
+
+The server gets a minimal environment: the login shell's `PATH` (where `git`
+and `gh` are), `HOME`, and the SSH agent socket. Turns run inside the
+server process (`OPENSESSION_EXECUTOR=0`, `OPENSESSION_PI_DETACH=0`), so
+quitting the app ends them and nothing keeps running in the background. A turn
+that was in flight is recorded as interrupted and can be continued. Processes
+that lose the app without being stopped (a crash, a force quit, a `kill`) end
+themselves within seconds: the app sets `OPENSESSION_EXIT_WITH_PARENT` to its
+own process id and the server watches for that parent going away. Anything
+still left is ended at the next launch, matched by executable path and never by
+pid alone.
+
+### Claude Code and Codex
+
+The server runs every Claude turn through the `claude` command-line tool, and
+uses `codex` to sign in to ChatGPT and read usage. The app does not carry
+either one (`src/local-tools.js`):
+
+- **Claude Code.** Downloaded before the server starts, with progress on the
+  waiting page, and the server is pointed at it (`OPENSESSION_CLAUDE_BIN`).
+  That is the first start, and the first start after an app update that moves
+  to a newer version; the copy before it is kept for turns still running. A
+  `claude` already on the Mac is left alone and not used, unless the download
+  fails and the app has no copy yet: then the server starts with the Mac's own
+  one, or without any, and the app tries again every five minutes.
+- **Codex.** A `codex` already on `PATH` wins. Otherwise `tools/bin/codex`,
+  last on the server's `PATH`, is a small stand-in: the first time something
+  runs it, it asks the app for the download, waits, then runs the real one
+  with the same arguments. After an app update that moves to a newer version,
+  a copy fetched earlier is replaced once the app has started.
+
+Which version is fixed per app release in `src/local-tools-pins.json`, with the
+checksum of every build, so the server always runs the tools it was tested
+with and a new release from a publisher reaches nobody until an app release
+adopts it. To move to the publishers' current releases:
+
+```sh
+node scripts/pin-local-tools.js           # both, or name one: claude, codex
+node scripts/smoke-local-server.js <dir>  # downloads and runs what was pinned
+```
+
+Claude Code must stay at or above the server's `MIN_CLAUDE_CODE_VERSION`
+(`bun run check` fails otherwise). The release workflow runs the same download
+for real and notes on the run when a publisher has a newer release.
+
+Both are the files the publisher's own installer fetches (`downloads.claude.ai`
+and `releases.openai.com`), asked for by exact version: the app never asks
+what is newest. Each is checked against the checksum recorded in the app and,
+with `codesign`, against the publisher's Developer ID, then run as it arrived:
+the app never modifies or re-signs it. Each person signs in with their own
+account. Removing the "This Mac" organization leaves the downloads in place;
+delete `~/.opensession-app/tools/` to take them back out.
+
+Security: the server listens on loopback with no sign-in, like a default
+command-line install, so any process running as the same macOS user can reach
+it, and agents run commands as that user. It sets
+`OPENSESSION_LOOPBACK_HOSTS_ONLY=1`, which refuses requests whose `Host` is not
+a loopback name, so a web page cannot reach it by re-pointing a domain at
+127.0.0.1. Only the shell's own pages can start, stop or inspect it; a server
+the window loads cannot.
+
+Not available on "This Mac": opening sessions from a phone or another computer,
+inbound integrations that need a public address (Slack mentions, GitHub
+webhooks), and teammates. Connect to a team server for those.
+
+Packaging: `scripts/after-pack.js` copies the unpacked release folder named by
+`OS1_LOCAL_SERVER_RELEASE` into `Contents/Resources/server` before signing, so
+electron-builder signs its executables with the app. It is not an
+`extraResources` entry because electron-builder leaves `node_modules` folders
+out of those, and the release keeps its image library in one. Without that
+variable nothing is packed and **Use this Mac** is never offered. The release
+workflow builds and packs the server for every release, and for a manual run
+with **Pack the server into the app** ticked; it then starts the signed server
+from inside the packaged app before notarizing. Set the
+`OS1_BUNDLE_LOCAL_SERVER` repository variable to `0` to release the app
+without a server.
+
+To try it from source, point the app at any unpacked release:
+
+```sh
+OS1_LOCAL_SERVER_DIR=/path/to/opensession-<version>-darwin-arm64 bun run start
+bun test src/local-server.test.js src/local-tools.test.js
+node scripts/smoke-local-server.js /path/to/opensession-<version>-darwin-arm64
+```
+
+The smoke script downloads both tools for real into a temporary home.
+
+Updates: while "This Mac" is the organization in use, the app reads the update
+feed its releases publish instead of asking a server (see Auto-update), so an
+install that only uses "This Mac" keeps itself current, server and all.
+
+### Signing in to Claude
+
+**Add account** under Models offers **Sign in with Claude**. The server runs
+Claude Code's own `claude setup-token` (the copy above, so nothing has to be on
+`PATH`), which opens Anthropic's sign-in in the browser. Once it is approved the
+account is added; there is no token to copy. The paste-a-token and API key
+kinds are still there.
+
 ## Single-item macOS Keychain access
 
 Agents can request **one generic-password item for one HTTPS API call** through
@@ -447,9 +582,24 @@ package opensession". The empty list stops the search at this directory.
 ## Auto-update
 
 The packaged app keeps itself current via Electron's built-in Squirrel.Mac
-updater. It points to
-`/api/packages/clients/mac/update?version=<installed>` on the server selected
-when the updater initializes, then checks after 15 seconds and every 4 hours.
+updater. It follows the organization in use when the updater initializes
+(`src/update-feed.js`), then checks after 15 seconds and every 4 hours.
+
+- **A server**: `/api/packages/clients/mac/update?version=<installed>` on that
+  server, described below.
+- **"This Mac"**: `OpenSession-arm64-update.json` from the latest release of the
+  repository the build came from (`opensession.releaseRepo` in `package.json`,
+  stamped by the release workflow). The release workflow publishes that file
+  beside the zip, and only for a release that carries the server, so such an
+  install is never offered a build that could not run its one organization. It
+  is read straight from GitHub, so the app can update even when its own server
+  will not start. A build made from source has no `releaseRepo` and does not
+  update itself.
+
+Set `OS1_UPDATE_FEED` to a feed URL to try an update against a feed served by
+hand. Squirrel only installs a build signed by the identity the running app
+carries, whichever feed named it.
+
 The route lives in
 `packages/core/opensession-server/src/server/routes/os1-update.ts` and returns a
 Squirrel static JSON feed, proxying its signed arm64 ZIP because Squirrel cannot

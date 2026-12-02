@@ -41,6 +41,7 @@ export type ContextSource =
   | "memory"
   | "repos-note"
   | "attached-session-excerpt"
+  | "workspace-siblings"
   | "external-refs"
   | "ticket"
   | "auto-continue"
@@ -54,6 +55,7 @@ export type ContextSource =
   | "space-coordinator"
   | "portals-note"
   | "local-folders-note"
+  | "roadmap"
   | "session"
   | "unknown";
 
@@ -63,6 +65,7 @@ const SOURCES = new Set<string>([
   "memory",
   "repos-note",
   "attached-session-excerpt",
+  "workspace-siblings",
   "external-refs",
   "ticket",
   "auto-continue",
@@ -75,6 +78,7 @@ const SOURCES = new Set<string>([
   "space-coordinator",
   "portals-note",
   "local-folders-note",
+  "roadmap",
   "session",
   "unknown",
 ]);

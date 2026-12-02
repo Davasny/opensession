@@ -1,7 +1,6 @@
 import { BASE_PATH } from "../lib/base";
 import React, { useCallback, useEffect, useState } from "react";
 import { z } from "zod";
-import { cn } from "../ui/cn";
 import { Button } from "../ui/button";
 import { Modal } from "../ui/modal";
 import { OptionSelect } from "../ui/select";
@@ -9,20 +8,34 @@ import { InlineAlert } from "../ui/state";
 import { IconTile } from "./BrandTile";
 import { IconPlus, IconTrash } from "./icons";
 import { SectionHeading } from "./Connections";
-import { SettingCard, rowMenuTriggerClasses } from "../ui/settings";
-import type { FeedDescriptor, Project } from "../lib/types";
-import { fieldClasses } from "../ui/input";
+import { SettingCard } from "../ui/settings";
+import type { FeedDescriptor } from "../lib/types";
+import { Input } from "../ui/input";
 import { errorMessage } from "../lib/error-message";
+import { ListRow } from "../ui/list-row";
+import * as stylex from "@stylexjs/stylex";
+import { prScale } from "../lib/prs.stylex";
+import {
+  color,
+  corner,
+  leading,
+  media,
+  motion,
+  radius,
+  space,
+  stroke,
+  text,
+  weight,
+} from "../ui/tokens.stylex";
 
 /**
- * Connections → Projects. A *project* is a source of work with its own sidebar
+ * Connections → Feed projects. A *project* is a source of work with its own sidebar
  * band; a registered git repo is one kind, an MCP-backed feed (Plain, videos,
  * …) the other. Either way its branches/items become workspaces — see
  * CONCEPTS.md.
  *
- * Both kinds are listed here (`/api/projects`), but only feeds are authored
- * here: a repo project is instance config, so it is shown read-only and
- * registered under Setup → Repositories. The New-project modal walks: pick a
+ * Only feeds are listed here; repository projects live under Settings →
+ * Repositories. The New-project modal walks: pick a
  * connected MCP server
  * → pick its list-tool (live catalog) → fetch a sample call → the field
  * mapping is auto-suggested from the result and stays editable → optional
@@ -122,8 +135,96 @@ function suggestMap(sample: JsonObject) {
 
 // ── component ────────────────────────────────────────────────────────────────
 
-const inputCls = fieldClasses("md");
-const labelCls = "mb-1 mt-3 block text-meta font-semibold text-faint";
+const truncate = {
+  overflow: "hidden",
+  textOverflow: "ellipsis",
+  whiteSpace: "nowrap",
+} as const;
+
+const styles = stylex.create({
+  label: {
+    marginTop: space.s12,
+    marginBottom: space.s4,
+    display: "block",
+    fontSize: text.meta,
+    fontWeight: weight.strong,
+    color: color.faint,
+  },
+  feedRow: {
+    display: "flex",
+    alignItems: "center",
+    gap: space.s12,
+    paddingInline: space.s20,
+    paddingBlock: space.s12,
+  },
+  feedText: { minWidth: 0, flex: 1 },
+  feedTitle: {
+    fontSize: text.itemTitle,
+    fontWeight: weight.medium,
+    color: color.fg,
+  },
+  feedMeta: { ...truncate, fontSize: text.label, color: color.dim },
+  addRow: {
+    // The button's own line, which Settings retunes.
+    lineHeight: leading.normal,
+    display: "flex",
+    width: "100%",
+    alignItems: "center",
+    gap: space.s8,
+    paddingInline: space.s20,
+    paddingBlock: space.s12,
+    fontSize: text.label,
+    fontWeight: weight.medium,
+    color: {
+      default: color.dim,
+      ":hover": { default: null, [media.hover]: color.fg },
+    },
+    backgroundColor: {
+      default: null,
+      ":hover": { default: null, [media.hover]: color.hover },
+    },
+    transitionProperty: "color, background-color",
+    transitionTimingFunction: motion.ease,
+    transitionDuration: motion.micro,
+  },
+  body: {
+    maxHeight: prScale.projectFormMax,
+    overflowY: "auto",
+    paddingInline: space.s4,
+  },
+  pair: {
+    display: "grid",
+    gridTemplateColumns: "repeat(2, minmax(0, 1fr))",
+    gap: space.s12,
+  },
+  fields: {
+    display: "grid",
+    gridTemplateColumns: "repeat(3, minmax(0, 1fr))",
+    gap: space.s12,
+  },
+  panelRow: { display: "grid", gridTemplateColumns: "1fr 2fr", gap: space.s12 },
+  panelRowNext: { marginTop: space.s8 },
+  argsRow: { display: "flex", gap: space.s8 },
+  shrink0: { flexShrink: 0 },
+  sample: {
+    maxHeight: prScale.projectSampleMax,
+    overflow: "auto",
+    borderRadius: radius.md,
+    ["cornerShape"]: corner.squircle,
+    borderStyle: "solid",
+    borderWidth: stroke.hairline,
+    borderColor: color.line,
+    backgroundColor: color.page,
+    padding: space.s8,
+    fontSize: text.meta,
+    fontWeight: weight.regular,
+    lineHeight: leading.snug,
+    color: color.dim,
+  },
+  alertGap: { marginTop: space.s12 },
+  busy: { marginTop: space.s12, fontSize: text.label, color: color.faint },
+  spacer: { flex: 1 },
+});
 
 function parseArgs(text: string): JsonObject {
   let parsed;
@@ -139,7 +240,6 @@ function parseArgs(text: string): JsonObject {
 
 export function ProjectsSection() {
   const [feeds, setFeeds] = useState<FeedDescriptor[] | null>(null);
-  const [projects, setProjects] = useState<Project[] | null>(null);
   const [open, setOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -150,16 +250,6 @@ export function ProjectsSection() {
       else setError(`Failed to load feeds: ${res.status}`);
     } catch (error) {
       setError(errorMessage(error, "Failed to load feeds"));
-    }
-    try {
-      // The union view: repo projects come from the registry, feed
-      // projects from the same descriptors above. Only feeds are
-      // editable here, but both belong in the list.
-      const res = await fetch(`${BASE_PATH}/api/projects`);
-      if (res.ok) setProjects((await res.json()).projects || []);
-      else setError(`Failed to load projects: ${res.status}`);
-    } catch (error) {
-      setError(errorMessage(error, "Failed to load projects"));
     }
   }, []);
   useEffect(() => {
@@ -181,45 +271,19 @@ export function ProjectsSection() {
     void load();
   }
 
-  const repoProjects = (projects || []).filter((p) => p.kind === "repo");
-
   return (
     <>
-      <SectionHeading>
-        Projects: every source of work, one band each
-      </SectionHeading>
+      <SectionHeading>Feed projects</SectionHeading>
       {error && (
         <InlineAlert onDismiss={() => setError(null)}>{error}</InlineAlert>
       )}
-      {!!repoProjects.length && (
-        <SettingCard>
-          {repoProjects.map((p) => (
-            <div key={p.key} className="flex items-center gap-3 px-5 py-3">
-              <IconTile name={p.id} size={30} />
-              <div className="min-w-0 flex-1">
-                <div className="text-item-title font-medium text-fg">
-                  {p.label}
-                </div>
-                <div className="truncate text-label text-dim">
-                  Repository · {p.repo?.ghRepo}
-                  {p.repo?.defaultBranch ? ` · ${p.repo.defaultBranch}` : ""}
-                  {p.repo?.sharedCheckout ? " · shared checkout" : ""}
-                  {p.repo?.isDefault ? " · default" : ""}
-                </div>
-              </div>
-            </div>
-          ))}
-        </SettingCard>
-      )}
       <SettingCard>
         {(feeds || []).map((f) => (
-          <div key={f.id} className="group flex items-center gap-3 px-5 py-3">
+          <div key={f.id} {...stylex.props(styles.feedRow)}>
             <IconTile name={f.id} size={30} />
-            <div className="min-w-0 flex-1">
-              <div className="text-item-title font-medium text-fg">
-                {f.title}
-              </div>
-              <div className="truncate text-label text-dim">
+            <div {...stylex.props(styles.feedText)}>
+              <div {...stylex.props(styles.feedTitle)}>{f.title}</div>
+              <div {...stylex.props(styles.feedMeta)}>
                 {f.fromConfig ? "Config project" : "Built-in"} · ref {f.refKind}
                 {f.mcpServers?.length
                   ? ` · MCP: ${f.mcpServers.join(", ")}`
@@ -227,25 +291,22 @@ export function ProjectsSection() {
               </div>
             </div>
             {f.fromConfig && (
-              <button
-                className={cn(
-                  rowMenuTriggerClasses,
-                  "opacity-0 transition-[color,opacity,background] hover:text-red group-hover:opacity-100",
-                )}
+              <Button
+                variant="quiet"
                 onClick={() => remove(f.id)}
                 aria-label={`Remove ${f.title}`}
-              >
-                <IconTrash size={16} />
-              </button>
+                icon={<IconTrash size={20} />}
+              />
             )}
           </div>
         ))}
-        <button
-          className="flex w-full items-center gap-2 px-5 py-3 text-control-label font-medium text-dim transition-colors hover:bg-hover hover:text-fg"
+        <ListRow
+          variant="bare"
+          {...stylex.props(styles.addRow)}
           onClick={() => setOpen(true)}
         >
-          <IconPlus size={16} /> New project
-        </button>
+          <IconPlus size={20} /> New feed project
+        </ListRow>
       </SettingCard>
       <NewProjectModal
         open={open}
@@ -444,23 +505,22 @@ function NewProjectModal({
 
   return (
     <Modal.Root open={open} onOpenChange={(v) => !v && onClose()}>
-      <Modal.Content widthClassName="max-w-[34rem]">
+      <Modal.Content width="xl">
         <Modal.Header
           title="New project"
           description="A sidebar feed built from one MCP tool call. Pick a server and its list-tool, fetch a sample, then adjust the mapping."
         />
-        <div className="max-h-[60vh] overflow-y-auto px-1">
-          <label className={labelCls}>Name</label>
-          <input
-            className={inputCls}
+        <div {...stylex.props(styles.body)}>
+          <label {...stylex.props(styles.label)}>Name</label>
+          <Input
             value={title}
             onChange={(e) => setTitle(e.target.value)}
             placeholder="Videos, Tickets, Posts…"
           />
 
-          <div className="grid grid-cols-2 gap-3">
+          <div {...stylex.props(styles.pair)}>
             <div>
-              <label className={labelCls}>MCP server</label>
+              <label {...stylex.props(styles.label)}>MCP server</label>
               <OptionSelect
                 label="MCP server"
                 value={server}
@@ -472,7 +532,7 @@ function NewProjectModal({
               />
             </div>
             <div>
-              <label className={labelCls}>List tool</label>
+              <label {...stylex.props(styles.label)}>List tool</label>
               <OptionSelect
                 label="List tool"
                 value={tool}
@@ -489,16 +549,15 @@ function NewProjectModal({
             </div>
           </div>
 
-          <label className={labelCls}>Tool args (JSON)</label>
-          <div className="flex gap-2">
-            <input
-              className={inputCls}
+          <label {...stylex.props(styles.label)}>Tool args (JSON)</label>
+          <div {...stylex.props(styles.argsRow)}>
+            <Input
               value={argsText}
               onChange={(e) => setArgsText(e.target.value)}
             />
             <Button
               variant="primary"
-              className="flex-shrink-0 text-control-label"
+              xstyle={styles.shrink0}
               onClick={fetchSample}
               disabled={!server || !tool || !!busy}
             >
@@ -508,26 +567,23 @@ function NewProjectModal({
 
           {sampleItem && (
             <>
-              <label className={labelCls}>
+              <label {...stylex.props(styles.label)}>
                 Sample item (items path: “{path || "(root)"}”)
               </label>
-              <pre className="max-h-28 overflow-auto rounded-md border border-line bg-surface p-2 text-meta leading-snug text-dim">
-                {sampleItem}
-              </pre>
+              <pre {...stylex.props(styles.sample)}>{sampleItem}</pre>
             </>
           )}
 
-          <div className="grid grid-cols-3 gap-3">
+          <div {...stylex.props(styles.fields)}>
             {(
               ["id", "title", "preview", "ts", "url", "thumbnail"] as const
             ).map((k) => (
               <div key={k}>
-                <label className={labelCls}>
+                <label {...stylex.props(styles.label)}>
                   {k}
                   {k === "id" || k === "title" ? " *" : ""}
                 </label>
-                <input
-                  className={inputCls}
+                <Input
                   value={map[k]}
                   onChange={(e) =>
                     setMap((m) => ({ ...m, [k]: e.target.value }))
@@ -538,54 +594,45 @@ function NewProjectModal({
             ))}
           </div>
 
-          <label className={labelCls}>
+          <label {...stylex.props(styles.label)}>
             Panel (optional): tab label and {"{id}"}-templated embed URL
           </label>
-          <div className="grid grid-cols-[1fr_2fr] gap-3">
-            <input
-              className={inputCls}
+          <div {...stylex.props(styles.panelRow)}>
+            <Input
               value={panelLabel}
               onChange={(e) => setPanelLabel(e.target.value)}
               placeholder="Video"
             />
-            <input
-              className={inputCls}
+            <Input
               value={panelEmbed}
               onChange={(e) => setPanelEmbed(e.target.value)}
               placeholder="https://…/{id}/embed"
             />
           </div>
-          <div className="mt-2 grid grid-cols-[1fr_2fr] gap-3">
-            <input
-              className={inputCls}
+          <div {...stylex.props(styles.panelRow, styles.panelRowNext)}>
+            <Input
               value={panelLinkLabel}
               onChange={(e) => setPanelLinkLabel(e.target.value)}
               placeholder="Open"
             />
-            <input
-              className={inputCls}
+            <Input
               value={panelLinkHref}
               onChange={(e) => setPanelLinkHref(e.target.value)}
               placeholder="https://…/{id}"
             />
           </div>
 
-          <label className={labelCls}>Tile color</label>
-          <input
-            className={inputCls}
-            value={tileBg}
-            onChange={(e) => setTileBg(e.target.value)}
-          />
+          <label {...stylex.props(styles.label)}>Tile color</label>
+          <Input value={tileBg} onChange={(e) => setTileBg(e.target.value)} />
 
-          {error && <InlineAlert className="mt-3">{error}</InlineAlert>}
-          {busy && <div className="mt-3 text-label text-faint">{busy}</div>}
+          {error && <InlineAlert xstyle={styles.alertGap}>{error}</InlineAlert>}
+          {busy && <div {...stylex.props(styles.busy)}>{busy}</div>}
         </div>
         <Modal.Footer>
-          <div className="flex-1" />
+          <div {...stylex.props(styles.spacer)} />
           <Modal.Close render={<Button variant="ghost">Cancel</Button>} />
           <Button
             variant="primary"
-            className="px-5"
             onClick={save}
             disabled={!canSave || !!busy}
           >

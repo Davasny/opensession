@@ -254,7 +254,7 @@ export interface UnifiedSession {
   autoFallback?: boolean;
   /** Use OpenAI's priority service tier for ChatGPT OAuth Codex runs. */
   fastMode?: boolean;
-  speed?: SessionSpeed; // unset falls back to fastMode; "ultrafast" needs GPT-6 Astra and a Pro $500 login
+  speed?: SessionSpeed; // unset falls back to fastMode; "ultrafast" needs Astra or Sol and a Pro $500 login
   /**
    * Pinned provider account for runs in this session. The id belongs to the
    * active model's Claude or Codex pool. Unset = auto (personal-first, shared
@@ -296,6 +296,8 @@ export interface UnifiedSession {
   goal?: string;
   /** Goal record id, when this session is driven by a Goal (src/server/goals.ts). */
   goalId?: string;
+  /** For a goal's session: the chat that started the goal. */
+  goalStartedFrom?: string;
   /**
    * The session's last run died on a terminal failure (usage limits exhausted
    * on every account, credit/API errors) — a human must act before the session
@@ -387,6 +389,12 @@ export interface UnifiedSession {
    *  beside `sandbox` for the same reason as `sandboxCheckpoint`; every
    *  start of the session's machine passes it to the provider. */
   sandboxGpu?: string;
+  /** Set on every tab of a workspace that shares one remote Sandbox machine:
+   *  the session id the provider keys that machine by (the first tab names
+   *  itself). Kept beside `sandbox` for the same reason as
+   *  `sandboxCheckpoint`. Absent means the machine was never shared
+   *  (sandbox/shared-machine.ts). */
+  sandboxHost?: string;
   /** The Sandbox that runs this session's Portals while the session itself
    * stays on this machine (portal-sandbox.ts). Never set beside a workspace
    * Sandbox, whose Portals run in it. */
@@ -795,7 +803,7 @@ export interface NativeSessionFile {
   /** Allow automatic model switching when the selected model is unavailable. Defaults to true. */
   autoFallback?: boolean;
   fastMode?: boolean; // OpenAI priority service tier for ChatGPT OAuth Codex runs
-  speed?: SessionSpeed; // unset falls back to fastMode; "ultrafast" needs GPT-6 Astra and a Pro $500 login
+  speed?: SessionSpeed; // unset falls back to fastMode; "ultrafast" needs Astra or Sol and a Pro $500 login
   accountId?: string; // pinned Claude/Codex provider account; unset = auto pool
   /** Set only at creation; never cleared or changed (fixed-subscription.ts). */
   subscriptionPolicy?: "fixed";
@@ -821,6 +829,7 @@ export interface NativeSessionFile {
   archivedReason?: "manual" | "idle" | "auto" | "plain";
   goal?: string; // pinned goal, appended to every prompt until cleared
   goalId?: string; // Goal record this session is driven by (src/server/goals.ts)
+  goalStartedFrom?: string; // the chat that started that goal
   lastRunError?: { message: string; at: string }; // last run died on a terminal error; cleared on the next clean run
   loop?: {
     prompt: string;
@@ -859,6 +868,8 @@ export interface NativeSessionFile {
   sandboxCheckpoint?: SandboxCheckpointRecord;
   /** See UnifiedSession.sandboxGpu. */
   sandboxGpu?: string;
+  /** See UnifiedSession.sandboxHost. */
+  sandboxHost?: string;
   /** See UnifiedSession.portalSandbox. */
   portalSandbox?: PortalSandboxRecord;
   runner?: {

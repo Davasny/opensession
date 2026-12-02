@@ -1,6 +1,10 @@
+import * as stylex from "@stylexjs/stylex";
+import { viewerLayout as styles } from "./session-viewer/layout-styles";
 import { BASE_PATH } from "../lib/base";
 import { useLocalFoldersFlap } from "./LocalFoldersFlap";
 import { useBuildsFlap } from "./BuildsFlap";
+import { useScriptRunsFlap } from "./ScriptRunsFlap";
+import { LoopFlap } from "./LoopFlap";
 import React, {
   useCallback,
   useEffect,
@@ -48,6 +52,10 @@ import {
 import { ReplySuggestions } from "./ReplySuggestions";
 import { SessionSafetyNotice } from "./SessionSafetyNotice";
 import {
+  extractQuickActions,
+  latestAssistantReplyText,
+} from "../lib/quick-actions";
+import {
   getReplySuggestionsPref,
   onReplySuggestionsChanged,
   type ReplySuggestion,
@@ -58,8 +66,6 @@ import {
 } from "../lib/next-chat-pref";
 import { SubagentPane } from "./SubagentPane";
 import { ShellPanel } from "./TerminalPanel";
-import { getCurrentUser } from "./UserPicker";
-import { SessionBanners } from "./SessionBanners";
 import { UserAvatar } from "./UserAvatar";
 import {
   fetchFileMentions,
@@ -127,6 +133,7 @@ import { useSessionWorkspaceToolsController } from "../hooks/useSessionWorkspace
 import { useRefocusComposerOnWindowFocus } from "../hooks/useRefocusComposerOnWindowFocus";
 import { os1Shell } from "../lib/os1-shell";
 import { useSessionChromeController } from "../hooks/useSessionChromeController";
+import { firstPortalTarget } from "../lib/portals";
 import { useSimulatorPortalPlacement } from "../hooks/useSimulatorPortalPlacement";
 import {
   sessionConversationAvailability,
@@ -166,7 +173,8 @@ import { personKey, prReviewCompletion } from "../lib/review-queue";
 import { Composer } from "./Composer";
 import { TypingIndicator } from "./TypingIndicator";
 import { ComposerAgents } from "./ComposerAgents";
-import { UsageMeter } from "./UsageMeter";
+import { WorkersFlap } from "./threads/WorkersFlap";
+import { liveThreads } from "../lib/session-threads";
 import { SchedulePromptButton } from "./SchedulePrompt";
 import {
   ShippedChangeComposer,
@@ -241,7 +249,6 @@ import {
 import {
   BusyInline,
   ConversationLoading,
-  WorkspaceSetup,
   WorkspaceWaiting,
 } from "./session-viewer/busy-indicators";
 import { AskCard } from "./AskCard";
@@ -304,7 +311,6 @@ import {
   TopBarTitle,
 } from "../ui/top-bar";
 import { cn } from "../ui/cn";
-import { composerMenuIcon, composerMenuItem } from "../lib/composer-classes";
 import { msgRow } from "../lib/msg-classes";
 import { Menu, MENU_ICON } from "../ui/menu";
 import { Modal } from "../ui/modal";
@@ -321,6 +327,7 @@ import {
 } from "../hooks/useShortcutBindings";
 import { useSidePanel } from "../hooks/useSidePanel";
 import {
+  setWorkspaceSummaryOpen,
   workspaceSummaryOpen,
   WS_SUMMARY_ROOM_W,
   workspaceSummaryShift,
@@ -330,51 +337,12 @@ import { useComposerNoteShortcut } from "../hooks/useComposerNoteShortcut";
 import { PulseDot } from "../ui/status";
 import { TURN_SPACER } from "../lib/app-shell-classes";
 import {
-  SESSION_DELETE_LABEL,
-  SESSION_LINK,
-  SESSION_LINK_LINEAR,
-  SESSION_LINK_PLAIN,
-  PILL_CENTRED,
   ACTION_CLEARANCE,
   ACTION_WITH_REPLIES_CLEARANCE,
   SCROLL_ACTION_CLEARANCE,
   SUGGESTIONS_CLEARANCE,
-  TRANSCRIPT_ICON_BUTTON,
-  TRANSCRIPT_PILL_BUTTON,
-  TRANSCRIPT_PILL_LOADING,
-  TRANSCRIPT_PILL_SPINNER,
-  TRANSCRIPT_PILL_TOP,
-  VIEWER_ACTION_ROW,
-  VIEWER_ACTION_ROW_WITH_SCROLL,
-  VIEWER_INPUT,
-  VIEWER_MENU_SEP,
-  VIEWER_MESSAGES,
-  VIEWER_MESSAGES_REGION,
-  VIEWER_OVERFLOW,
-  VIEWER_PRESENCE,
-  VIEWER_PRESENCE_AVATAR,
-  VIEWER_REVIEW_MAIN,
-  VIEWER_SUGGESTIONS,
-  VIEWER_SUGGESTIONS_ROW,
-  VIEWER_SUGGESTIONS_ROW_INLINE,
-  VIEWER_SUMMARY_STEP,
-  INFO_CONTENT,
-  INFO_HERO,
-  INFO_NAME,
-  INFO_PAGE,
-  INFO_SECTION,
-  INFO_SUB,
-  INFO_SUMMARY_CARD,
-  infoTopbarClass,
-  infoTopbarTitleClass,
 } from "../lib/session-viewer-classes";
-import {
-  HEADER_SESSIONBAR,
-  HEADER_SESSIONBAR_MODEL,
-  HEADER_SESSIONBAR_SEP,
-  HEADER_SESSIONBAR_USAGE,
-  MOBILE_CONTROL_GLASS,
-} from "../lib/app-header-classes";
+import { MOBILE_CONTROL_GLASS } from "../lib/app-header-classes";
 import type { SessionViewerProps } from "../lib/session-viewer-bindings";
 
 import {
@@ -447,10 +415,11 @@ export function SessionViewer({
     focused = true,
     hideHeader = false,
     hideRightPanel = false,
+    sharesPane = false,
     topbarEl,
     headerRepoEl,
     headerActionsEl,
-    headerModelEl,
+    headerStatusEl,
     rightPanelEl,
   },
   workspace: {
@@ -488,7 +457,6 @@ export function SessionViewer({
   },
   subagents: {
     parentSession,
-    workerSessions,
     showSubagent = false,
     subagentStack = NO_SUBAGENTS,
     onOpenSubagent,
@@ -532,7 +500,7 @@ export function SessionViewer({
     },
   });
   const { goBack, openNextChat } = reviewController.navigation;
-  const { openNewSession, openNewWorkspace } = reviewController.navigation;
+  const { openNewSession } = reviewController.navigation;
   const { openSession, openReview, openAssets } = reviewController.navigation;
   const { openPr, openPortal, openCurrentWorkspace } =
     reviewController.navigation;
@@ -713,7 +681,7 @@ export function SessionViewer({
   const { typingPresence, setTypingPresence } = presenceController;
   const { workspacePreparing, setWorkspacePreparing } = presenceController;
   const { isBusy, busySince, stopRequestedAt } = runController;
-  const { setStopRequestedAt, stopRequest } = runController;
+  const { setStopRequestedAt, stopRequest, escStopRequest } = runController;
   const { waitingForWorkspace, settingUpWorkspace } = runController;
   const { deployment: staging, url: stagingUrl } = stagingController;
   const { status: previewStatus } = previewController;
@@ -739,8 +707,9 @@ export function SessionViewer({
   const { reviewResult } = viewState.presentation;
   const { panelOpen, setPanelOpen } = viewState.panel;
   const { desktopPanelPage, setDesktopPanelPage } = viewState.panel;
-  const { panelStyle, panelResizeHandle } = viewState.panel;
+  const { panelStyle, panelResizeStart } = viewState.panel;
   const { activePanelOpen, setActivePanelOpen } = viewState.panel;
+  const { openActivePanel } = viewState.panel;
   const { panelPage, setPanelPage } = viewState.panel;
   const { panelTerminalMounted, setPanelTerminalMounted } = viewState.panel;
   const { pinnedPortal, pinPortal, autoPinPortal } = viewState.panel;
@@ -891,10 +860,10 @@ export function SessionViewer({
       document.title = DEFAULT_DOC_TITLE;
     };
   }, [focused, workspaceName, session.title]);
-  // "Add session transcripts" chips on a fresh session's blank canvas: sibling
-  // workspace sessions the user can attach as context — selected ids ride the
-  // first send as `contextSessions` and the server inlines a fenced transcript
-  // digest of each. One-shot: cleared once a send consumes them.
+  // Sessions attached as context to the next send (`contextSessions`): the
+  // server inlines a fenced transcript digest of each. Only a restored queued
+  // message sets them now; a fresh session learns its workspace siblings on
+  // the server. One-shot: cleared once a send consumes them.
   const [contextSessions, setContextSessions] = useState<string[]>([]);
 
   useSessionViewerSubscription({
@@ -1074,7 +1043,6 @@ export function SessionViewer({
   const draftContext = useSessionDraftContext({
     session,
     workspaceSessions,
-    allSessions,
     draft: {
       draftKey,
       images,
@@ -1086,9 +1054,6 @@ export function SessionViewer({
   });
   const { quote, setQuote, clearQuote } = draftContext.quote;
   const { composerHasDraft } = draftContext;
-  const { showAllContextSessions, setShowAllContextSessions } =
-    draftContext.context;
-  const { contextSessionOptions } = draftContext.context;
   const { deskOwner, effectiveReview } = draftContext.metadata;
   const sendController = useSessionSendController({
     message: {
@@ -1108,6 +1073,7 @@ export function SessionViewer({
       },
       runtime: {
         isBusy,
+        workspacePreparing,
         effort,
         speed,
         pendingRef,
@@ -1148,7 +1114,6 @@ export function SessionViewer({
         outboxItems,
         landedOutboxIds,
         entries,
-        settingUpWorkspace,
       },
       liveTurnStore,
       isBusy,
@@ -1261,6 +1226,7 @@ export function SessionViewer({
     headerActions.deleteState;
   const headerController = useSessionHeaderLayoutController({
     topbarEl,
+    sharesPane,
     activePanelOpen,
     desktopPanelPage,
     setPanelTerminalMounted,
@@ -1278,6 +1244,9 @@ export function SessionViewer({
     headerController.layout;
   const { desktopChangesRef, headerW, compactHeader } = headerController.layout;
   const { summaryOpen, setSummaryOpen, isPhone } = headerController.layout;
+  // On desktop the summary card and side panel are one surface: closing the
+  // panel puts the card away too, and Changes can fold back into the card.
+  const oneSummarySurface = !isPhone;
   const openPortalInPreferredPlacement = useSimulatorPortalPlacement({
     sessionId: session.id,
     focused,
@@ -1340,13 +1309,15 @@ export function SessionViewer({
     hasWorkspace,
     navigation: reviewController.navigation,
     review: reviewRegion,
+    livePortal: firstPortalTarget(session.id, previewStatus?.services ?? []),
     preview: { staging, stagingUrl, shareLink, sessionId: session.id },
-    panel: { ...viewState.panel, setPanelTerminalMounted },
+    panel: { ...viewState.panel, setPanelTerminalMounted, showStaging },
   });
   const handleTranscriptClick = (e: MouseEvent<HTMLDivElement>) => {
     if (!transcriptBlocks.handleClick(e)) handleMessagesClick(e);
   };
-  const { summaryHasRoom, summaryVisible } = headerController.summary;
+  const { summaryHasRoom, summaryRoomWithoutPanel, summaryVisible } =
+    headerController.summary;
   const { summaryStep, summaryStepStyle } = headerController.summary;
   const { focusComposerForQuote } = headerController.composer;
   const { runningWorkflowRuns, anySubagentRunning } = headerController.agents;
@@ -1370,12 +1341,41 @@ export function SessionViewer({
   // composer still rests as a pill).
   const foldersFlap = useLocalFoldersFlap(session.id);
   const buildsFlap = useBuildsFlap(session.id, connected);
+  const scriptsFlap = useScriptRunsFlap(session.id);
+  // Workers this workspace's chats started that are still going: they keep
+  // the workspace busy after its own turn ends, so they stay in view here.
+  const liveWorkers = liveThreads(allSessions ?? [], [
+    session.id,
+    ...(workspaceSessions ?? [])
+      .filter((member) => !member.parentSessionId)
+      .map((member) => member.id),
+  ]);
+  const workersFlap =
+    liveWorkers.length > 0 ? <WorkersFlap workers={liveWorkers} /> : null;
+  // A running loop is something still going: it rides the flap too.
+  const loopFlap = session.loop ? (
+    <LoopFlap
+      loop={session.loop}
+      sessionId={session.id}
+      send={send}
+      connected={connected}
+    />
+  ) : null;
   // The composer takes one `attached` node: stack the live flaps above the queue.
   const attachedComposer =
-    buildsFlap || foldersFlap || agentBubble || attachedQueue ? (
+    buildsFlap ||
+    scriptsFlap ||
+    foldersFlap ||
+    workersFlap ||
+    loopFlap ||
+    agentBubble ||
+    attachedQueue ? (
       <>
         {buildsFlap}
+        {scriptsFlap}
         {foldersFlap}
+        {workersFlap}
+        {loopFlap}
         {agentBubble}
         {attachedQueue}
       </>
@@ -1431,8 +1431,6 @@ export function SessionViewer({
     primaryPrNumber,
   });
   const { overflowOpen, setOverflowOpen } = chromeController.overflow;
-  const { mobileActionMenuEl, setMobileActionMenuEl } =
-    chromeController.overflow;
   const { overflowGit, branchActionBusy } = chromeController.overflow;
   const { setBranchActionBusy, branchConfirmOpen } = chromeController.overflow;
   const { setBranchConfirmOpen, branchConfirmMode } = chromeController.overflow;
@@ -1449,27 +1447,41 @@ export function SessionViewer({
 	   The row floats on the transcript rather than sitting between it and the
 	   composer, so it is also what the transcript pads for and what the
 	   scroll-to-bottom pill has to clear. One flag, read in three places. */
+  const quickActions = useMemo(
+    () =>
+      !isBusy && !ask && !forkFrom
+        ? extractQuickActions(latestAssistantReplyText(entries))
+        : [],
+    [isBusy, ask, forkFrom, entries],
+  );
   const quickReplies =
-    showReplySuggestions &&
     !isBusy &&
     !ask &&
     !forkFrom &&
-    replySuggestions.length > 0;
-  /* Unread navigation attaches to the composer. Only floating reading and
-     reply controls need additional clearance over the transcript. */
+    ((showReplySuggestions && replySuggestions.length > 0) ||
+      quickActions.length > 0);
+  /* Unread navigation floats in the action band above the composer: a pill
+     at the row's end on desktop, centred with the scroll arrow beside it on a
+     phone. */
   const nextAction =
     showNextChatButton &&
     focused &&
     (!!openNextChat || navigation.allChatsRead);
   const scrollAction = showScrollToBottom && entries.length > 0;
-  const actionBand = quickReplies || scrollAction || isPhone;
+  const actionBand = quickReplies || scrollAction || nextAction;
+  // A phone with Next up stacks the replies over a 44px Next pill. Without
+  // Next its scroll arrow floats above the band rather than in it.
   const actionClearance = !actionBand
     ? undefined
     : isPhone
-      ? isPhone && quickReplies
-        ? ACTION_WITH_REPLIES_CLEARANCE
-        : ACTION_CLEARANCE
-      : scrollAction
+      ? nextAction
+        ? quickReplies
+          ? ACTION_WITH_REPLIES_CLEARANCE
+          : ACTION_CLEARANCE
+        : quickReplies
+          ? SUGGESTIONS_CLEARANCE
+          : undefined
+      : (scrollAction || nextAction) && !quickReplies
         ? SCROLL_ACTION_CLEARANCE
         : SUGGESTIONS_CLEARANCE;
   // Floating controls change the scroller's bottom padding. Re-pin before the
@@ -1489,7 +1501,7 @@ export function SessionViewer({
   };
 
   return (
-    <div className="relative flex h-full min-h-0 flex-col">
+    <div {...stylex.props(styles.root)}>
       <SessionViewerDialogs
         confirmDialog={confirmDialog}
         deletion={{
@@ -1516,12 +1528,12 @@ export function SessionViewer({
         }}
       />
       <SessionViewerChrome
+        summaryBrowser={sidePanelTabs.summaryBrowser}
         identity={{
           session,
           hasWorkspace,
           workspaceName,
           parentSession,
-          workerSessions,
           archivedSessions,
           workspaceSessions,
           tabStripVisible,
@@ -1540,8 +1552,7 @@ export function SessionViewer({
           topbarEl,
           headerActionsEl,
           headerRepoEl,
-          headerModelEl,
-          mobileActionMenuEl,
+          headerStatusEl,
           headerRef,
           headerActionsRef,
           panelAvailable,
@@ -1549,8 +1560,7 @@ export function SessionViewer({
           activePanelOpen,
           summaryVisible,
           // A full-width browser (staging, Portal, Desktop) or an open asset
-          // leaves no reading column for the card to stand beside, so it
-          // opens only on request instead of covering the page.
+          // leaves the card no room beside it, so it opens only on request.
           summaryHasRoom:
             summaryHasRoom &&
             !(showStaging || showPortal || showDesktop || showAssets),
@@ -1600,8 +1610,7 @@ export function SessionViewer({
           openPr,
           openAssetFromTranscript,
           openAssets,
-          setActivePanelOpen,
-          setDesktopPanelPage,
+          openActivePanel,
           setSummaryOpen,
           gitRefreshTick,
           reviewPage: showReview ? reviewPage : null,
@@ -1660,22 +1669,7 @@ export function SessionViewer({
         conversation={{ others, entries }}
       />
 
-      <SessionBanners
-        session={session}
-        onStopLoop={
-          connected
-            ? () =>
-                send({
-                  type: "prompt",
-                  sessionId: session.id,
-                  user: getCurrentUser(),
-                  content: "/loop stop",
-                })
-            : undefined
-        }
-      />
-
-      <div className="flex min-h-0 flex-1">
+      <div {...stylex.props(styles.body)}>
         <SessionViewerMainRegion
           session={session}
           surfaces={{
@@ -1745,7 +1739,7 @@ export function SessionViewer({
               ask,
               busySince,
               stopRequestedAt,
-              settingUpWorkspace,
+              workspacePreparing,
               transcriptIndexExpected,
               historyTruncated,
               atTop,
@@ -1791,28 +1785,17 @@ export function SessionViewer({
             handleOpenSlackComposer,
             undoComposedSlackMessage,
           }}
-          emptyConversation={{
-            workspaceName,
-            contextSessionOptions,
-            contextSessions,
-            setContextSessions,
-            showAllContextSessions,
-            setShowAllContextSessions,
-          }}
           actionBand={{
             actionBand,
             quickReplies,
             nextAction,
             scrollAction,
             isPhone,
-            replySuggestions,
+            replySuggestions: showReplySuggestions ? replySuggestions : [],
+            quickActions,
             pickReplySuggestion,
             prediction: viewState.preferences.composerPrediction,
             transcriptDownKeys,
-            archiving,
-            handleArchive,
-            setMobileActionMenuEl,
-            openNewWorkspace,
           }}
           composer={{
             state: {
@@ -1831,6 +1814,7 @@ export function SessionViewer({
             configuration: {
               stopRequestedAt,
               stopRequest,
+              escStopRequest,
               composerPrefill,
               models,
               defaultModel,
@@ -1884,6 +1868,21 @@ export function SessionViewer({
         <SessionViewerSidePanel
           summaryCardVisible={summaryVisible}
           {...sidePanelTabs}
+          surface={{
+            onShowAsCard:
+              oneSummarySurface && hasRepoWork && summaryRoomWithoutPanel
+                ? () => {
+                    setWorkspaceSummaryOpen(true);
+                    setActivePanelOpen(false);
+                  }
+                : undefined,
+            onClose: oneSummarySurface
+              ? () => {
+                  setWorkspaceSummaryOpen(false);
+                  setActivePanelOpen(false);
+                }
+              : undefined,
+          }}
           shell={{
             hidden: hideRightPanel,
             isPhone,
@@ -1892,7 +1891,7 @@ export function SessionViewer({
             onOpenChange: setActivePanelOpen,
             portalTarget: rightPanelEl,
             style: panelStyle,
-            resizeHandle: panelResizeHandle,
+            onResizeStart: panelResizeStart,
             hasWorkspace,
             page: desktopPanelPage,
             onPageChange: setDesktopPanelPage,
@@ -1947,16 +1946,8 @@ export function SessionViewer({
           portals={{
             sessionId: session.id,
             status: previewStatus,
-            activePortal: portalTarget,
-            onBack: () => setActivePanelOpen(false),
-            onOpenPortal: openPortalInPreferredPlacement,
-            onPinPortal: isPhone
-              ? undefined
-              : (target) => {
-                  pinPortal(target);
-                  setActivePanelOpen(true);
-                  openSession?.(session.id);
-                },
+            portal: sidePanelTabs.portal,
+            onShowPortal: pinPortal,
             onStartPortal: startDeclaredPortal,
             onPortalAction: async (name, action) => {
               setPreviewStatus(await portalActionApi(session.id, name, action));
@@ -1987,6 +1978,13 @@ export function SessionViewer({
           onSelectPath: setOverlayAssetPath,
           onOpenAsTab: openAssets ? promoteAssetToTab : undefined,
           onOpenNewSession: navigation.openPrefilledSession,
+          // Back to typing on close, not to the link that opened it, whose
+          // Enter would only open it again. Phones keep the default so the
+          // keyboard does not jump up.
+          finalFocus: () => {
+            const composer = composerRef.current;
+            return !isPhone && composer && !composer.disabled ? composer : null;
+          },
         }}
       />
     </div>

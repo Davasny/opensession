@@ -1,6 +1,7 @@
+import * as stylex from "@stylexjs/stylex";
+import { channelScale } from "../../lib/channels.stylex";
 import { joinHuddle, leaveHuddle, useHuddles } from "../../lib/huddle";
 import { Button } from "../../ui/button";
-import { cn } from "../../ui/cn";
 import { Tooltip } from "../../ui/tooltip";
 import { IconHeadphones } from "../icons";
 import { UserAvatar } from "../UserAvatar";
@@ -46,11 +47,9 @@ export function HuddleButton({
     return (
       <Tooltip label="Leave huddle">
         <Button
-          size="sm"
           variant="success"
           icon={<IconHeadphones size={20} />}
           aria-label="Leave huddle"
-          className={cn(compact && "size-8 px-0")}
           onClick={leaveHuddle}
         >
           {compact ? undefined : "In huddle"}
@@ -62,17 +61,20 @@ export function HuddleButton({
     return (
       <Tooltip label={`In the huddle: ${people.map((p) => p.user).join(", ")}`}>
         <Button
-          size="sm"
           variant="success"
           aria-label="Join huddle"
           icon={<IconHeadphones size={20} />}
-          className={cn("gap-1.5", compact && "px-1.5")}
           onClick={() => void joinHuddle(target)}
         >
           {!compact && "Join huddle"}
-          <span className="flex -space-x-1" aria-hidden="true">
+          <span {...stylex.props(styles.faces)} aria-hidden="true">
             {people.slice(0, 3).map((p) => (
-              <UserAvatar key={p.peerId} name={p.user} size={16} />
+              <UserAvatar
+                key={p.peerId}
+                name={p.user}
+                size={16}
+                xstyle={styles.face}
+              />
             ))}
           </span>
         </Button>
@@ -82,13 +84,21 @@ export function HuddleButton({
   return (
     <Tooltip label="Start huddle">
       <Button
-        size="md"
         variant="ghost"
         aria-label="Start huddle"
         icon={<IconHeadphones size={20} />}
-        className="flex-none rounded-control"
+        xstyle={styles.noFlex}
         onClick={() => void joinHuddle(target)}
       />
     </Tooltip>
   );
 }
+
+const styles = stylex.create({
+  /** Who is in the call, a few faces overlapping. */
+  faces: { display: "flex" },
+  face: {
+    marginRight: { default: channelScale.faceOverlap, ":last-child": 0 },
+  },
+  noFlex: { flex: "none" },
+});

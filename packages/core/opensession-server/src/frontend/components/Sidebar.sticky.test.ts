@@ -1,8 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import {
-  SIDEBAR_STICKY_LANE,
-  SIDEBAR_STUCK_BACKING,
-} from "../lib/sidebar-classes";
+import { pinnedClipTargets } from "../hooks/useSidebarStickyHeadings";
+import { sidebarHeader } from "../lib/sidebar-classes";
 
 const sidebarSource = await Bun.file(
   new URL("./Sidebar.tsx", import.meta.url),
@@ -21,23 +19,41 @@ describe("sidebar sticky headings", () => {
   test("keeps the stuck marker across React className updates", () => {
     // React replaces an element's managed className on any sidebar rerender.
     // The scroll position may not change afterward, so an imperative class
-    // would disappear without another scroll event to restore the backing.
+    // would disappear without another scroll event to restore it.
     expect(source).toContain('el.hasAttribute("data-stuck")');
     expect(source).toContain('el.toggleAttribute("data-stuck", stuck)');
     expect(source).not.toContain('classList.toggle("is-stuck"');
   });
 
-  test("keys both sticky surfaces from the persistent marker", () => {
-    expect(SIDEBAR_STICKY_LANE).toContain("data-[stuck]:after");
-    expect(SIDEBAR_STUCK_BACKING).toContain("data-[stuck]:before");
-    expect(`${SIDEBAR_STICKY_LANE} ${SIDEBAR_STUCK_BACKING}`).not.toContain(
-      "is-stuck",
-    );
+  test("a pinned heading paints no fill over the chrome", () => {
+    // Over the desktop shell's translucent material, a fill reads as a
+    // shaded band; what scrolls under the heading is cut off at its edge.
+    const sticky = sidebarHeader({ kind: "lane", sticky: true });
+    expect(sticky).not.toContain("data-[stuck]:before");
+    expect(sticky).not.toContain("data-[stuck]:after");
+    expect(sticky).not.toContain("is-stuck");
+  });
+
+  test("cuts off everything after a pinned heading in its parent", () => {
+    type Fake = { id: string; nextElementSibling: Fake | null };
+    const chain = (...ids: string[]) => {
+      const nodes: Fake[] = ids.map((id) => ({ id, nextElementSibling: null }));
+      nodes.forEach((n, i) => (n.nextElementSibling = nodes[i + 1] ?? null));
+      return nodes[0]!;
+    };
+    // A repo heading, then the block holding its lanes: the block is cut
+    // as a whole, so a lane heading pushed out of its lane is cut too.
+    expect(pinnedClipTargets(chain("repo", "lanes")).map((n) => n.id)).toEqual([
+      "lanes",
+    ]);
+    expect(
+      pinnedClipTargets(chain("lane", "r1", "r2")).map((n) => n.id),
+    ).toEqual(["r1", "r2"]);
   });
 
   test("reveals keyboard-selected rows below the sticky caption", () => {
-    expect(sidebarSource).toContain(
-      '"desktop:scroll-pt-[var(--sidebar-cap-h)]"',
+    expect(sidebarSource).toMatch(
+      /scrollPaddingTop: \{\s*default: null,\s*\[media\.desktop\]: sidebarScale\.captionVar,?\s*\}/,
     );
   });
 
@@ -53,8 +69,8 @@ describe("sidebar sticky headings", () => {
       activeStart,
       activeEnd,
     );
-    expect(activeSection).toContain("nested && SIDEBAR_STICKY_LANE_NESTED");
-    expect(activeSection).not.toContain("ns && SIDEBAR_STICKY_LANE_NESTED");
+    expect(activeSection).toContain("sticky: true, nested }}");
+    expect(activeSection).not.toContain("nested: !!ns");
     expect(workspaceRenderersSource).toContain("const nested = !!laneRepo;");
     expect(projectBandsSource).toContain(
       'projects.scratchRows,\n            "scratch::",',

@@ -1,25 +1,21 @@
 import type { PanelBrowserTarget } from "./portal-pin";
 import {
   SIDE_PANEL_BROWSERS_KEY,
-  SIDE_PANEL_DOCK_KEY,
   SIDE_PANEL_PAGE_KEY,
   SIDE_PANEL_TABS_KEY,
   SIDE_PANEL_VIEWS_KEY,
+  sidePanelBrowserTab,
   sidePanelBrowsers,
-  sidePanelDock,
   sidePanelPage,
   sidePanelTabs,
   sidePanelViewFor,
   sidePanelViews,
   storeSidePanelBrowsers,
-  storeSidePanelDock,
   storeSidePanelPage,
   storeSidePanelTabs,
   storeSidePanelViews,
   withSidePanelTab,
   withoutSidePanelTab,
-  type SidePanelDock,
-  type SidePanelDockable,
   type SidePanelPage,
   type SidePanelTab,
   type SidePanelView,
@@ -28,11 +24,12 @@ import {
 /**
  * The right side panel's state, one copy for the whole window.
  *
- * Each session (keyed by its id; a session-less workspace by `workspace:<id>`)
- * has its own view: whether the panel is open, the selected page, and the
- * page its Browser tab shows. The tab strip and where Review and Browser open
- * are shared. Every write goes to localStorage, and another browser tab's
- * write arrives as a storage event.
+ * The panel is one for the window, not one per session: switching tabs
+ * leaves it as it is (open or closed, its page, its Browser page), and only
+ * its content follows the session on screen. Callers still name the session
+ * (by its id; a session-less workspace by `workspace:<id>`), and sidePanelKey
+ * maps every one to the window's state. Every write goes to localStorage, and
+ * another browser tab's write arrives as a storage event.
  *
  * It is a module store rather than component state because opening a tab is
  * something the app shell does too (a Review or Browser request routed to the
@@ -44,9 +41,10 @@ export interface SidePanelState {
   /** The page a session nobody has chosen one for opens on. */
   lastPage: SidePanelPage;
   tabs: SidePanelTab[];
-  dock: SidePanelDock;
   /** A main-strip tab is being dragged over the open panel. Never stored. */
   dropHover: boolean;
+  /** A panel tab is being dragged over the main pane. Never stored. */
+  mainDropHover: boolean;
   /** The session whose panel an action just opened, so it can slide in
    *  rather than appear. A panel shown by switching sessions does not. */
   opening: string | null;
@@ -55,6 +53,14 @@ export interface SidePanelState {
 let state: SidePanelState | null = null;
 const listeners = new Set<() => void>();
 
+/** The key one window-wide panel is stored under. */
+const WINDOW_KEY = "window";
+
+/** The key `key`'s panel state lives under: the window's, for every key. */
+export function sidePanelKey(_key: string): string {
+  return WINDOW_KEY;
+}
+
 function load(): SidePanelState {
   try {
     return {
@@ -62,8 +68,8 @@ function load(): SidePanelState {
       browsers: sidePanelBrowsers(),
       lastPage: sidePanelPage(),
       tabs: sidePanelTabs(),
-      dock: sidePanelDock(),
       dropHover: false,
+      mainDropHover: false,
       opening: null,
     };
   } catch {
@@ -72,8 +78,8 @@ function load(): SidePanelState {
       browsers: {},
       lastPage: "changes",
       tabs: ["changes"],
-      dock: { review: "panel", browser: "panel" },
       dropHover: false,
+      mainDropHover: false,
       opening: null,
     };
   }
@@ -89,7 +95,6 @@ const STORED_KEYS = new Set([
   SIDE_PANEL_BROWSERS_KEY,
   SIDE_PANEL_PAGE_KEY,
   SIDE_PANEL_TABS_KEY,
-  SIDE_PANEL_DOCK_KEY,
 ]);
 
 function onStorage(event: StorageEvent) {
@@ -124,7 +129,6 @@ function update(patch: Partial<SidePanelState>) {
     if (next.browsers !== prev.browsers) storeSidePanelBrowsers(next.browsers);
     if (next.lastPage !== prev.lastPage) storeSidePanelPage(next.lastPage);
     if (next.tabs !== prev.tabs) storeSidePanelTabs(next.tabs);
-    if (next.dock !== prev.dock) storeSidePanelDock(next.dock);
   } catch {
     /* private mode / quota: the in-memory state still works */
   }
@@ -136,11 +140,31 @@ export function sidePanelViewOf(
   current: SidePanelState,
   key: string,
 ): Required<SidePanelView> {
+  const own = sidePanelKey(key);
+  const attached = current.browsers[own];
   return sidePanelViewFor(
-    current.views[key],
-    !!current.browsers[key],
+    current.views[own],
+    attached ? sidePanelBrowserTab(attached) : null,
     current.lastPage,
   );
+}
+
+/** The page attached to `key`'s Browser tab, if any. */
+export function sidePanelBrowserOf(
+  current: SidePanelState,
+  key: string,
+): PanelBrowserTarget | null {
+  return current.browsers[sidePanelKey(key)] ?? null;
+}
+
+/** Whether anyone has opened or closed `key`'s panel yet. */
+export function sidePanelTouched(current: SidePanelState, key: string) {
+  return !!current.views[sidePanelKey(key)];
+}
+
+/** An action just opened `key`'s panel (see SidePanelState.opening). */
+export function sidePanelOpening(current: SidePanelState, key: string) {
+  return current.opening === sidePanelKey(key);
 }
 
 /** Write `key`'s view, moving it to the newest end of the stored map. */
@@ -150,19 +174,20 @@ function withView(
 ): Pick<SidePanelState, "views" | "opening"> {
   const current = getSidePanelState();
   const was = sidePanelViewOf(current, key);
+  const own = sidePanelKey(key);
   const views = { ...current.views };
-  delete views[key];
-  views[key] = view;
+  delete views[own];
+  views[own] = view;
   return {
     views,
-    opening: view.open && !was.open ? key : current.opening,
+    opening: view.open && !was.open ? own : current.opening,
   };
 }
 
 export function setSidePanelOpen(key: string, open: boolean): void {
   const current = getSidePanelState();
   const view = sidePanelViewOf(current, key);
-  if (view.open === open && current.views[key]) return;
+  if (view.open === open && sidePanelTouched(current, key)) return;
   update(withView(key, { ...view, open }));
 }
 
@@ -199,12 +224,31 @@ export function openSidePanelTab(tab: SidePanelTab, key = hosts.at(-1)): void {
 }
 
 /**
- * Close `tab` in the strip; `key`'s page moves to a neighbour. Closing the
- * last tab closes `key`'s panel too.
+ * Open `key`'s panel on its overview: Changes, the workspace summary with the
+ * diff under it. A coordinating session's overview is its Threads tab when
+ * that is where it was left. The side panel toggle opens this, whatever page
+ * was showing when the panel closed, so it never opens onto a tool page or
+ * the new-tab list.
+ */
+export function openSidePanelOverview(key: string): void {
+  const view = sidePanelViewOf(getSidePanelState(), key);
+  openSidePanelTab(view.page === "threads" ? "threads" : "changes", key);
+}
+
+/** Add `tab` to the strip without selecting it or opening any panel. */
+export function addSidePanelTab(tab: SidePanelTab): void {
+  const current = getSidePanelState();
+  if (current.tabs.includes(tab)) return;
+  update({ tabs: withSidePanelTab(current.tabs, tab) });
+}
+
+/**
+ * Close `tab` in the strip; `key`'s page moves to a neighbour. Changes, the
+ * overview, stays (see withOverviewTab).
  */
 export function closeSidePanelTab(key: string, tab: SidePanelTab): void {
   const current = getSidePanelState();
-  if (!current.tabs.includes(tab)) return;
+  if (tab === "changes" || !current.tabs.includes(tab)) return;
   const view = sidePanelViewOf(current, key);
   const next = withoutSidePanelTab(current.tabs, view.page, tab);
   const open = view.open && next.tabs.length > 0;
@@ -212,53 +256,43 @@ export function closeSidePanelTab(key: string, tab: SidePanelTab): void {
 }
 
 /**
- * Attach a page to `key`'s Browser tab and open the panel on it, or detach
- * it. An attached page is what makes a session open with its panel up.
+ * Attach a page to the panel and open it on that page's tab (a Portal shows
+ * in Portals, a link or the PR preview in Browser), or detach it. An
+ * attached page is what makes a session open with its panel up.
  */
 export function setSidePanelBrowser(
   key: string,
   target: PanelBrowserTarget | null,
 ): void {
   const current = getSidePanelState();
+  const own = sidePanelKey(key);
   const browsers = { ...current.browsers };
-  delete browsers[key];
+  delete browsers[own];
   if (!target) {
-    if (!current.browsers[key]) return;
+    if (!current.browsers[own]) return;
     update({ browsers });
     return;
   }
-  browsers[key] = target;
+  browsers[own] = target;
+  const tab = sidePanelBrowserTab(target);
   update({
-    ...withView(key, { open: true, page: "browser" }),
+    ...withView(key, { open: true, page: tab }),
     browsers,
-    lastPage: "browser",
-    tabs: withSidePanelTab(current.tabs, "browser"),
+    lastPage: tab,
+    tabs: withSidePanelTab(current.tabs, tab),
   });
 }
 
 /** The panel finished sliding in. */
 export function finishSidePanelOpening(key: string): void {
-  if (getSidePanelState().opening === key) update({ opening: null });
-}
-
-export function sidePanelDockOf(kind: SidePanelDockable): "panel" | "main" {
-  return getSidePanelState().dock[kind];
-}
-
-export function setSidePanelDock(
-  kind: SidePanelDockable,
-  place: "panel" | "main",
-): void {
-  const { dock } = getSidePanelState();
-  if (dock[kind] !== place) update({ dock: { ...dock, [kind]: place } });
+  if (sidePanelOpening(getSidePanelState(), key)) update({ opening: null });
 }
 
 /**
  * Register `key`'s viewer as one that can show a panel right now: a focused
- * desktop session whose panel is available. Review and Browser only route to
- * the panel while one is, so a request from a phone, or from a session with
- * no panel, still opens in the main strip instead of disappearing into a
- * panel nobody sees.
+ * desktop session whose panel is available. A tab only moves to the panel
+ * while one is, so a drop from a phone, or beside a session with no panel,
+ * stays in the main strip instead of disappearing into a panel nobody sees.
  */
 export function registerSidePanelHost(key: string): () => void {
   hosts = [...hosts, key];
@@ -271,10 +305,9 @@ export function registerSidePanelHost(key: string): () => void {
   };
 }
 
-/** Whether a viewer can show the panel right now (see registerSidePanelHost):
- *  any viewer, or the one for `key`. */
-export function sidePanelHostOnScreen(key?: string): boolean {
-  return key ? hosts.includes(key) : hosts.length > 0;
+/** Whether a viewer can show the panel right now (see registerSidePanelHost). */
+export function sidePanelHostOnScreen(): boolean {
+  return hosts.length > 0;
 }
 
 /** Light the open panel up as a drop target while a tab is dragged over it. */
@@ -282,9 +315,10 @@ export function setSidePanelDropHover(dropHover: boolean): void {
   if (getSidePanelState().dropHover !== dropHover) update({ dropHover });
 }
 
-/** Whether `kind` should open in the side panel rather than the main strip. */
-export function opensInSidePanel(kind: SidePanelDockable): boolean {
-  return hosts.length > 0 && sidePanelDockOf(kind) === "panel";
+/** Light the main pane up while a panel tab is dragged over it. */
+export function setSidePanelMainDropHover(mainDropHover: boolean): void {
+  if (getSidePanelState().mainDropHover !== mainDropHover)
+    update({ mainDropHover });
 }
 
 /** Test seam: forget the loaded state so the next read reloads storage. */

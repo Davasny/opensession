@@ -1,8 +1,12 @@
 # Working on the Open Session web UI
 
 The root `AGENTS.md` still applies. This file defines the consistency rules for
-everything under `packages/core/opensession-server/src/frontend/`. Preserve the established Open Session visual
-language instead of introducing a new local style for each feature.
+everything under `packages/core/opensession-server/src/frontend/`. For a
+one-page token/primitive cheat sheet and the mandatory visual self-critique
+loop, load `.agents/skills/opensession-ui/SKILL.md`. Preserve the established
+Open Session visual language instead of introducing a new local style for each
+feature. On a dev or demo instance, open `/design-system` to inspect real
+surfaces and primitives live in dark and light mode.
 
 ## Copy and naming
 
@@ -30,6 +34,11 @@ session`, `Try again`); headings name the place or object (`Model providers`).
   it rather than writing a `strokeWidth`, so every glyph carries one weight. A
   new icon is a new export in that file, traced to the same grid; do not inline
   an SVG at a call site or pull one from another set.
+- Icon sizes are a closed type, `IconSize` (20 inline with text, 22
+  standalone, 24 primary actions and overlay chrome, 28 the website's feature
+  glyphs, 40 an empty-state hero). A glyph inside a small chip passes `dense`
+  and takes a `DenseIconSize` (12, 14, 16, 18). An off-scale size does not
+  compile; a component that forwards a size types it `IconSize`.
 - This is the web's convention, not the product's. The native app draws SF
   Symbols for the same reasons in reverse (see `packages/clients/ios/AGENTS.md`), so a glyph
   that exists in both clients is expected to look different in each. Do not
@@ -43,6 +52,10 @@ session`, `Try again`); headings name the place or object (`Model providers`).
 - Do not create one-off versions of an existing card, spinner, empty state,
   alert, button, or popup. Extend the shared primitive with a small, general
   variant when the difference is genuinely reusable.
+- Feedback on one screen is feedback on its pattern. Follow the rulings in
+  `docs/design-system.md` → `Patterns`, and when a review settles a new one,
+  fix every copy, record the ruling there, and add an audit signal
+  (`.agents/skills/systemize/`).
 
 ## Both widths, one change
 
@@ -56,7 +69,8 @@ palette, and the list below is what they had to add.
 
 The mechanisms, by name:
 
-- `phone:` and `desktop:` variants (`styles/tailwind.css`), the 720px boundary.
+- `media.phone` and `media.desktop` (`ui/tokens.stylex.ts`), the 720px
+  boundary.
 - `PHONE_QUERY` (`lib/breakpoints.ts`) is the same boundary for `matchMedia`,
   pinned to the stylesheet by `breakpoints.test.ts`. Do not write the query
   again in a component.
@@ -72,7 +86,7 @@ The mechanisms, by name:
 
 What a desktop-shaped surface is usually missing at 390px:
 
-- **Touch targets.** 44px minimum (`min-h-11`, `size-11`). Desktop rows of 28
+- **Touch targets.** 44px minimum (`controlHeight.touch`). Desktop rows of 28
   to 36px controls are all under it.
 - **A way out.** A phone has no Esc and no click-outside habit, so a dialog or
   sheet needs a visible close control.
@@ -81,40 +95,63 @@ What a desktop-shaped surface is usually missing at 390px:
   footer does not.
 - **Room for a label.** A trigger that truncates to two characters needs its
   label above it at phone width. Do not solve it by shrinking the type.
-- **A row that fits.** `justify-between` with `max-w-[46%]` siblings is a
-  desktop shape; on a phone it becomes a labelled column or grid.
+- **A row that fits.** `justifyContent: "space-between"` with capped-width
+  siblings is a desktop shape; on a phone it becomes a labelled column or grid.
 - **A tap path.** A control revealed on hover, a native `title` tooltip, or a
   submenu that opens on hover does not exist on a phone.
 - **16px text inputs** (`--text-input-phone`), or iOS zooms the page on focus.
 - **The right send key.** `effectiveSendKey()` (`lib/send-key.ts`): a soft
   keyboard has no Shift+Enter, so Enter cannot also send.
 
-`phone:hidden` is the last resort, not the phone layout. When you use it, the
+`display: { [media.phone]: "none" }` is the last resort, not the phone layout. When you use it, the
 same change says where that thing went instead.
 
-Verify at the real width rather than by reasoning about the classes:
+Verify at the real width and in both themes on an isolated worktree instance
+rather than by reasoning about the classes:
 
 ```
-bun scripts/capture-ui.ts /tmp/after-phone.png --route /new --width 390 --height 844
+./.agents/skills/verify-opensession/bin/verify-opensession visual-check "$RUN_ID" --route /new --prefix new
 ```
 
-Any width at or below 720 captures at phone density with the desktop chrome
-off. `bun scripts/css-shots.ts <name>` sweeps routes x {desktop, mobile} x
-{dark, light} and `--diff` compares two runs, which is what keeps a phone
-layout from regressing once it exists.
+`visual-check` captures desktop (1440x900) and phone (390x844, touch-first
+media) in both dark and light mode against your local checkout. Do not run
+`bun scripts/capture-ui.ts` without `OPENSESSION_URL` pointed at an isolated
+server: by default it hits `http://127.0.0.1:3850`, which serves the live
+deployed release rather than uncommitted edits. `bun scripts/css-shots.ts <name>`
+sweeps routes x {desktop, mobile} x {dark, light} when diffing a CSS refactor.
 
 ## Styling
 
-- Use Tailwind utilities for new and touched UI. `styles/legacy.css` is empty
-  and stays that way; component styling lives in a `lib/*-classes.ts` string
-  beside its component, or in a primitive in `ui/`. A class name left on the
-  markup is a hook for something else (base.css, a `closest()` call, another
-  module's `[.that-class_&]`) — say which, in a comment, or drop the name.
-- Use the semantic tokens from `styles/tailwind.css`, such as `bg-panel`,
-  `text-fg`, `text-dim`, and `border-line`. Never add raw color values or stock
-  Tailwind palette colors to product UI.
+The UI is StyleX primitives and feature styles on closed scales; read
+`docs/design-system.md` for the decisions.
+
+- Primitives in `ui/` are authored in StyleX (`stylex.create`) against
+  `ui/tokens.stylex.ts`, and only against it: `bun scripts/ui-audit.ts`
+  rejects a raw length, unit or colour inside `stylex.create` anywhere else
+  (`stylex-raw-value`, budget 0). A value the scales lack is a decision for
+  the tokens file, not a literal at the call site.
+- A primitive takes an `xstyle` prop whose type only accepts placement
+  (margin, flex, grid, width). Move it with `xstyle`; change its look with
+  `variant` and `size`, or add a variant to the primitive. Never pass StyleX
+  through a primitive's `className`.
+- Style a component with a `stylex.create` in its file, against the tokens.
+  Geometry only one area measures goes in that area's `lib/<area>.stylex.ts`.
+  There are no utility classes: `utility-class` in `bun scripts/ui-audit.ts`
+  counts any that come back, at a budget of 0.
+- Global CSS (`styles/`) is only for what StyleX cannot express: the token
+  definitions in `base-theme.css`, resets on bare elements, and DOM the app
+  cannot put a class on (third-party widgets). Markup built as an HTML string
+  still takes StyleX classes (`stylex.props(...).className`), and a condition
+  on `<html>` or `<body>` state is a StyleX key such as
+  `":is(html.wco *)"`. `global-css-line` in `bun scripts/ui-audit.ts`
+  holds the sheet's size and only comes down. A class name left on the markup is a hook for something
+  else (a `closest()` call, a test) — say which, in a comment, or drop the
+  name.
+- Use the semantic colour tokens (`color.panel`, `color.fg`, `color.dim`,
+  `color.line` in `ui/tokens.stylex.ts`). Never add raw colour values to
+  product UI.
 - Do not frame a section, card, or tile in a border. A block that sits on its
-  own fill (`bg-panel` on `bg-surface`) is already separated from the page, and
+  own fill (`color.panel` on `color.surface`) is already separated from the page, and
   a hairline around it adds a second edge that makes a page of them read as a
   form. Separate by surface, spacing, and radius instead. Borders stay for the
   things that are genuinely a line: a divider between rows, the edge of an
@@ -123,39 +160,37 @@ layout from regressing once it exists.
   today is the settings plate (`--settings-plate`, `ui/settings.tsx`): there
   the hairline replaces the weight the fill gave up rather than adding to it,
   and the pair is quieter than the full L1 grey was on its own. It takes
-  `border-divider-soft`, a third-strength outline, not the `border-line` its own
+  `color.dividerSoft`, a third-strength outline, not the `color.line` its own
   rows take: closing a block's shape asks less of a line than separating rows,
   and at the row weight the outline was the loudest thing on the page. That is
   a trade, not a licence. It does not extend to `Card`, which stays
   borderless, and a card that still carries a normal fill has nothing to
   trade.
-- Round generously, and scale the radius with the box. The scale in
-  `styles/tailwind.css` runs `rounded-sm` 4, `rounded-md` 7, `rounded-lg` 14,
-  `rounded-xl` 18, `rounded-2xl` 22, plus the named chrome corners
-  `rounded-control` / `rounded-row` (12) and `rounded-popup` (16) — each of them
-  authored as `calc(<n>px * var(--rf))`, so a browser with `corner-shape`
-  support renders them 1.35x larger. A small
-  control keeps a small corner; a card takes `rounded-xl`, and a container that
-  holds cards takes `rounded-2xl`. Never write an arbitrary radius, and never
+- Round generously, and scale the radius with the box. `radius` in
+  `ui/tokens.stylex.ts` runs `xs` 2, `sm` 4, `md` 7, `lg` 14, `xl` 18, `xxl`
+  22, plus the named chrome corners `control` (12) and `popup` (16) — each of
+  them authored as `calc(<n>px * var(--rf))`, so a browser with `corner-shape`
+  support renders them 1.35x larger. A small control keeps a small corner; a
+  card takes `radius.xl`, and a container that holds cards takes `radius.xxl`. Never write an arbitrary radius, and never
   give one surface two different corners.
 - Keep nested corners concentric: an inner radius plus the padding around it
   should equal the outer radius. A child rounded as hard as its parent pinches
   the gap between them, and a square child inside a round parent reads as a
   mistake at the corner.
-- Corners are squircles. `base.css` grants `corner-shape: squircle` to anything
-  carrying a `rounded-*` class, with one exception: `rounded-full` opts out. Use
-  `rounded-[999px]` for a pill or circle that should stay a squircle, and
-  `rounded-full` only where a true circle is wanted.
+- Corners are squircles. A rounded StyleX element sets
+  `["cornerShape"]: corner.squircle` beside its radius; leave it off only
+  where a true circle is wanted (`radius.pill` on a square box).
 - Align a heading with the content inside the rows under it, not with the row's
   outer edge. A grouped list reads as a label over its items only when the two
   share an x. Row pages get there by outdenting the list past the content edge
-  (`-mx-3` with `px-3` on rows and labels, see `lib/archived-classes.ts`); card
+  (a negative inline margin with the same padding on rows and labels); card
   pages get there by indenting the headings by the card's padding (see
   `PEOPLE_INSET`). Pick one inset per page and use it for both.
-- Compose classes with `cn()`. Accept and merge `className` in shared
-  primitives so callers can adjust layout without copying the component.
-- Paint interaction states with the hover washes — `hover:bg-hover` /
-  `bg-pressed` in Tailwind, `var(--hover)` / `var(--hover-strong)` in
+- Compose styles with `stylex.props(a, on && b, xstyle)`; a later style
+  wins. Shared primitives take `xstyle` so callers can adjust layout without
+  copying the component.
+- Paint interaction states with the hover washes — `color.hover` /
+  `color.pressed` in StyleX, `var(--hover)` / `var(--hover-strong)` in
   `base.css`. They are translucent ink, so one token reads at the same
   strength on any surface. Do not use `--bg-hover` or `--bg-raised` as a hover:
   they are absolute surfaces, so they land as a heavy wash on `--bg` and a
@@ -163,23 +198,19 @@ layout from regressing once it exists.
   one theme. `--bg-hover` stays for the few real surfaces built on it (the
   segmented-control track, the scroll-fade `box-shadow` masks).
 - Keep a hover wash proportional to the control. A small icon button should
-  paint roughly the box its neighbours do, not its whole 40px target — see
-  `paletteIconBtn` in `lib/palette-classes.ts`, which paints on a
-  pseudo-element inset by 4px (`before:inset-1`).
+  paint roughly the box its neighbours do, not its whole 40px target. See
+  `PaletteIconButton` in `ui/palette-icon-button.tsx`, which paints its wash
+  on a `::before` inset by 4px.
 - Follow the existing spacing, type, radius, border, and icon scales. Prefer a
   nearby shared component or token over a new arbitrary value.
-- Reach for the breakpoint by name: `phone:` and `desktop:`, defined in
-  `styles/tailwind.css`. Do not spell it `max-[720px]:` — that compiles to
-  `< 720`, not `<= 720`, so at exactly 720px wide the element drops its phone
-  value while `base.css`'s own `@media (max-width: 720px)` block keeps one.
+- Reach for the breakpoint by name: `media.phone` and `media.desktop` in
+  `ui/tokens.stylex.ts`. Do not write the query again in a component.
 - Match the surrounding surface before adding visual emphasis. Accent colors,
   raised surfaces, shadows, and animation should communicate meaning, not make
   a new feature louder than its neighbors.
-- Add rules to `styles/base.css` only when they are truly global or
-  theme-level — tokens, resets, platform chrome, and the keyframes and
-  `@property` registrations that have no element to hang a utility on. Never
-  add to `styles/legacy.css`: it is empty on purpose. Component styling belongs
-  with the component, as utilities or a primitive in `ui/`.
+- Add a rule to `styles/` only when StyleX cannot express it (see Styling).
+  Component styling, platform chrome, keyframes and string-built markup
+  belong with the component, in StyleX or a primitive in `ui/`.
 
 ## Interaction and accessibility
 
@@ -227,9 +258,11 @@ layout from regressing once it exists.
   reload.
 - Keep state close to where it is used. Do not add a new context, store, or
   abstraction for state that belongs to one component tree.
-- Run `bun run typecheck` and the relevant `bun test` targets after code
-  changes. For visible changes, capture the real page at both 1440x900 and
-  390x844 with `scripts/capture-ui.ts` and look at each, then exercise
-  keyboard interaction, loading, empty, and error states that the change
-  affects. The phone capture is the one that catches what reasoning about the
-  classes does not.
+- Run `bun run typecheck`, `bun scripts/ui-audit.ts`, and the relevant
+  `bun test` targets after code changes. For visible changes, capture desktop
+  (1440x900) and phone (390x844) in both dark and light themes with
+  `.agents/skills/verify-opensession/` (`visual-check`) against your isolated
+  checkout, open every PNG, and critique it against
+  `.agents/skills/opensession-ui/SKILL.md`. Exercise keyboard interaction,
+  loading, empty, and error states that the change affects. The phone and
+  light-mode captures catch what reasoning about classes does not.

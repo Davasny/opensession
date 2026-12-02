@@ -2,6 +2,7 @@ import {
   sessionSpeed,
   type SessionSpeed,
 } from "@tellahq/opensession-protocol/session";
+import { noticeText } from "@tellahq/opensession-protocol/notices";
 import { canJoinCreateWorkspace } from "../shared/session-create-workspace";
 /**
  * Session creation — the ONE create path shared by the web UI and the
@@ -56,7 +57,7 @@ import { getAccountById } from "./claude-accounts";
 import { getCodexAccountById } from "./codex-accounts";
 import { getXaiAccountById } from "./xai-accounts";
 import { buildForkHandoffNote } from "./fork-handoff";
-import { ensureGeneratedTitle } from "./generated-titles";
+import { ensureGeneratedTitle, settleGeneratedTitle } from "./generated-titles";
 import { nameKnownSessionReferencesForTitle } from "./session-reference-title";
 import { onSessionIdle as onHumanAsksSessionIdle } from "./human-asks";
 import {
@@ -68,6 +69,7 @@ import {
   accountProviderForModel,
   interactiveFallbackModel,
   modelLabel,
+  switchReasonLabel,
   providerFor,
   resolveModel,
 } from "./models";
@@ -75,7 +77,10 @@ import {
   resolveCreateSubscriptionPolicy,
   type SubscriptionPolicy,
 } from "./fixed-subscription";
-import { configuredInteractiveDefaultModel } from "./model-catalog";
+import {
+  configuredInteractiveDefaultModel,
+  configuredModelProviders,
+} from "./model-catalog";
 import { notifyMentions } from "./mentions";
 import { newSessionId } from "./paths";
 import { enablesPstackMode, PSTACK_MODE_NOTE } from "./pstack-mode";
@@ -100,6 +105,7 @@ import {
   promptDispatches,
   promptQueues,
 } from "./queue-state";
+import { notePromptDelivered } from "./session-feed";
 import type { StagedAttachment } from "./prompt-attachments";
 import { type ImageInput, shouldPersistModelSwitch } from "./run-events";
 import {
@@ -449,7 +455,7 @@ export interface ResolvedCreate {
   effort?: string;
   autoFallback?: boolean;
   fastMode?: boolean;
-  speed?: SessionSpeed; // unset falls back to fastMode; "ultrafast" needs GPT-6 Astra and a Pro $500 login
+  speed?: SessionSpeed; // unset falls back to fastMode; "ultrafast" needs Astra or Sol and a Pro $500 login
   /** Pstack mode from the palette toggle; `/pstack <task>` as the opening prompt also enables it. */
   pstackMode?: boolean;
   /** Coordinator mode from the palette toggle (coordinator.ts). */
@@ -605,9 +611,11 @@ async function attachCreateRepos(
     } catch (e) {
       io.emit({
         type: "notice",
-        message: `Couldn't add ${repoId} to this session: ${
-          e instanceof Error ? e.message : String(e)
-        }. The other repos are ready; add this one from the repo menu when it is.`,
+        message: noticeText(
+          `Couldn't add ${repoId}`,
+          `${e instanceof Error ? e.message : String(e)}. Add it from the repo menu later.`,
+        ),
+        tone: "warn",
       });
     }
   }
@@ -845,7 +853,7 @@ function createdSessionFileDefaults(spec: ResolvedCreate): NativeSessionFile {
   };
 }
 
-// The viewer shows "Setting up workspace" and queues sends while any of this
+// The viewer holds the opening message and later sends while any of this
 // environment work is still ahead of the opening turn.
 function creationPreparesEnvironment(spec: ResolvedCreate): boolean {
   return (
@@ -862,11 +870,16 @@ async function appendOpeningPromptLine(
   openingPromptEntryId: string,
 ): Promise<void> {
   const displayPrompt = spec.displayPrompt ?? spec.titlePrompt;
-  if (!displayPrompt.trim() && !spec.images?.length) return;
+  const attachments = spec.attachments ?? [];
+  if (!displayPrompt.trim() && !spec.images?.length && !attachments.length)
+    return;
   await storeAppendUserLineEarly(
     spec.id,
     transcriptLineUser(
-      displayPrompt,
+      // The uploads note is how the transcript knows the attached files
+      // (jsonl-parser attachUploads): without it a session whose opening
+      // turn never starts, or has not yet, shows its prompt without them.
+      withUploadsNote(displayPrompt, attachments),
       openingPromptEntryId,
       spec.createdAt,
       spec.images,
@@ -923,7 +936,11 @@ async function reportSetupFailure(
   await recordRunOutcome(sessionId, `Session setup failed: ${message}`);
   io.emit({ type: "error", message });
   io.emit({ type: "stream_done" });
-  io.emit({ type: "notice", message: `Session setup failed: ${message}` });
+  io.emit({
+    type: "notice",
+    message: noticeText("Session setup failed", message),
+    tone: "error",
+  });
   io.emit({ type: "session_status", isRunning: false });
 }
 
@@ -1782,7 +1799,8 @@ export async function openCreatedSession(
       releaseOpeningTurn = await acquireOpeningTurn((ahead) =>
         io.emit({
           type: "notice",
-          message: `Waiting for a free start slot (position ${ahead + 1} in queue).`,
+          message: `Waiting to start · ${ahead + 1} in line`,
+          tone: "info",
         }),
       );
 
@@ -1792,16 +1810,11 @@ export async function openCreatedSession(
       // reader the workspace was up while it was still being assembled.
       if ((spec.needsWorktree && spec.materializeWorktree) || pendingAttach) {
         try {
-          if (spec.needsWorktree && spec.materializeWorktree) {
+          // Deps install runs in the background (worktree.ts). Setup is
+          // plumbing, so it never becomes a line in the chat: the
+          // workspace_status frame below is the only signal viewers need.
+          if (spec.needsWorktree && spec.materializeWorktree)
             await spec.materializeWorktree();
-            // Deps install runs in the background (worktree.ts) — say
-            // so, since builds/tests may not be ready for a beat.
-            io.emit({
-              type: "notice",
-              message:
-                "Workspace ready — installing dependencies in the background.",
-            });
-          }
           if (pendingAttach)
             attachedRepoIds = await attachCreateRepos(
               bksId,
@@ -1823,6 +1836,7 @@ export async function openCreatedSession(
         spec.user,
         [...spec.memoryRepoIds, ...attachedRepoIds],
         bksId,
+        !!spec.sandboxProvider || !!spec.runnerTarget,
       );
       const openingPromptForRun = retrievedMemory
         ? `${retrievedMemory}\n\n${spec.openingPrompt}`
@@ -2013,7 +2027,7 @@ export async function openCreatedSession(
         ? {}
         : spec.plainDiscussionId
           ? plainDiscussionSessionMcp(bksId, spec.plainDiscussionId)
-          : interactiveMcpServers(spec.user, bksId);
+          : interactiveMcpServers(spec.user, bksId, undefined, spec.mode);
       const openingDeniedTools = automationChild
         ? (await import("./automations")).automationDeniedTools()
         : spec.plainDiscussionId
@@ -2099,6 +2113,7 @@ export async function openCreatedSession(
               aws: openingTrust.aws,
               author: commitAuthorFor(spec.user, spec.createdBy),
               user: openingTrust.user,
+              automationAccounts: automationChild || undefined,
               journalKind: automationChild ? "automation" : "create",
               trustProfile: openingTrust.trustProfile,
               onAskUser: automationChild ? undefined : makeAskHandler(bksId),
@@ -2116,6 +2131,7 @@ export async function openCreatedSession(
         // too, including context-only steers that transcript parsing hides.
         if (event.type === "steer_delivered" && event.steerId) {
           await acknowledgeSteerDelivery(bksId, event.steerId);
+          notePromptDelivered(bksId, event.steerId);
         }
         slackProgress?.event(event);
         if (event.type === "init") {
@@ -2170,7 +2186,8 @@ export async function openCreatedSession(
             } else {
               io.emit({
                 type: "notice",
-                message: `${modelLabel(event.fromModel)} ${event.switchReason || "fell back"} — using ${modelLabel(to)} for this turn only.`,
+                message: `Using ${modelLabel(to)} this turn · ${modelLabel(event.fromModel)} ${switchReasonLabel(event.switchReason)}`,
+                tone: "warn",
               });
             }
           }
@@ -2180,6 +2197,11 @@ export async function openCreatedSession(
           finalReply.text(event.text);
           io.emit({ type: "stream_text", text: event.text });
         }
+        if (event.type === "activity")
+          io.emit({
+            type: "stream_activity",
+            activity: event.activity ?? null,
+          });
         if (event.type === "tool_use") {
           toolUseCount++;
           finalReply.toolUse();
@@ -2296,6 +2318,19 @@ export async function openCreatedSession(
       endedWithError: !!runFailure,
       runFailure,
     });
+    // The first reply names what a vague opening prompt only pointed at, so
+    // the title gets one more look now (generated-titles.ts).
+    if (!runFailure && finalReply.value.trim())
+      void nameKnownSessionReferencesForTitle(spec.titlePrompt)
+        .then((request) =>
+          settleGeneratedTitle(bksId, request, finalReply.value, {
+            user: spec.user,
+          }),
+        )
+        .then((t) => {
+          if (t) return publishSessionChange(bksId);
+        })
+        .catch(() => {});
     if (spec.finish === "auto-continue-guard") {
       // An opening turn announce-then-stops exactly like a later one, and
       // this path bypasses runSessionPromptInner — so run the shared guard
@@ -2609,7 +2644,12 @@ export async function handleCreateSessionMessage(
   const model = forkSource
     ? forkSource.model
     : (msg.model ? resolveModel(String(msg.model))?.id : undefined) ||
-      configuredInteractiveDefaultModel();
+      configuredInteractiveDefaultModel(
+        configuredModelProviders(
+          typeof user === "string" ? user : undefined,
+          ws.data?.authLogin || undefined,
+        ),
+      );
   // Reasoning effort from the New-session palette (forks inherit).
   const createEffort = forkSource
     ? forkSource.effort
@@ -3204,6 +3244,29 @@ export async function handleCreateSessionMessage(
       const foldersNote = localFoldersContextNote(bksId, user);
       if (foldersNote)
         openingPrompt = `${wrapContext(foldersNote, "local-folders-note")}\n\n${openingPrompt}`;
+    }
+    // Joining an existing workspace: list its other sessions, the same
+    // first-turn note runSessionPromptInner gives a prompt-less tab
+    // (workspace-siblings.ts). A fork already carries its source's handoff.
+    if (
+      !ws.data.authAutomation &&
+      workspace &&
+      !createdWorkspaceNow &&
+      !forkSource
+    ) {
+      try {
+        const { workspaceSiblingsNoteFor } =
+          await import("./workspace-siblings");
+        const siblingsNote = await workspaceSiblingsNoteFor({
+          id: bksId,
+          workspaceId: workspace.id,
+          workspaceName: workspace.name,
+        });
+        if (siblingsNote)
+          openingPrompt = `${wrapContext(siblingsNote, "workspace-siblings")}\n\n${openingPrompt}`;
+      } catch (e) {
+        console.error("[create_session] workspace siblings note failed:", e);
+      }
     }
     // Session opened from the Support view: link it to its Plain
     // thread (conversation tab + the sidebar's ticket→session

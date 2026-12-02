@@ -7,6 +7,7 @@ import type { useWorkspacePanes } from "../hooks/useWorkspacePanes";
 import { renameSessionApi } from "../lib/api";
 import type { Route } from "../lib/app-route";
 import type { UnifiedSession, Workspace } from "../lib/types";
+import { sessionPrRefs } from "../lib/session-prs";
 import { viewTabKind } from "../lib/workspace-pane-tabs";
 import { SessionPaneProviders } from "./SessionPaneProviders";
 import { SessionViewer } from "./SessionViewer";
@@ -18,6 +19,8 @@ interface AppSessionPaneProps {
     socket: ReturnType<typeof useWebSocket>;
     focused: boolean;
     splitMode: boolean;
+    /** A split column with the other column beside it (not Focus pane). */
+    sharesPane: boolean;
     requestedSurfaceId?: string;
   };
   pending: {
@@ -46,7 +49,7 @@ interface AppSessionPaneProps {
   portals: {
     topbarEl: HTMLElement | null;
     headerActionsEl: HTMLElement | null;
-    headerModelEl: HTMLElement | null;
+    headerStatusEl: HTMLElement | null;
     headerRepoEl: HTMLElement | null;
     rightPanelEl: HTMLElement | null;
   };
@@ -114,7 +117,14 @@ interface AppSessionPaneProps {
 }
 
 export function AppSessionPane({
-  surface: { viewerSession, socket, focused, splitMode, requestedSurfaceId },
+  surface: {
+    viewerSession,
+    socket,
+    focused,
+    splitMode,
+    sharesPane,
+    requestedSurfaceId,
+  },
   pending: { route, nextChatAvailable, pendingSessionId, pendingNewWorkspace },
   data: {
     pendingInitialPrompts,
@@ -127,7 +137,7 @@ export function AppSessionPane({
   portals: {
     topbarEl,
     headerActionsEl,
-    headerModelEl,
+    headerStatusEl,
     headerRepoEl,
     rightPanelEl,
   },
@@ -187,6 +197,7 @@ export function AppSessionPane({
     <SessionPaneProviders
       key={viewerSession.id}
       repo={viewerSession.repo}
+      prs={sessionPrRefs(viewerSession)}
       socket={sessionSocket}
       pendingCreation={pendingSocket}
     >
@@ -232,8 +243,12 @@ export function AppSessionPane({
             route.id === pendingSessionId,
           initialPending: pendingInitialPrompts[viewerSession.id],
           onArchive: () => {
-            if (focused) sidebarRef.current?.archiveSelected();
-            else closeSession(viewerSession);
+            // The sidebar picks what opens next, but only for a session it
+            // lists. Any other one still archives, the way closing its tab
+            // does, rather than the button doing nothing.
+            if (focused && sidebarRef.current?.archiveSession(viewerSession.id))
+              return;
+            closeSession(viewerSession);
           },
           onArchived: () => {
             // Only fires when the viewer archived on its own — with onArchive
@@ -257,9 +272,10 @@ export function AppSessionPane({
           focused,
           hideHeader: splitMode && !focused,
           hideRightPanel: splitMode && !focused,
+          sharesPane,
           topbarEl: focused ? topbarEl : null,
           headerActionsEl: focused ? headerActionsEl : null,
-          headerModelEl: focused ? headerModelEl : null,
+          headerStatusEl: focused ? headerStatusEl : null,
           headerRepoEl: focused ? headerRepoEl : null,
           rightPanelEl: focused ? rightPanelEl : null,
         }}
@@ -356,14 +372,6 @@ export function AppSessionPane({
                   : null;
               })()
             : null,
-          workerSessions: sessions
-            .filter((session) => session.parentSessionId === viewerSession.id)
-            .map((session) => ({
-              id: session.id,
-              title: session.title,
-              model: session.model,
-              isRunning: session.isRunning,
-            })),
         }}
       />
     </SessionPaneProviders>

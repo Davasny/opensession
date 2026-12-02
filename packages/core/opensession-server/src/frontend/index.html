@@ -50,13 +50,17 @@
                 : "dark";
           var h = document.documentElement;
           h.setAttribute("data-theme", eff);
+          if (
+            localStorage.getItem("opensession-diff-palette") === "colorblind"
+          ) {
+            h.setAttribute("data-diff-palette", "colorblind");
+          }
           var accent = localStorage.getItem("opensession-accent");
           // Accents whose colour was retired; keep in sync with RETIRED_THEMES in
           // lib/accent-theme.ts, which is what runs once the bundle is up.
           var retired = {
             gold: "lime",
             purple: "coral",
-            pink: "coral",
             brown: "orange",
             teal: "sky",
           };
@@ -67,9 +71,11 @@
           var accents = [
             "sky",
             "indigo",
+            "pink",
             "coral",
             "orange",
             "lime",
+            "chartreuse",
             "green",
             "mono",
           ];
@@ -78,6 +84,15 @@
             accents.indexOf(accent) >= 0 ? accent : "sky",
           );
           h.style.colorScheme = eff;
+          // Style, per person: Glass unless set to Plain ("off"), Calm
+          // ("calm") is Glass without the shine; mirrors lib/glass-pref.ts.
+          var who =
+            localStorage.getItem("opensession-user") ||
+            localStorage.getItem("backstage-user") ||
+            "Anonymous";
+          var look = localStorage.getItem("opensession-glass:" + who);
+          if (look !== "off") h.setAttribute("data-material", "glass");
+          if (look === "calm") h.setAttribute("data-calm", "");
           var m = document.querySelector('meta[name="theme-color"]');
           // --bg-raised (sidebar + WCO titlebar surface): the desktop PWA paints
           // the window-controls caption band with theme-color, so match the
@@ -117,17 +132,18 @@
         );
         add("manifest", prefix + "/manifest.webmanifest");
 
-        // Tailwind utilities. The production builder appends its own hashed
-        // tailwind-<hash>.css just before the head close tag — AFTER this script runs,
-        // so the check waits for the parsed document. No such link means Bun's
-        // HMR dev server is serving this page (OPENSESSION_DEV=1), and Bun can't
-        // compile Tailwind: pull the sheet the server compiles for dev instead.
-        // Without it a dev/demo instance renders with no utilities at all.
+        // StyleX. The production builder appends its hashed global-<hash>.css
+        // (base CSS, then the StyleX rules) just before the head close tag —
+        // AFTER this script runs, so the check waits for the parsed document.
+        // No such link means Bun's HMR dev server is serving this page
+        // (OPENSESSION_DEV=1): pull the StyleX sheet its plugin writes.
+        // Without it a dev/demo instance renders with no component styles.
         document.addEventListener("DOMContentLoaded", function () {
           if (
-            !document.querySelector('link[rel="stylesheet"][href*="tailwind-"]')
-          )
-            add("stylesheet", prefix + "/tailwind.css");
+            !document.querySelector('link[rel="stylesheet"][href*="global-"]')
+          ) {
+            add("stylesheet", prefix + "/stylex.css");
+          }
         });
 
         // The desktop workspace shell follows the host OS's window language.
@@ -330,6 +346,12 @@
         if (window.os1 && window.os1.materialBackdrop === true)
           document.documentElement.classList.add("material-backdrop");
 
+        // Shells that can move their traffic lights onto the web app's row
+        // let the new layout use its shorter row there too (app-shell-classes,
+        // NEW_LAYOUT_ROW_HEIGHT); older ones keep the 48px row the lights fit.
+        if (window.os1 && typeof window.os1.setTitlebarHeight === "function")
+          document.documentElement.classList.add("titlebar-follows-row");
+
         // Window Controls Overlay detection → `html.wco` (drives the titlebar
         // band + drag region in base.css). JS instead of the display-mode
         // media query because Electron (the Open Session desktop shell) exposes the WCO
@@ -381,7 +403,7 @@
             s[2] +
             ") and (orientation: portrait)";
           l.href =
-            prefix + "/splash/apple-splash-" + s[3] + "-" + s[4] + ".png?v=2";
+            prefix + "/splash/apple-splash-" + s[3] + "-" + s[4] + ".png?v=4";
           document.head.appendChild(l);
         });
       })();
@@ -415,7 +437,6 @@
         flex-direction: column;
         align-items: center;
         justify-content: center;
-        gap: 18px;
         background: radial-gradient(
           120% 90% at 50% 35%,
           #262626 0%,
@@ -424,65 +445,66 @@
         opacity: 1;
         transition: opacity 0.35s ease;
       }
+      /* Under Glass the launch page is the chrome the app opens onto: the
+       sidebar's tint and grain (styles/base-material.css, linked in the head
+       of the built page). The fallback is the plain page above, for the dev
+       server, which links that sheet only once the document has parsed. */
+      html[data-material="glass"] #splash {
+        background-image:
+          var(--glass-grain, none),
+          var(
+            --glass-chrome,
+            radial-gradient(120% 90% at 50% 35%, #262626 0%, #1b1b1b 70%)
+          );
+      }
+      html[data-material="glass"][data-theme="light"] #splash {
+        background-image:
+          var(--glass-grain, none),
+          var(
+            --glass-chrome,
+            radial-gradient(120% 90% at 50% 35%, #ffffff 0%, #f3f1ee 70%)
+          );
+      }
       #splash.splash-hide {
         opacity: 0;
         pointer-events: none;
       }
       .splash-logo {
+        position: relative;
         display: inline-flex;
         align-items: center;
         justify-content: center;
-        width: 76px;
-        height: 76px;
+        width: 88px;
+        height: 88px;
         animation: splash-pulse 1.6s ease-in-out infinite;
       }
       .splash-logo img {
         display: block;
-        width: 76px;
-        height: 76px;
+        width: 88px;
+        height: 88px;
       }
-      /* ui/page-loader wears this same wave for regions inside the app that have
-       not arrived yet. The shell cannot import the bundle's CSS, so it keeps
-       its own copy; the bars are sized against the 76px logo here and against a
-       label there, but the CADENCE is the shared part — 1s, 0.6→1, 0.15s
-       apart. Change one and change the other, or the app opens at one rate and
-       loads at another. */
-      .splash-bars {
-        display: flex;
-        align-items: center;
-        gap: 5px;
-        height: 14px;
+      /* The bubble mark (the script after #splash): the same icon drawn by a
+       shader as a jelly bubble, with room around it for the ripple. Its
+       first frame is the plain icon, so swapping it in for the img is
+       invisible and the launch images from scripts/gen-splash.py still match. */
+      .splash-depth {
+        position: absolute;
+        left: 50%;
+        top: 50%;
+        width: 320px;
+        height: 320px;
+        margin: -160px 0 0 -160px;
+        pointer-events: none;
+        visibility: hidden;
       }
-      .splash-bars span {
-        width: 4px;
-        border-radius: 2px;
-        background: currentColor;
-        animation: splash-bar 1s ease-in-out infinite;
+      .splash-sunk .splash-logo {
+        animation: none;
       }
-      .splash-bars span:nth-child(1) {
-        height: 6px;
-        opacity: 0.4;
-        animation-delay: 0s;
+      .splash-sunk .splash-logo img {
+        visibility: hidden;
       }
-      .splash-bars span:nth-child(2) {
-        height: 10px;
-        opacity: 0.7;
-        animation-delay: 0.15s;
-      }
-      .splash-bars span:nth-child(3) {
-        height: 14px;
-        opacity: 1;
-        animation-delay: 0.3s;
-      }
-      .splash-bars span:nth-child(4) {
-        height: 10px;
-        opacity: 0.7;
-        animation-delay: 0.45s;
-      }
-      .splash-bars span:nth-child(5) {
-        height: 6px;
-        opacity: 0.4;
-        animation-delay: 0.6s;
+      .splash-sunk .splash-depth {
+        visibility: visible;
       }
       @keyframes splash-pulse {
         0%,
@@ -493,18 +515,8 @@
           transform: scale(1.04);
         }
       }
-      @keyframes splash-bar {
-        0%,
-        100% {
-          transform: scaleY(0.6);
-        }
-        50% {
-          transform: scaleY(1);
-        }
-      }
       @media (prefers-reduced-motion: reduce) {
-        .splash-logo,
-        .splash-bars span {
+        .splash-logo {
           animation: none;
         }
       }
@@ -513,12 +525,254 @@
   <body>
     <div id="splash">
       <span class="splash-logo"
-        ><img src="/mac-app-icon.png?v=7" alt=""
-      /></span>
-      <span class="splash-bars"
-        ><span></span><span></span><span></span><span></span><span></span
+        ><img src="/mac-app-icon.png?v=7" alt="" /><canvas
+          class="splash-depth"
+          aria-hidden="true"
+        ></canvas
       ></span>
     </div>
+    <script>
+      // The launch mark as a jelly bubble. One fragment shader opens on the
+      // icon the img was showing and inflates it, with a little boing, into a
+      // glossy bubble in the accent's colour: the light half of the S is the
+      // pale glyph, the dark half the coloured jelly. It rests on the page
+      // with a soft shadow under it and sends one ripple across the page
+      // every beat. Only the bubble, its shadow and the ripple are drawn; the
+      // page behind is #splash's own, the Glass chrome when Glass is on.
+      //
+      // Plain script on purpose: it has to run before the bundle parses. It
+      // draws only while #splash is in the document; without WebGL 2, or if the
+      // context is lost, the plain img stays. Reduced motion gets one still
+      // frame of the bubble.
+      (function () {
+        var splash = document.getElementById("splash");
+        var img = splash && splash.querySelector(".splash-logo img");
+        var canvas = splash && splash.querySelector(".splash-depth");
+        if (!img || !canvas) return;
+        var gl;
+        try {
+          gl = canvas.getContext("webgl2", {
+            alpha: true,
+            premultipliedAlpha: true,
+            antialias: false,
+            powerPreference: "low-power",
+          });
+        } catch (e) {}
+        if (!gl) return;
+        var still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+        var fs = [
+          "#version 300 es",
+          "precision highp float;",
+          "in vec2 v;",
+          "out vec4 o;",
+          "uniform sampler2D uTex;",
+          "uniform float uTime, uIntro, uLight, uOver;",
+          "uniform vec3 uC1, uC2, uC3;",
+          // The icon's squircle (a superellipse, n = 5), in icon units: the
+          // 88px box is -0.5..0.5. Roughly a distance.
+          "float sq(vec2 p) {",
+          "  vec2 a = abs(p) / 0.4;",
+          "  return (pow(pow(a.x, 5.0) + pow(a.y, 5.0), 0.2) - 1.0) * 0.34;",
+          "}",
+          // Where the S divides the light half from the dark one: x as a
+          // function of y, fitted to the artwork to within a pixel, and the
+          // signed distance to it (positive on the dark side).
+          "float seamX(float y) {",
+          "  y = clamp(y, -0.4, 0.4);",
+          "  return ((((((-82.9076 * y - 1.4411) * y + 24.7971) * y + 4.8378) * y - 2.5821) * y - 0.7953) * y + 0.0935);",
+          "}",
+          "float sdS(vec2 p) {",
+          "  float d = (seamX(p.y + 0.002) - seamX(p.y - 0.002)) / 0.004;",
+          "  return (p.x - seamX(p.y)) / sqrt(1.0 + d * d);",
+          "}",
+          // The outline rounds from the icon's squircle into a ball as it
+          // inflates.
+          "float K;",
+          "float shape(vec2 q) { return mix(sq(q), length(q) - 0.42, K); }",
+          // One round wave per 2.4s beat, leaving the bubble and fading out.
+          "float ripple(float r, float t) {",
+          "  float beat = fract(t / 2.4);",
+          "  float y = (r - 0.02 - beat * 0.5) / 0.08;",
+          "  return sin(y * 4.4) * exp(-y * y) * (1.0 - beat) * smoothstep(0.0, 0.06, r);",
+          "}",
+          "void main() {",
+          "  vec2 p = v * uOver * 0.5;",
+          "  float t = uTime;",
+          "  K = uIntro * uIntro * (3.0 - 2.0 * uIntro);",
+          // Inflate with a jelly boing, squashing on the floor, then breathe.
+          "  float boing = exp(-t * 2.8) * sin(t * 11.0) * smoothstep(0.0, 0.04, t);",
+          "  float s = (0.1 * boing + 0.014 * sin(t * 2.2)) * K;",
+          "  vec2 q = vec2(p.x / (1.0 + s), (p.y + 0.42) / (1.0 - s) - 0.42);",
+          "  float sd = shape(q);",
+          "  float w = fwidth(sd) * 0.8;",
+          "  float inside = smoothstep(w, -w, sd);",
+          // The mark inside, a touch smaller under the jelly. A plain scale,
+          // so the S stays one smooth curve right into the rim.
+          "  vec2 c = q * mix(1.0, 0.9, K);",
+          "  float ws = fwidth(c.x) * 1.2;",
+          "  float dark = smoothstep(-ws, ws, sdS(c));",
+          "  vec2 u = q / 0.42;",
+          // 0 at the rim, 1 a little inside it: how far round the ball is.
+          "  float x = clamp(-sd / 0.42, 0.0, 1.0);",
+          "  float edge = pow(1.0 - x, 3.0);",
+          "  vec3 body = mix(uC2, uC3, pow(1.0 - x, 1.4) * smoothstep(-0.5, 0.4, u.y));",
+          "  body = mix(body, uC1, smoothstep(0.0, -0.9, u.y) * pow(1.0 - x, 2.0) * 0.9);",
+          // The pale half turns away from the light toward the rim too, in a
+          // tint of the bubble rather than grey, so both halves read as one
+          // ball.
+          "  vec3 glyph = mix(vec3(1.0), uC1, 0.18) * mix(1.0, 0.9, smoothstep(0.4, -0.6, u.y));",
+          "  glyph = mix(glyph, glyph * mix(vec3(0.8), uC1, 0.35), edge * smoothstep(-0.7, 0.5, u.y));",
+          "  float drop = exp(-pow((sdS(c) - 0.014) / 0.012, 2.0)) * 0.35 * smoothstep(0.0, 0.3, x);",
+          "  vec3 jelly = mix(glyph, body * (1.0 - drop), dark);",
+          // Gloss: a soft cap set in from the top of the rim, and light
+          // pooling along the bottom.
+          "  float cap = length((u - vec2(0.0, 0.44)) / vec2(0.68, 0.38));",
+          "  jelly = mix(jelly, vec3(1.0), smoothstep(1.0, 0.82, cap) * mix(0.78, 0.04, smoothstep(0.82, 0.1, u.y)));",
+          "  jelly = mix(jelly, mix(uC1, vec3(1.0), 0.5), exp(-pow((sd + 0.02) / 0.016, 2.0)) * smoothstep(0.1, -0.6, u.y) * 0.5);",
+          // Under it, on the page: a soft shadow cast down and widened, a
+          // tight occlusion where it rests, and a little of its colour.
+          "  float fade = smoothstep(1.7, 0.6, length(p));",
+          "  float r = max(sd, 0.0);",
+          // The cast shadow is an ellipse under the bubble's lower half, so
+          // none of it rings the top.
+          "  vec2 sp = (q - vec2(0.0, -0.09)) * vec2(1.0, 1.4);",
+          "  float fall = 1.0 - smoothstep(-0.12, 0.14, length(sp) - 0.36);",
+          "  float rest = exp(-r / 0.022) * smoothstep(0.25, -0.55, u.y);",
+          "  float shade = fall * mix(0.34, 0.15, uLight) + rest * mix(0.28, 0.1, uLight);",
+          "  float glow = exp(-r / 0.08) * smoothstep(0.2, -0.7, u.y) * mix(0.16, 0.09, uLight);",
+          "  float rr = ripple(r, t) * fade;",
+          "  float lit = max(rr, 0.0) * mix(0.07, 0.25, uLight);",
+          "  float dip = max(-rr, 0.0) * mix(0.1, 0.035, uLight);",
+          "  vec4 acc = vec4(0.0, 0.0, 0.0, shade);",
+          "  acc = vec4(uC2 * glow, glow) + (1.0 - glow) * acc;",
+          "  acc = vec4(0.0, 0.0, 0.0, dip) + (1.0 - dip) * acc;",
+          "  acc = vec4(vec3(lit), lit) + (1.0 - lit) * acc;",
+          "  acc = vec4(jelly * inside, inside) + (1.0 - inside) * acc;",
+          // It opens on the icon the img was showing and inflates.
+          "  vec4 icon = texture(uTex, vec2(p.x + 0.5, 0.5 - p.y));",
+          "  o = mix(icon, acc, smoothstep(0.0, 0.5, K));",
+          "}",
+        ].join("\n");
+        var vs =
+          "#version 300 es\nin vec2 a;\nout vec2 v;\nvoid main() { v = a; gl_Position = vec4(a, 0.0, 1.0); }";
+        var shader = function (type, src) {
+          var s = gl.createShader(type);
+          gl.shaderSource(s, src);
+          gl.compileShader(s);
+          return s;
+        };
+        var prog = gl.createProgram();
+        gl.attachShader(prog, shader(gl.VERTEX_SHADER, vs));
+        gl.attachShader(prog, shader(gl.FRAGMENT_SHADER, fs));
+        gl.bindAttribLocation(prog, 0, "a");
+        gl.linkProgram(prog);
+        if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) return;
+        gl.useProgram(prog);
+        gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+        gl.bufferData(
+          gl.ARRAY_BUFFER,
+          new Float32Array([-1, -1, 3, -1, -1, 3]),
+          gl.STATIC_DRAW,
+        );
+        gl.enableVertexAttribArray(0);
+        gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+        var at = function (name) {
+          return gl.getUniformLocation(prog, name);
+        };
+        var uTime = at("uTime");
+        var uIntro = at("uIntro");
+        var uLight = at("uLight");
+        var uOver = at("uOver");
+        // The bubble's colours, from the accent: a light that pools at its
+        // foot, the body, and the deep edge. Black, the accent with no hue,
+        // is a graphite bubble.
+        var accent = [0.25, 0.82, 0.93];
+        var probe = document.createElement("span");
+        probe.style.color = "var(--accent)";
+        splash.appendChild(probe);
+        var rgb = (getComputedStyle(probe).color.match(/[\d.]+/g) || []).map(
+          Number,
+        );
+        probe.remove();
+        if (rgb.length >= 3)
+          accent = (
+            rgb[0] > 1 || rgb[1] > 1 || rgb[2] > 1
+              ? rgb.map(function (x) {
+                  return x / 255;
+                })
+              : rgb
+          ).slice(0, 3);
+        var mixTo = function (col, to, k) {
+          return col.map(function (x) {
+            return x + (to - x) * k;
+          });
+        };
+        var tones =
+          document.documentElement.getAttribute("data-accent") === "mono"
+            ? [
+                [0.92, 0.92, 0.92],
+                [0.42, 0.42, 0.43],
+                [0.2, 0.2, 0.21],
+              ]
+            : [mixTo(accent, 1, 0.55), accent, mixTo(accent, 0, 0.32)];
+        gl.uniform3fv(at("uC1"), tones[0]);
+        gl.uniform3fv(at("uC2"), tones[1]);
+        gl.uniform3fv(at("uC3"), tones[2]);
+        var lost = false;
+        canvas.addEventListener("webglcontextlost", function () {
+          lost = true;
+          splash.classList.remove("splash-sunk");
+        });
+        var start = function () {
+          if (lost || !img.naturalWidth) return;
+          gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+          gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+          gl.texImage2D(
+            gl.TEXTURE_2D,
+            0,
+            gl.RGBA,
+            gl.RGBA,
+            gl.UNSIGNED_BYTE,
+            img,
+          );
+          gl.generateMipmap(gl.TEXTURE_2D);
+          gl.texParameteri(
+            gl.TEXTURE_2D,
+            gl.TEXTURE_MIN_FILTER,
+            gl.LINEAR_MIPMAP_LINEAR,
+          );
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+          var t0 = 0;
+          var frame = function (now) {
+            if (lost || !splash.isConnected) return;
+            if (!t0) t0 = now;
+            var css = canvas.clientWidth || 320;
+            var size = Math.round(css * Math.min(devicePixelRatio || 1, 3));
+            if (canvas.width !== size) canvas.width = canvas.height = size;
+            gl.viewport(0, 0, size, size);
+            // It inflates over the first 0.6s, starting from the icon the
+            // img was showing.
+            var t = (now - t0) / 1000;
+            gl.uniform1f(uTime, still ? 1.8 : t);
+            gl.uniform1f(uIntro, still ? 1 : Math.min(1, t / 0.6));
+            gl.uniform1f(
+              uLight,
+              document.documentElement.getAttribute("data-theme") === "light"
+                ? 1
+                : 0,
+            );
+            gl.uniform1f(uOver, css / 88);
+            gl.drawArrays(gl.TRIANGLES, 0, 3);
+            splash.classList.add("splash-sunk");
+            if (!still) requestAnimationFrame(frame);
+          };
+          requestAnimationFrame(frame);
+        };
+        if (img.complete) start();
+        else img.addEventListener("load", start, { once: true });
+      })();
+    </script>
     <div id="root"></div>
     <script type="module" src="./App.tsx"></script>
   </body>

@@ -1,10 +1,17 @@
 import type { Dispatch, RefObject, SetStateAction } from "react";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { flushSync } from "react-dom";
 import { seedDuplicateTranscriptView } from "../components/session-viewer/transcript-cache";
 import { mutate as revalidateApiResources } from "swr";
 import type { SplitSide } from "../components/SessionSplit";
 import { SessionTabs } from "../components/SessionTabs";
+import { SplitTabRow } from "../components/SplitTabRow";
 import { getCurrentUser } from "../components/UserPicker";
 import type { ActiveViewTab } from "../lib/active-view-tab";
 import {
@@ -14,6 +21,7 @@ import {
   renameSessionApi,
   setSessionStatusApi,
 } from "../lib/api";
+import { ApiError } from "../lib/api/request";
 import type { Route } from "../lib/app-route";
 import { routePath } from "../lib/app-route";
 import { BASE_PATH } from "../lib/base";
@@ -24,6 +32,7 @@ import {
   newSessionSource,
   sessionNeverRan,
   workspaceSessionSeed,
+  reviewOnlyTabSource,
 } from "../lib/landing-session";
 import { setLane, type Lane } from "../lib/lanes";
 import { dedupeViewers, otherViewers } from "../lib/presence";
@@ -37,6 +46,7 @@ import {
 } from "../lib/asset-overlay-store";
 import { assetSuffix, sessionPath, workspacePanePath } from "../lib/share-link";
 import { matchesShortcut } from "../lib/shortcuts";
+import { fieldOwnsUndo, isEditableUndoTarget } from "../lib/undo";
 import { sidebarWorkspaceIdForSession } from "../lib/sidebar-workspaces";
 import {
   clearTabSplit,
@@ -44,10 +54,12 @@ import {
   resolveSplit,
   saveTabSplit,
   shouldShowTabStrip,
+  type TabStripPlacement,
   type ResolvedSplit,
   type TabSplit,
 } from "../lib/split-tabs";
 import { setTabColor } from "../lib/tab-colors";
+import { closeThreadTab, isThreadTab, useThreadTabs } from "../lib/thread-tabs";
 import { appendNewTabs, applyTabOrder, saveTabOrder } from "../lib/tab-order";
 import { copySessionTranscript } from "../lib/transcript-copy";
 import type { UnifiedSession, Workspace } from "../lib/types";
@@ -61,17 +73,16 @@ import {
 import type { useAppRoute } from "./useAppRoute";
 import type { useAppViewState } from "./useAppViewState";
 import { useArchiveUndo } from "./useArchiveUndo";
-import { useDeskFabPosition } from "./useDeskFabPosition";
 import { useRunningCloseConfirmation } from "./useRunningCloseConfirmation";
 import { useSessionLifecycle } from "./useSessionLifecycle";
 import type { useSessions } from "./useSessions";
 import { useWorkspaceArchive } from "./useWorkspaceArchive";
 import { useWorkspaceMutations } from "./useWorkspaceMutations";
 import type { useWorkspacePanes } from "./useWorkspacePanes";
+import { TAB_STRIP_SELECTOR } from "../lib/session-tab-classes";
 import { requestPanelBrowser, requestPortalPin } from "../lib/portal-pin";
 import {
   openSidePanelTab,
-  setSidePanelDock,
   setSidePanelDropHover,
   sidePanelHostOnScreen,
 } from "../lib/side-panel-store";
@@ -95,6 +106,7 @@ interface UseSessionTabsOptions {
     getCurrentRoute: ReturnType<typeof useAppRoute>["getCurrentRoute"];
     canonicalizePath: ReturnType<typeof useAppRoute>["canonicalizePath"];
     forgetLastSession: ReturnType<typeof useAppRoute>["forgetLastSession"];
+    forgetConversation: ReturnType<typeof useAppRoute>["forgetConversation"];
     goBack: () => void;
   };
   source: {
@@ -143,6 +155,7 @@ interface UseSessionTabsOptions {
     openPrefilledSession: ReturnType<
       typeof import("./useNewSessionPalette").useNewSessionPalette
     >["openPrefilledSession"];
+    hidePalette: () => void;
     showToast: (message: string) => void;
     dropStalePins: (sessions: UnifiedSession[]) => void;
   };
@@ -204,6 +217,7 @@ export function useSessionTabs({
     getCurrentRoute,
     canonicalizePath,
     forgetLastSession,
+    forgetConversation,
     goBack,
   } = routing;
   const {
@@ -234,8 +248,13 @@ export function useSessionTabs({
     copyLinkPathRef,
   } = pending;
   const { inject, patch, refresh, remove, unstick } = sessionStore;
-  const { refreshWorkspaces, openPrefilledSession, showToast, dropStalePins } =
-    actions;
+  const {
+    refreshWorkspaces,
+    openPrefilledSession,
+    hidePalette,
+    showToast,
+    dropStalePins,
+  } = actions;
   const {
     activeViewTab,
     setActiveViewTabState,
@@ -317,6 +336,10 @@ export function useSessionTabs({
     copyLinkPathRef.current = copyLinkPath;
   });
 
+  /** Threads someone opened as tabs (lib/thread-tabs). */
+  const threadTabs = useThreadTabs();
+  const takesTab = (s: UnifiedSession) =>
+    !s.parentSessionId || threadTabs.has(s.id);
   // Canonicalize the open session's URL to /workspace/<wsId>/session/<sessionId> once
   // its workspace is known (replaceState: same history depth, so Back and the
   // mobile page-stack are unaffected). Workspace-less sessions keep /session/<id>.
@@ -328,9 +351,12 @@ export function useSessionTabs({
     if (route.view !== "session" || !currentSession) return;
     // Remember the open session as its workspace's landing tab, so re-entering
     // the workspace (sidebar, bare /workspace/<id> URL) returns here. A worker
-    // session is not a tab (see `viewingWorker`), so it never becomes the
+    // session not opened as a thread tab is not a tab (see `viewingWorker`), so it never becomes the
     // workspace's landing spot — re-entering lands on the session that spawned it.
-    if (activeWorkspaceId && !currentSession.parentSessionId)
+    if (
+      activeWorkspaceId &&
+      (!currentSession.parentSessionId || threadTabs.has(currentSession.id))
+    )
       saveWorkspaceLastSession(activeWorkspaceId, route.id);
     const canonical =
       activeWorkspacePane ??
@@ -343,6 +369,7 @@ export function useSessionTabs({
   }, [
     route,
     currentSession,
+    threadTabs,
     activeWorkspaceId,
     activeWorkspacePane,
     openSubagentPath,
@@ -366,28 +393,37 @@ export function useSessionTabs({
    * entirely and the header breadcrumb (repo > session > worker) is what says
    * where you are and how to get back up.
    */
-  const viewingWorker = !!currentSession?.parentSessionId;
+  const viewingWorker = !!currentSession && !takesTab(currentSession);
+  // The list is the live slice. A session archived while it is open (a review
+  // run archives itself once its PR merges) drops out of it and stays on
+  // screen only as the hydrated copy, so `liveTab` alone never gave it the tab
+  // it promises and the strip showed no open tab.
+  const tabCandidates: UnifiedSession[] =
+    currentSession && !sessions.some((s) => s.id === currentSession.id)
+      ? [...sessions, currentSession]
+      : sessions;
   // The strip's natural order (createdAt asc), before any user reordering.
   const naturalSessions: UnifiedSession[] = activeWorkspaceId
-    ? sessions
+    ? tabCandidates
         .filter(
           (s) =>
             liveTab(s) &&
             !hiddenEmptySessionIds.has(s.id) &&
             s.workspaceId === activeWorkspaceId &&
-            // Workers never take a tab — they are reached from the header's
-            // worker menu and read as a level below their parent.
-            !s.parentSessionId,
+            // Workers take no tab unless someone opened one as a thread tab:
+            // otherwise they are reached from the header's worker menu and
+            // read as a level below their parent.
+            takesTab(s),
         )
         .sort(byCreated)
     : currentSession?.worktreeDir?.includes("/worktrees/")
-      ? sessions
+      ? tabCandidates
           .filter(
             (s) =>
               liveTab(s) &&
               !hiddenEmptySessionIds.has(s.id) &&
               s.worktreeDir === currentSession.worktreeDir &&
-              !s.parentSessionId,
+              takesTab(s),
           )
           .sort(byCreated)
       : currentSession
@@ -435,7 +471,7 @@ export function useSessionTabs({
             id: `home:${wsKey}`,
             label: "New session",
             active: true,
-            dotClass: null,
+            dotTone: null,
             closable: false,
           },
         ]
@@ -497,15 +533,21 @@ export function useSessionTabs({
   // either column of a split either. The split is kept, not cleared — going back
   // up to the parent restores it.
   const activeTabSplit = currentSession && !viewingWorker ? tabSplit : null;
-  const tabStripVisible = shouldShowTabStrip(
+  // Desktop draws the strip in the window row, attached to the sheet, and
+  // draws it for a single tab too: there the tab is the session's name.
+  const attachedTabs = !isPhone;
+  // A split keeps its tabs in the window row too, one strip over each column
+  // (SplitTabRow); the old layout's columns each carry a band of their own.
+  const tabStripVisible: TabStripPlacement = !shouldShowTabStrip(
     stripTabIds.length,
     !!activeTabSplit,
     !!viewingWorker,
-  );
-  const deskFabPosition = useDeskFabPosition(
-    !isPhone && !activeViewTabShown,
-    `${focusedTopTabId ?? ""}:${activeTabSplit?.rightActive ?? ""}:${activeTabSplit?.ratio ?? ""}`,
-  );
+    attachedTabs,
+  )
+    ? false
+    : attachedTabs
+      ? "attached"
+      : "band";
   const toStoredSplit = (split: ResolvedSplit): TabSplit => ({
     right: split.right,
     leftActive: split.leftActive,
@@ -529,6 +571,53 @@ export function useSessionTabs({
       ? activeTabSplit.leftActive
       : activeTabSplit.rightActive;
   };
+  /** Move focus to a column: open the tab that column has active. */
+  const focusSide = (side: SplitSide) => {
+    const id = activeIdFor(side);
+    if (!id) return;
+    if (viewTabKind(id)) selectViewTab(id);
+    else {
+      setActiveViewTab(null);
+      navigate({ view: "session", id }, { replace: true });
+    }
+  };
+  // Focus pane: one column of the split fills the pane while the other waits,
+  // mounted, behind it. It belongs to the focused column, so moving to a tab
+  // in the other column (the sidebar, the palette, a link) brings both back.
+  const [paneZoom, setPaneZoom] = useState<{
+    key: string;
+    side: SplitSide;
+  } | null>(null);
+  const zoomedSide: SplitSide | null =
+    activeTabSplit &&
+    paneZoom?.key === tabOrderKey &&
+    paneZoom.side === focusedSide
+      ? focusedSide
+      : null;
+  const toggleFocusPane = (side: SplitSide) => {
+    if (zoomedSide === side) {
+      setPaneZoom(null);
+      return;
+    }
+    setPaneZoom({ key: tabOrderKey, side });
+    if (side !== focusedSide) focusSide(side);
+  };
+  const toggleFocusedPane = useEffectEvent(() => {
+    if (activeTabSplit) toggleFocusPane(focusedSide);
+  });
+  const splitOpen = !!activeTabSplit;
+  useEffect(() => {
+    if (!splitOpen) return;
+    // Capture, ahead of the composer: there ⌘⇧↵ would otherwise send.
+    const onKey = (e: KeyboardEvent) => {
+      if (!matchesShortcut(e, "pane-focus") || blockingOverlayOpen()) return;
+      e.preventDefault();
+      e.stopPropagation();
+      toggleFocusedPane();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [splitOpen]);
   // Remember each bar's active tab so refocusing the other bar restores what
   // was open there rather than snapping to its first tab.
   useEffect(() => {
@@ -547,17 +636,15 @@ export function useSessionTabs({
   });
 
   /**
-   * Hand a Review, Browser or Portal tab to the side panel, and open that kind
-   * there from now on: the reverse of the panel tab's "Move to main tabs".
+   * Hand a Review, Browser or Portal tab to the side panel: the reverse of
+   * the panel tab's "Move to main tabs".
    */
   function moveViewToPanel(id: string) {
     const kind = viewTabKind(id);
     if (kind === "review") {
-      setSidePanelDock("review", "panel");
       closeReviewTab();
       openSidePanelTab("review", currentSession?.id);
     } else if (kind === "staging") {
-      setSidePanelDock("browser", "panel");
       requestPanelBrowser(
         currentBrowserUrl
           ? { kind: "url", url: currentBrowserUrl }
@@ -565,7 +652,6 @@ export function useSessionTabs({
       );
       closeStagingTab();
     } else if (kind === "portal") {
-      setSidePanelDock("browser", "panel");
       if (currentPortalTarget) requestPortalPin(currentPortalTarget);
       closePortalTab();
     }
@@ -592,7 +678,7 @@ export function useSessionTabs({
         return "panel";
       const pane = detailPaneRef.current?.getBoundingClientRect();
       const strip = detailPaneRef.current
-        ?.querySelector<HTMLElement>(".session-tabs")
+        ?.querySelector<HTMLElement>(TAB_STRIP_SELECTOR)
         ?.getBoundingClientRect();
       if (
         !panel &&
@@ -637,7 +723,7 @@ export function useSessionTabs({
     // No split yet: the drop has to clear the strip, and needs a tab to leave
     // behind — splitting off the only tab would just move the whole bar over.
     const strip = detailPaneRef.current
-      ?.querySelector<HTMLElement>(".session-tabs")
+      ?.querySelector<HTMLElement>(TAB_STRIP_SELECTOR)
       ?.getBoundingClientRect();
     if (!strip || point.y < strip.bottom + 8 || stripTabIds.length < 2)
       return null;
@@ -728,6 +814,24 @@ export function useSessionTabs({
    * archived-sessions menu.
    */
   function renderTabBar(side: SplitSide | null) {
+    if (activeTabSplit) {
+      // The new layout keeps a split's tabs in the window row, one strip over
+      // each column; the old one gives each column a band of its own.
+      if (attachedTabs)
+        return side ? null : (
+          <SplitTabRow
+            ratio={activeTabSplit.ratio}
+            zoomedSide={zoomedSide}
+            left={renderBar("left")}
+            right={renderBar("right")}
+          />
+        );
+      if (!side) return null;
+    }
+    return renderBar(side);
+  }
+
+  function renderBar(side: SplitSide | null) {
     const ids =
       side && activeTabSplit
         ? side === "left"
@@ -758,6 +862,14 @@ export function useSessionTabs({
         }}
         layout={{
           inSplit: !!side,
+          attached: attachedTabs,
+          trailing: side === "right" && !zoomedSide,
+          focusPane: side
+            ? {
+                zoomed: zoomedSide === side,
+                toggle: () => toggleFocusPane(side),
+              }
+            : undefined,
           showHistory: side !== "left",
           moveAcrossSide: side ? otherSide(side) : undefined,
           morphingSessionId: newTabMorph?.id,
@@ -793,6 +905,12 @@ export function useSessionTabs({
           selectView: selectViewTab,
           moveToPanel: !isPhone && currentSession ? moveViewToPanel : undefined,
           closeView: (id) => {
+            // Closing the tab on screen lands back in the chat: put the caret
+            // in its composer, as picking the session tab does. Otherwise
+            // focus stays on whatever opened the tab (an asset card), and
+            // the Enter meant to send a message opens it again.
+            if (barViews.some((tab) => tab.id === id && tab.active))
+              setFocusComposerOnOpen(true);
             if (id.startsWith("subagent:"))
               closeSubagentTab(id.slice("subagent:".length));
             else if (id.startsWith("staging:")) closeStagingTab();
@@ -838,7 +956,9 @@ export function useSessionTabs({
             });
             refresh();
           },
-          close: closeSession,
+          close: (s) => {
+            if (!closeThreadTabOf(s)) closeSession(s);
+          },
           delete: deleteSessionFromTab,
           toast: showToast,
           restore: restoreSession,
@@ -1083,18 +1203,16 @@ export function useSessionTabs({
     if (!src && activeWorkspaceId && wsRecord) {
       // Paint and route the local tab now. The cold archived-session lookup can
       // take several seconds, but it is needed only when the server persists it.
-      src = workspaceSessionSeed(wsRecord, getCurrentUser());
-      persistedSource = (async () => {
-        await (async () => {
-          const archived =
-            await fetchWorkspaceArchivedSessions(activeWorkspaceId);
-          const source = newSessionSource(null, [], archived);
+      // Without one the + still opens a tab: see reviewOnlyTabSource.
+      const seed = workspaceSessionSeed(wsRecord, getCurrentUser());
+      src = seed;
+      persistedSource = fetchWorkspaceArchivedSessions(activeWorkspaceId)
+        .catch((): UnifiedSession[] => [])
+        .then((archived) => {
+          const source = reviewOnlyTabSource(archived, seed, mode, duplicate);
           if (source) return source;
-        })().catch(async () => {
-          // Fall through to the existing session-less composer below.
+          throw new MissingWorkspaceSessionSourceError();
         });
-        throw new MissingWorkspaceSessionSourceError();
-      })();
     }
     if (!src) {
       openSessionlessWorkspaceComposer();
@@ -1128,7 +1246,13 @@ export function useSessionTabs({
           openSessionlessWorkspaceComposer();
         } else {
           console.error("New session failed:", error);
-          showToast("Couldn't create a new tab.");
+          // A refusal says why (a stacked tab in a Sandbox, say); anything
+          // else stays generic.
+          showToast(
+            error instanceof ApiError && error.status < 500
+              ? error.message
+              : "Couldn't create a new tab.",
+          );
         }
       })
       .finally(async () => {
@@ -1165,6 +1289,7 @@ export function useSessionTabs({
     rememberArchived,
     unarchiveSession,
     restorableArchived,
+    restorableArchivedRef,
     reopenLastArchived,
     reopenLastArchivedRef,
   } = useArchiveUndo({
@@ -1174,6 +1299,7 @@ export function useSessionTabs({
     navigate,
     showToast,
     forgetLastSession,
+    hideNewSession: hidePalette,
   });
   const {
     confirmRunningClose,
@@ -1191,6 +1317,8 @@ export function useSessionTabs({
     route,
     navigate,
     goBack,
+    forgetConversation,
+    sessions,
     patch,
     refreshSessions: refresh,
     refreshWorkspaces,
@@ -1212,6 +1340,16 @@ export function useSessionTabs({
     goBack,
     currentSession,
     workspaceSessions,
+    // A split's bars each have their own neighbours: a close stays in its bar.
+    tabOrderFor: (sessionId) => {
+      if (!activeTabSplit) return stripTabIds;
+      const bar = new Set(
+        activeTabSplit.right.includes(sessionId)
+          ? activeTabSplit.right
+          : activeTabSplit.left,
+      );
+      return stripTabIds.filter((id) => bar.has(id));
+    },
     activeWorkspaceId,
     openWsPanes,
     activeViewTab,
@@ -1233,6 +1371,22 @@ export function useSessionTabs({
     rememberArchived,
     dropStalePins,
     openNewSessionInWorkspace,
+  });
+  /**
+   * Closing a thread's tab only takes the tab away: the thread keeps running,
+   * still one click away from the conversation that started it, which is
+   * where closing it lands. False for any other session, which closes as usual.
+   */
+  const closeThreadTabOf = (s: UnifiedSession): boolean => {
+    if (!s.parentSessionId || !isThreadTab(s.id)) return false;
+    closeThreadTab(s.id);
+    if (route.view === "session" && route.id === s.id)
+      navigate({ view: "session", id: s.parentSessionId });
+    return true;
+  };
+  const closeSessionTabRef = useRef(closeThreadTabOf);
+  useLayoutEffect(() => {
+    closeSessionTabRef.current = closeThreadTabOf;
   });
   const selectSessionTab = (next: UnifiedSession) => {
     const empty =
@@ -1351,21 +1505,31 @@ export function useSessionTabs({
   // covers the undo; where the event does arrive (Safari, the installed PWA,
   // the desktop shell), we take it.
   useEffect(() => {
+    // When a text field was last edited, so ⌘Z can tell whether the newest
+    // undoable thing is that typing or an archive.
+    let lastFieldEditAt = 0;
+    const onInput = (e: Event) => {
+      if (isEditableUndoTarget(e.target)) lastFieldEditAt = Date.now();
+    };
     const onKey = (e: KeyboardEvent) => {
-      // Reopen undoes the last archive. Unlike the archive chords, every
-      // editable keeps it — including the composer textarea, where undoing
-      // what you typed is exactly what ⌘Z should do. Sits above the
-      // no-open-session bail because archiving the workspace you were in
-      // can leave you on Home with nothing selected. (⌘⇧Z is redo
-      // everywhere else, so it is deliberately not one of the defaults.)
+      // Reopen undoes the last archive. Archiving often drops focus into the
+      // next composer, so a focused field only keeps ⌘Z for text typed after
+      // that archive. Sits above the no-open-session bail because archiving
+      // the workspace you were in can leave you on Home with nothing
+      // selected. (⌘⇧Z is redo everywhere else, so it is deliberately not one
+      // of the defaults.)
       if (matchesShortcut(e, "session-reopen")) {
-        const editable =
-          e.target instanceof Element
-            ? e.target.closest(
-                "input, textarea, select, [contenteditable='true'], [contenteditable='']",
-              )
-            : null;
-        if (editable) return;
+        const { sessions, at } = restorableArchivedRef.current;
+        if (
+          isEditableUndoTarget(e.target) &&
+          (!sessions.length ||
+            fieldOwnsUndo({
+              claimed: e.defaultPrevented,
+              lastFieldEditAt,
+              actionAt: at,
+            }))
+        )
+          return;
         e.preventDefault();
         void reopenLastArchivedRef.current();
         return;
@@ -1377,15 +1541,25 @@ export function useSessionTabs({
         void copySessionTranscript(s, "concise", showToast);
       } else if (matchesShortcut(e, "session-close")) {
         e.preventDefault();
-        void closeSessionRef.current(s);
+        if (!closeSessionTabRef.current(s)) void closeSessionRef.current(s);
       } else if (!s.desk && matchesShortcut(e, "session-new-sibling")) {
         e.preventDefault();
         void handleNewSessionRef.current("share");
       }
     };
+    window.addEventListener("input", onInput, true);
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [showToast, reopenLastArchivedRef, closeSessionRef, currentSessionRef]);
+    return () => {
+      window.removeEventListener("input", onInput, true);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [
+    showToast,
+    restorableArchivedRef,
+    reopenLastArchivedRef,
+    closeSessionRef,
+    currentSessionRef,
+  ]);
 
   const handleSessionRunningChange = (id: string, isRunning: boolean) => {
     // Keep the existing run-start stamp when the session was already running:
@@ -1418,9 +1592,10 @@ export function useSessionTabs({
     strip: {
       activeTabSplit,
       tabStripVisible,
-      deskFabPosition,
       toStoredSplit,
       focusedSide,
+      focusSide,
+      zoomedSide,
       activeIdFor,
       renderTabBar,
       tabOrderKey,

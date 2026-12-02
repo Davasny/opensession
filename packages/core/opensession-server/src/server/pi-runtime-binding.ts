@@ -12,6 +12,8 @@ import {
 import type { ModelProviderConfig } from "./model-providers";
 import type { XaiAccount, bindXaiAccount } from "./xai-accounts";
 import { XAI_OAUTH_PROVIDER } from "./xai-provider-id";
+import { VERTEX_PROVIDER_ID, vertexPiCredential } from "./vertex-provider";
+import { bridgePinHeaders } from "./anthropic-bridge-pin";
 import { isCompiledBinary } from "../runner-host/exe";
 import { checkPhotonWasm } from "./photon-wasm";
 import {
@@ -112,16 +114,18 @@ export interface PiRuntimeBindingDependencies {
   buildSeededOpenaiAuth: (
     account: CodexAccount,
   ) => SeededAuthResult | Promise<SeededAuthResult>;
-  anthropicTransport: () => "inprocess" | "bridge";
+  anthropicTransport: () => "inprocess" | "bridge" | "remote";
   buildAnthropicProvider: (input: {
     unifiedSessionId: string;
     user?: string;
+    billingLogin?: string;
     accountId?: string;
     accountStrict?: boolean;
     usageCredits?: boolean;
     builtinModels: ReturnType<ModelRuntime["getModels"]>;
     ensureModelId: string;
     ephemeral?: boolean;
+    sdkSessionFile?: string;
   }) => Parameters<ModelRuntime["registerNativeProvider"]>[0];
   ensureAnthropicBridge: () => { url: string; key: string };
   buildThirdPartyProviderPlan: (input: {
@@ -133,6 +137,8 @@ export interface PiRuntimeBindingDependencies {
     builtinModelIds: readonly string[];
   }) => { config: PiProviderConfigInput } | { error: string };
   bindXaiAccount: typeof bindXaiAccount;
+  /** Seeds a service-account Vertex provider (tests stub the key file). */
+  vertexCredential?: typeof vertexPiCredential;
   now?: () => number;
 }
 
@@ -143,11 +149,17 @@ export interface CreatePiRuntimeBindingInput {
   affinityKey: string;
   unifiedSessionId: string;
   accountUser?: string;
+  /** Verified login a personal Claude API account may bill: the session
+   *  creator's, never a display name resolved at dispatch. */
+  billingLogin?: string;
   accountId?: string;
   accountStrict?: boolean;
   usageCredits?: boolean;
   /** Throwaway run: release the live provider conversation once it settles. */
   ephemeral?: boolean;
+  /** Where a Claude conversation's SDK-session mapping is kept between turns
+   *  (claude-sdk-session-file.ts). Absent for runs with no later turn. */
+  claudeSdkSessionFile?: string;
   /** Ultrafast turns prefer accounts on the plan that serves it. */
   speed?: SessionSpeed;
   /** Accounts already burned by this turn's walk (Codex and SuperGrok pools). */
@@ -188,8 +200,56 @@ class MemoryCredentialStore {
  * compat (grammar tools, tool search) the new model shares. */
 const OPENAI_RELEASE_METADATA: Record<
   string,
-  { name: string; sibling: string; cost: ModelCost }
+  {
+    name: string;
+    sibling: string;
+    cost: ModelCost;
+    /** The API rejects reasoning effort `none`, so `off` maps to nothing. */
+    requiresReasoning?: boolean;
+  }
 > = {
+  // https://developers.openai.com/api/docs/models/gpt-6.2-astra
+  "gpt-6.2-astra": {
+    name: "GPT-6.2 Astra",
+    sibling: "gpt-6.1-sol",
+    requiresReasoning: true,
+    cost: {
+      input: 8,
+      output: 40,
+      cacheRead: 0.4,
+      cacheWrite: 10,
+      tiers: [
+        {
+          inputTokensAbove: 272_000,
+          input: 16,
+          output: 60,
+          cacheRead: 0.8,
+          cacheWrite: 20,
+        },
+      ],
+    },
+  },
+  // https://developers.openai.com/api/docs/models/gpt-6.2-sol
+  "gpt-6.2-sol": {
+    name: "GPT-6.2 Sol",
+    sibling: "gpt-6.1-sol",
+    requiresReasoning: true,
+    cost: {
+      input: 2,
+      output: 10,
+      cacheRead: 0.1,
+      cacheWrite: 2.5,
+      tiers: [
+        {
+          inputTokensAbove: 272_000,
+          input: 4,
+          output: 15,
+          cacheRead: 0.2,
+          cacheWrite: 5,
+        },
+      ],
+    },
+  },
   // https://developers.openai.com/api/docs/models/gpt-6.1-terra
   "gpt-6.1-terra": {
     name: "GPT-6.1 Terra",
@@ -227,7 +287,12 @@ function openaiFallbackModel(
     id: modelID,
     name: release?.name ?? modelID,
     reasoning: true,
-    thinkingLevelMap: { xhigh: "xhigh", max: "max", minimal: "low" },
+    thinkingLevelMap: {
+      xhigh: "xhigh",
+      max: "max",
+      minimal: "low",
+      ...(release?.requiresReasoning ? { off: null } : {}),
+    },
     input: ["text", "image"] as Array<"text" | "image">,
     cost: release?.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     contextWindow: 272_000,
@@ -340,6 +405,18 @@ export async function createPiRuntimeBinding(
   await input.beforeRuntimeLoad?.({ ...evidence });
   const sdk = await (deps.loadSdk ?? loadPiSdk)();
   const credentials = new MemoryCredentialStore();
+  // A service-account Vertex provider authenticates through a stored
+  // credential (key file, project, location) rather than an API key.
+  const vertexCredential =
+    input.providerID === VERTEX_PROVIDER_ID && input.configuredProvider
+      ? await (deps.vertexCredential ?? vertexPiCredential)(
+          input.configuredProvider,
+        )
+      : undefined;
+  if (vertexCredential) {
+    const credential = vertexCredential;
+    await credentials.modify(VERTEX_PROVIDER_ID, async () => credential);
+  }
   if (seededOpenaiCredential) {
     const credential = seededOpenaiCredential;
     await credentials.modify("openai-codex", async () => credential);
@@ -396,17 +473,23 @@ export async function createPiRuntimeBinding(
     }
   } else if (
     input.providerID === "anthropic" &&
-    deps.anthropicTransport() === "inprocess"
+    // "remote" is the same native provider; only where its Claude Code
+    // processes run differs (pi-model-runtime's createLiveSdkConversation).
+    deps.anthropicTransport() !== "bridge"
   ) {
     const provider = deps.buildAnthropicProvider({
       unifiedSessionId: input.unifiedSessionId,
       user: input.accountUser,
+      billingLogin: input.billingLogin,
       accountId: input.accountId,
       accountStrict: input.accountStrict,
       usageCredits: input.usageCredits,
       builtinModels: runtime.getModels("anthropic"),
       ensureModelId: input.modelID,
       ...(input.ephemeral ? { ephemeral: true } : {}),
+      ...(input.claudeSdkSessionFile && !input.ephemeral
+        ? { sdkSessionFile: input.claudeSdkSessionFile }
+        : {}),
     });
     runtime.registerNativeProvider(provider);
     model = runtime.getModel("anthropic", input.modelID);
@@ -417,7 +500,13 @@ export async function createPiRuntimeBinding(
     }
   } else if (input.providerID === "anthropic") {
     const bridge = deps.ensureAnthropicBridge();
-    const headers = { "x-opensession-session": input.unifiedSessionId };
+    // The session's account pin travels with each request so the bridge
+    // honors it; a strict pin (fixed subscription) never falls back to
+    // another account, so it can never bill a different organization.
+    const headers: Record<string, string> = {
+      "x-opensession-session": input.unifiedSessionId,
+      ...bridgePinHeaders(input.accountId, input.accountStrict),
+    };
     runtime.registerProvider("anthropic", { baseUrl: bridge.url, headers });
     await runtime.setRuntimeApiKey("anthropic", bridge.key);
     model = runtime.getModel("anthropic", input.modelID);
@@ -450,8 +539,15 @@ export async function createPiRuntimeBinding(
         .map((candidate) => candidate.id),
     });
     if ("error" in plan) throw new Error(plan.error);
-    runtime.registerProvider(input.providerID, plan.config);
-    await runtime.setRuntimeApiKey(input.providerID, provider.apiKey!);
+    if (vertexCredential) {
+      // The stored credential authenticates; the key field holds the
+      // service account JSON, which must never be sent as an API key.
+      const { apiKey: _serviceAccount, ...config } = plan.config;
+      runtime.registerProvider(input.providerID, config);
+    } else {
+      runtime.registerProvider(input.providerID, plan.config);
+      await runtime.setRuntimeApiKey(input.providerID, provider.apiKey!);
+    }
     model = runtime.getModel(input.providerID, input.modelID);
     if (!model) {
       throw new Error(

@@ -1,4 +1,6 @@
 import {
+  use,
+  useCallback,
   useEffect,
   useEffectEvent,
   useLayoutEffect,
@@ -24,18 +26,46 @@ import {
   unhideForSession,
 } from "../lib/hides";
 import { getLane, onLanesChanged } from "../lib/lanes";
+import {
+  lastPreviewStatus,
+  rememberPreviewStatus,
+} from "../lib/preview-status-memory";
 import type { LiveTurnStore } from "../lib/live-turn-store";
 import { isPinned, onPinsChanged, togglePin } from "../lib/pins";
-import { pollWhileVisible, PR_WEBHOOK_FALLBACK_POLL_MS } from "../lib/poll";
+import {
+  MERGED_DEPLOY_POLL_MS,
+  pollWhileVisible,
+  PR_WEBHOOK_FALLBACK_POLL_MS,
+} from "../lib/poll";
 import { portalTargetFor } from "../lib/portals";
+import { clearViewingUnkept, setViewingUnkept } from "../lib/viewing-unkept";
 import { NO_TYPING, type TypingPresence } from "../lib/typing";
-import { previewOpenable, stagingHref } from "../lib/preview-url";
+import {
+  PREVIEW_FRAME,
+  previewOpenable,
+  stagingHref,
+} from "../lib/preview-url";
+import {
+  keptFrameKey,
+  preloadKeptFrame,
+  viewTabScope,
+} from "../lib/kept-frames";
+import { claimPreviewAutoOpen } from "../lib/preview-auto-open";
+import {
+  getPreviewAutoOpenPref,
+  onPreviewAutoOpenChanged,
+} from "../lib/preview-auto-open-pref";
+import { useLinksInBrowserTab } from "../lib/links-in-browser-tab";
+// Loaded with every session so the synced value hydrates before Settings opens.
+import "../lib/links-in-browser-tab-pref";
+import { NavigationContext } from "./useNavigation";
 import type { SessionViewerProps } from "../lib/session-viewer-bindings";
 import { sessionHasWorkspace } from "../lib/session-workspace";
 import { useWorkspaceRecord } from "../lib/workspace-records";
 import { ownedBy } from "../lib/sidebar-lanes";
 import { copyToClipboard } from "../lib/share-link";
 import { matchesShortcut } from "../lib/shortcuts";
+import { shouldHandleTranscriptEscape } from "../lib/esc-stop-confirm";
 import type {
   SessionPrRef,
   TranscriptEntry,
@@ -43,6 +73,7 @@ import type {
 } from "../lib/types";
 import { toast } from "../ui/toast";
 import type { SessionSocketSend } from "./useSessionSocket";
+import { useReloadOnFreshDeploy } from "./useStagingDeploy";
 
 interface RuntimeControllerOptions {
   identity: {
@@ -77,14 +108,21 @@ type PreviewStatusEffectOptions = {
   worktreeDir: string | null | undefined;
 };
 
-function stagingIsRelevant(
+/**
+ * Whether this session has a PR whose preview deploy to load, and whether
+ * that PR is still open (only an open PR's preview is polled). A merged or
+ * closed PR keeps its last preview so an open Browser tab stays put.
+ */
+function stagingPr(
   session: UnifiedSession,
   phonePr: SessionPrRef | undefined,
-) {
-  return phonePr
+): "none" | "open" | "merged" | "done" {
+  if (!phonePr && !session.prUrl) return "none";
+  const state = phonePr
     ? (phonePr.state ??
-        (phonePr.source === "primary" ? session.prState : undefined)) === "OPEN"
-    : !!session.prUrl && session.prState === "OPEN";
+      (phonePr.source === "primary" ? session.prState : undefined))
+    : session.prState;
+  return state === "OPEN" ? "open" : state === "MERGED" ? "merged" : "done";
 }
 
 export function useSessionRuntimeController({
@@ -202,6 +240,14 @@ export function useSessionRuntimeController({
     unhideForSession(session);
     if (!claimed && !naturallyInSidebar) onSetStatus?.(claimSessions, "mine");
   }
+  // The sidebar offers the add, as a Viewing row for the session you have
+  // open, so the focused viewer tells it which session that is.
+  const keepLatest = useEffectEvent(keepInSidebar);
+  useEffect(() => {
+    if (!focused || !canKeepInSidebar) return;
+    setViewingUnkept({ session, keep: () => keepLatest() });
+    return () => clearViewingUnkept(session.id);
+  }, [focused, canKeepInSidebar, session]);
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
       if (
@@ -362,14 +408,20 @@ export function useSessionRuntimeController({
   // there is no second copy of any of that here. (The stop BUTTON stays
   // immediate: pressing it is already deliberate.)
   const [stopRequest, setStopRequest] = useState(0);
+  const [escStopRequest, setEscStopRequest] = useState(0);
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
       if (!focused || e.defaultPrevented) return;
-      if (!matchesShortcut(e, "run-stop")) return;
-      // Nothing running: leave the chord alone rather than swallowing it.
       if (!isBusy || forkFrom) return;
-      e.preventDefault();
-      setStopRequest((count) => count + 1);
+      if (matchesShortcut(e, "run-stop")) {
+        e.preventDefault();
+        setStopRequest((count) => count + 1);
+        return;
+      }
+      if (shouldHandleTranscriptEscape(e)) {
+        e.preventDefault();
+        setEscStopRequest((count) => count + 1);
+      }
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
@@ -379,55 +431,117 @@ export function useSessionRuntimeController({
   // relevance gate; the server caches PR details for 30s, so the duplicate
   // fetch stays cheap). Kept here because StagingLink mounts per layout
   // variant, so a window listener inside it would register multiple times.
-  const stagingRelevant = stagingIsRelevant(session, phonePr);
+  const stagingPrState = stagingPr(session, phonePr);
   const [staging, setStaging] = useState<{
     url: string;
     status: string;
     embeddable?: boolean;
     live?: boolean;
+    production?: boolean;
+    awaitingProduction?: boolean;
   } | null>(null);
   // True once the PR fetch has resolved at least once for this session — lets us
   // tell "staging genuinely absent" from "not loaded yet" (the fetch starts null
   // and fills in async), so the Preview environment view-tab auto-closes only on the former
   // rather than flicker-closing during load.
   const [stagingSettled, setStagingSettled] = useState(false);
+  // The PR the loaded preview belongs to. Switching sessions keeps the last
+  // one's preview until the new fetch lands, so the auto-open below checks it.
+  const stagingPrUrl = phonePr?.url ?? session.prUrl ?? null;
+  const [stagingLoadedFor, setStagingLoadedFor] = useState<string | null>(null);
   useEffect(() => {
     setStagingSettled(false);
-    if (!stagingRelevant) {
+    if (stagingPrState === "none") {
       setStaging(null);
       setStagingSettled(true);
       return;
     }
     let alive = true;
+    const merged = stagingPrState === "merged";
+    let stop = () => {};
     const load = (signal?: AbortSignal) =>
       fetchPr(session.id, phonePr?.repo, phonePr?.branch, { signal })
         .then((pullRequest) => {
-          if (alive) {
-            setStaging(pullRequest?.staging ?? null);
-            setStagingSettled(true);
-          }
+          if (!alive) return;
+          const next = pullRequest?.staging ?? null;
+          setStaging(next);
+          setStagingLoadedFor(stagingPrUrl);
+          setStagingSettled(true);
+          // A merged PR's link changes once more, when production carries
+          // the merge and the server swaps the preview for the production
+          // site. Unless the server says it is waiting on that, it is final.
+          if (merged && !next?.awaitingProduction) queueMicrotask(stop);
         })
         .catch(() => {});
-    const stop = pollWhileVisible(load, PR_WEBHOOK_FALLBACK_POLL_MS);
+    // A closed PR's preview no longer changes: load it once. A merged one
+    // polls a little faster, so the handover to production shows soon after
+    // the deploy (no PR webhook announces it).
+    if (stagingPrState === "done") {
+      const ctrl = new AbortController();
+      void load(ctrl.signal);
+      stop = () => ctrl.abort();
+    } else {
+      stop = pollWhileVisible(
+        load,
+        merged ? MERGED_DEPLOY_POLL_MS : PR_WEBHOOK_FALLBACK_POLL_MS,
+      );
+    }
     return () => {
       alive = false;
       stop();
     };
   }, [
     session.id,
-    stagingRelevant,
+    stagingPrState,
     gitRefreshTick,
     phonePr?.repo,
     phonePr?.branch,
+    stagingPrUrl,
   ]);
   const stagingUrl = staging ? stagingHref(staging, session.previewPath) : null;
+  // A page open on the preview says "Deploying" while a newer deploy is on
+  // its way, and catches up once it lands.
+  useReloadOnFreshDeploy(session, gitRefreshTick);
   // The Preview environment pane is a top-strip view-tab now (App owns whether it's
-  // foregrounded). If the deploy vanishes while its tab is open+active — PR
-  // merged/closed, so `stagingRelevant` drops and the fetch settles with no
-  // staging — close the tab rather than leave it pointing at nothing.
+  // foregrounded). Merging or closing the PR keeps its last preview, so the
+  // tab stays open. Only when the PR has no preview at all (or the session
+  // lost its PR) does the tab close rather than point at nothing.
   useEffect(() => {
     if (showStaging && stagingSettled && !stagingUrl) onCloseStaging?.();
   }, [showStaging, stagingSettled, stagingUrl, onCloseStaging]);
+
+  // With the opt-in on, the first time a PR's preview deploy is up its
+  // Browser tab is already waiting in the strip, with the page loading behind
+  // it so it is there when the tab is opened. It lands behind whatever is in
+  // front, and only once per PR: closing it sticks.
+  const navigation = use(NavigationContext);
+  // It is a Browser tab, so it never opens with links going to the browser.
+  const autoOpenPref = useSyncExternalStore(
+    onPreviewAutoOpenChanged,
+    getPreviewAutoOpenPref,
+  );
+  const autoOpenOn = useLinksInBrowserTab() && autoOpenPref;
+  const autoOpenReady =
+    autoOpenOn &&
+    focused &&
+    stagingPrState === "open" &&
+    !!stagingPrUrl &&
+    stagingLoadedFor === stagingPrUrl &&
+    !!staging &&
+    previewOpenable(staging);
+  const autoOpen = useEffectEvent((prUrl: string) => {
+    if (!navigation || !staging || !claimPreviewAutoOpen(prUrl)) return;
+    navigation.openStaging({ background: true });
+    // A deploy that refuses framing shows an Open link instead of a page.
+    if (!staging.embeddable) return;
+    preloadKeptFrame(keptFrameKey("staging", viewTabScope(session)), {
+      ...PREVIEW_FRAME,
+      url: stagingHref(staging, session.previewPath),
+    });
+  });
+  useEffect(() => {
+    if (autoOpenReady && stagingPrUrl) autoOpen(stagingPrUrl);
+  }, [autoOpenReady, stagingPrUrl]);
 
   // ⌘O opens the PR's preview environment (the Vercel preview StagingLink's globe
   // points at); ⌘G opens its GitHub PR and ⌘⇧G copies that URL instead.
@@ -491,13 +605,28 @@ export function useSessionRuntimeController({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [focused, session.prUrl, session.prs, session.previewPath, staging]);
 
-  const [previewStatus, setPreviewStatus] = useState<PreviewStatus | null>(
-    null,
+  // Seeded from the session's last known status, so a tab switch draws the
+  // header's Portal button at once instead of a request later. Held with its
+  // session id: a status never carries over to another session.
+  const [preview, setPreview] = useState(() => ({
+    sessionId: session.id,
+    status: lastPreviewStatus(session.id),
+  }));
+  const previewStatus =
+    preview.sessionId === session.id
+      ? preview.status
+      : lastPreviewStatus(session.id);
+  const sessionId = session.id;
+  const setPreviewStatus = useCallback(
+    (status: PreviewStatus | null) => {
+      rememberPreviewStatus(sessionId, status);
+      setPreview({ sessionId, status });
+    },
+    [sessionId],
   );
   // The recipe the header's play button is starting, until its Portal opens.
   const [launchingPortal, setLaunchingPortal] = useState<string | null>(null);
   useEffect(() => {
-    setPreviewStatus(null);
     setLaunchingPortal(null);
   }, [session.id]);
   async function startDeclaredPortal(recipe: PreviewPortalRecipe) {
@@ -550,6 +679,7 @@ export function useSessionRuntimeController({
       stopRequestedAt,
       setStopRequestedAt,
       stopRequest,
+      escStopRequest,
       waitingForWorkspace,
       settingUpWorkspace,
     },

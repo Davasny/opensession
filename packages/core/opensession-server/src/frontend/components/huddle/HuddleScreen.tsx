@@ -1,9 +1,19 @@
+import * as stylex from "@stylexjs/stylex";
+import { classString } from "../../ui/sx";
+import {
+  color,
+  corner,
+  radius,
+  space,
+  text,
+  weight,
+} from "../../ui/tokens.stylex";
+import { huddleScale } from "../../lib/channels.stylex";
 import { useEffect, useRef, useState } from "react";
 import type { HuddleMember } from "../../lib/types";
 import { Button } from "../../ui/button";
-import { cn } from "../../ui/cn";
 import { Modal } from "../../ui/modal";
-import { OverlayAction } from "../../ui/overlay-action";
+import { OVERLAY_ACTION_HOST, OverlayAction } from "../../ui/overlay-action";
 import { IconExpand } from "../icons";
 
 /** A live stream in a muted, inline video element. */
@@ -33,7 +43,7 @@ function StreamVideo({
       muted
       playsInline
       aria-label={label}
-      className={cn("bg-black object-contain", className)}
+      className={`${classString(styles.video)} ${className ?? ""}`}
     />
   );
 }
@@ -61,13 +71,13 @@ export function HuddleScreen({
 
   if (!shown || !stream)
     return ownScreen ? (
-      <div className="flex items-center gap-2 px-0.5">
+      <div {...stylex.props(styles.own)}>
         <StreamVideo
           stream={ownScreen}
           label="Your shared screen"
-          className="aspect-video w-24 shrink-0 rounded-md"
+          className={classString(styles.ownVideo)}
         />
-        <p className="m-0 text-meta text-dim">
+        <p {...stylex.props(styles.ownNote)}>
           You're sharing your screen with everyone in the huddle.
         </p>
       </div>
@@ -75,27 +85,27 @@ export function HuddleScreen({
 
   const title = `${shown.user}'s screen`;
   return (
-    <div className="flex flex-col gap-1.5">
-      <div className="group/overlay-action relative">
+    <div {...stylex.props(styles.screen)}>
+      <div className={`${OVERLAY_ACTION_HOST} ${classString(styles.preview)}`}>
         <StreamVideo
           stream={stream}
           label={title}
-          className="aspect-video w-full rounded-md"
+          className={classString(styles.previewVideo)}
         />
         <OverlayAction
           aria-label={`Open ${title} large`}
-          icon={<IconExpand size={18} />}
-          className="top-1.5 right-1.5 phone:size-11"
+          icon={<IconExpand size={20} />}
+          className={classString(styles.expand)}
           onClick={() => setExpanded(true)}
         />
       </div>
-      <div className="flex flex-wrap items-center gap-1 px-0.5 text-meta text-dim">
+      <div {...stylex.props(styles.sharers)}>
         {visible.length > 1 ? (
           visible.map((m) => (
             <Button
               key={m.peerId}
               size="sm"
-              variant={m.peerId === shown.peerId ? "soft" : "ghost"}
+              variant="ghost"
               aria-pressed={m.peerId === shown.peerId}
               onClick={() => setPicked(m.peerId)}
             >
@@ -103,19 +113,79 @@ export function HuddleScreen({
             </Button>
           ))
         ) : (
-          <span className="truncate">{title}</span>
+          <span {...stylex.props(styles.truncate)}>{title}</span>
         )}
       </div>
       <Modal.Root open={expanded} onOpenChange={setExpanded}>
-        <Modal.Content widthClassName="max-w-[min(1600px,96vw)]">
+        <Modal.Content width="media">
           <Modal.Header title={title} />
           <StreamVideo
             stream={stream}
             label={title}
-            className="max-h-[78vh] w-full rounded-md"
+            className={classString(styles.largeVideo)}
           />
         </Modal.Content>
       </Modal.Root>
     </div>
   );
 }
+
+const styles = stylex.create({
+  video: { backgroundColor: huddleScale.screenBackdrop, objectFit: "contain" },
+  own: {
+    display: "flex",
+    alignItems: "center",
+    gap: space.s8,
+    paddingInline: space.s2,
+  },
+  ownVideo: {
+    aspectRatio: "16 / 9",
+    width: huddleScale.ownPreviewWidth,
+    flexShrink: 0,
+    borderRadius: radius.md,
+    ["cornerShape"]: corner.squircle,
+  },
+  ownNote: {
+    margin: 0,
+    fontSize: text.meta,
+    fontWeight: weight.regular,
+    color: color.dim,
+  },
+  screen: { display: "flex", flexDirection: "column", gap: space.s6 },
+  preview: { position: "relative" },
+  previewVideo: {
+    aspectRatio: "16 / 9",
+    width: "100%",
+    borderRadius: radius.md,
+    ["cornerShape"]: corner.squircle,
+  },
+  /** Inside the preview's corner rather than hanging off it: the dock is a
+   *  card, and an action past its video would sit on the card's edge. The
+   *  `:nth-child(n)` lifts these over OverlayAction's own corner offsets,
+   *  which its placement-only `xstyle` cannot reach. */
+  expand: {
+    top: { default: null, ":nth-child(n)": space.s6 },
+    right: { default: null, ":nth-child(n)": space.s6 },
+  },
+  sharers: {
+    display: "flex",
+    flexWrap: "wrap",
+    alignItems: "center",
+    gap: space.s4,
+    paddingInline: space.s2,
+    fontSize: text.meta,
+    fontWeight: weight.regular,
+    color: color.dim,
+  },
+  truncate: {
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+  },
+  largeVideo: {
+    maxHeight: huddleScale.largeVideoMaxHeight,
+    width: "100%",
+    borderRadius: radius.md,
+    ["cornerShape"]: corner.squircle,
+  },
+});

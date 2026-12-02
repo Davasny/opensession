@@ -21,7 +21,9 @@ export function AppShell({
   children: React.ReactNode;
 }) {
   return (
-    <div className={WORKSPACE_SHELL}>
+    // `data-workspace-shell` is the Glass look's hook for the panel's glow
+    // (styles/base-material.css).
+    <div className={WORKSPACE_SHELL} data-workspace-shell>
       <main className={DETAIL_PANE} ref={paneRef}>
         {children}
         {/* Collapsed-sidebar controls float over the draggable header. Electron
@@ -41,6 +43,8 @@ export function AppShell({
           the detail pane. The active session's workspace/sub-agent panel
           portals in here. */}
       <div className={RIGHT_PANEL_SLOT} ref={rightPanelRef} />
+      {/* The panel's Browser pages, kept like the pane's above. */}
+      <KeptFrameLayer panel />
     </div>
   );
 }

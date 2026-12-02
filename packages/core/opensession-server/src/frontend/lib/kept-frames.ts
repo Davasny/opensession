@@ -16,6 +16,10 @@ import { FRAME_AUDIO_PAUSE } from "./frame-audio";
  * and the layer lays the frame over that slot. Once no slot shows a frame it
  * stays loaded, hidden, until it is one of more than KEPT_FRAME_LIMIT frames
  * and the least recently shown.
+ *
+ * A frame can also be shown small, as a live thumbnail (the workspace summary
+ * card's Browser preview). A pane's slot always wins over a thumbnail, so a
+ * card left open never takes the page away from the tab showing it.
  */
 
 export const KEPT_FRAME_LIMIT = 3;
@@ -44,13 +48,30 @@ export interface KeptFrame extends KeptFrameSpec {
   /** The page says it is playing sound; see frame-audio.ts. */
   audible: boolean;
   slot: HTMLElement | null;
+  /** Where the frame shows as a thumbnail while no `slot` shows it. */
+  thumb: HTMLElement | null;
   /** Recency for eviction. Order in `frames` never changes (see above). */
   shownAt: number;
 }
 
-/** The frame key for a workspace's Browser or Portal view-tab. */
-export function keptFrameKey(kind: "staging" | "portal", scope: string) {
+/**
+ * The frame key for a workspace's Browser or Portal view-tab, or for a
+ * session's side panel Browser tab ("panel", scoped to the session).
+ */
+export function keptFrameKey(
+  kind: "staging" | "portal" | "panel",
+  scope: string,
+) {
   return `${kind}:${scope}`;
+}
+
+/**
+ * Whether `key`'s frame lives in the side panel's layer. The panel sits beside
+ * the detail pane, outside the pane's layer, and a frame never moves between
+ * layers: that would reload it.
+ */
+export function keptFrameInPanel(key: string): boolean {
+  return key.startsWith("panel:");
 }
 
 /**
@@ -93,7 +114,7 @@ function evict(list: readonly KeptFrame[]): readonly KeptFrame[] {
   if (excess <= 0) return list;
   const drop = new Set(
     list
-      .filter((frame) => !frame.slot)
+      .filter((frame) => !frame.slot && !frame.thumb)
       .sort((a, b) => a.shownAt - b.shownAt)
       .slice(0, excess)
       .map((frame) => frame.key),
@@ -129,26 +150,15 @@ export function showKeptFrame(
   const shownAt = ++clock;
   const existing = getKeptFrame(key);
   if (!existing) {
-    commit(
-      evict([
-        ...frames,
-        {
-          ...spec,
-          key,
-          address: spec.url,
-          location: null,
-          history: freshFrameHistory(0),
-          nonce: 0,
-          loading: true,
-          audible: false,
-          slot,
-          shownAt,
-        },
-      ]),
-    );
+    commit(evict([...frames, newFrame(key, spec, slot, shownAt)]));
     return;
   }
-  update(key, (frame) => ({
+  update(key, (frame) => ({ ...respec(frame, spec), slot, shownAt }));
+}
+
+/** `frame` asked for by `spec`: a different URL starts it over. */
+function respec(frame: KeptFrame, spec: KeptFrameSpec): KeptFrame {
+  return {
     ...frame,
     ...spec,
     ...(frame.url === spec.url
@@ -161,9 +171,65 @@ export function showKeptFrame(
           loading: true,
           audible: false,
         }),
+  };
+}
+
+/**
+ * Starts loading `key`'s page, hidden, before any pane shows it, so the page
+ * is already there when its tab is first opened. A frame that exists keeps
+ * whatever it has.
+ */
+export function preloadKeptFrame(key: string, spec: KeptFrameSpec) {
+  if (getKeptFrame(key)) return;
+  commit(evict([...frames, newFrame(key, spec, null, ++clock)]));
+}
+
+/**
+ * Shows `key`'s page as a thumbnail in `thumb`, loading it first if no frame
+ * has it. The page stays where it navigated, so the thumbnail is the same
+ * page the tab will show.
+ */
+export function showKeptFrameThumb(
+  key: string,
+  spec: KeptFrameSpec,
+  thumb: HTMLElement,
+) {
+  const shownAt = ++clock;
+  if (!getKeptFrame(key)) {
+    commit(
+      evict([...frames, { ...newFrame(key, spec, null, shownAt), thumb }]),
+    );
+    return;
+  }
+  update(key, (frame) => ({ ...respec(frame, spec), thumb, shownAt }));
+}
+
+/** The thumbnail went away; the frame stays loaded and hidden. */
+export function hideKeptFrameThumb(key: string, thumb: HTMLElement) {
+  const frame = getKeptFrame(key);
+  if (!frame || frame.thumb !== thumb) return;
+  commit(evict(frames.map((f) => (f.key === key ? { ...f, thumb: null } : f))));
+}
+
+function newFrame(
+  key: string,
+  spec: KeptFrameSpec,
+  slot: HTMLElement | null,
+  shownAt: number,
+): KeptFrame {
+  return {
+    ...spec,
+    key,
+    address: spec.url,
+    location: null,
+    history: freshFrameHistory(0),
+    nonce: 0,
+    loading: true,
+    audible: false,
     slot,
+    thumb: null,
     shownAt,
-  }));
+  };
 }
 
 /** The slot went away; the frame stays loaded and hidden. */
@@ -184,6 +250,42 @@ export function loadKeptFrame(key: string, address: string) {
     loading: true,
     audible: false,
   }));
+}
+
+/**
+ * Preview URLs a newer deploy is on its way to. Kept by URL rather than on a
+ * frame, so a page that loads mid-deploy (a preload, a frame evicted and
+ * opened again) still says so. A frame showing one of them is a push behind
+ * until reloadKeptFrame catches it up.
+ */
+let deploying: ReadonlySet<string> = new Set();
+
+export function setKeptPageDeploying(url: string, on: boolean) {
+  if (deploying.has(url) === on) return;
+  const next = new Set(deploying);
+  if (on) next.add(url);
+  else next.delete(url);
+  deploying = next;
+  for (const listener of listeners) listener();
+}
+
+/** Whether `url` is mid-deploy; read it through subscribeKeptFrames. */
+export function keptPageDeploying(url: string): boolean {
+  return deploying.has(url);
+}
+
+/**
+ * A newer deploy of `url` went live: reload the page where it stands, so it
+ * shows the latest push. Only a frame still showing that preview reloads,
+ * not one the person typed another address into, and one already loading is
+ * fetching the new deploy anyway (which also keeps two callers from loading
+ * it twice).
+ */
+export function reloadKeptFrame(key: string, url: string) {
+  const frame = getKeptFrame(key);
+  if (!frame || frame.url !== url || frame.address !== url) return;
+  if (frame.loading) return;
+  loadKeptFrame(key, frame.location ?? frame.address);
 }
 
 /**
@@ -266,6 +368,7 @@ export function dropKeptFrame(key: string) {
 /** Test seam: forget every frame. */
 export function resetKeptFrames() {
   clock = 0;
+  deploying = new Set();
   commit([]);
 }
 

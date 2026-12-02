@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { AnsweredAskCard } from "./AnsweredAskCard";
 import { MessageBubble } from "./MessageBubble";
+import { stripStylexClasses } from "../lib/strip-stylex-classes";
 
 Object.defineProperty(globalThis, "localStorage", {
   configurable: true,
@@ -46,10 +47,10 @@ test("renders a compact receipt with the question and exact answer", () => {
   );
 
   expect(html).toContain('data-answered-ask=""');
-  expect(html).toContain("self-end");
+  expect(html).toContain("AnsweredAskCard__styles.receipt");
   expect(html).toContain("Answer sent");
   expect(html).toContain("Demo choice");
-  expect(html).toContain("Which <strong>version</strong>");
+  expect(stripStylexClasses(html)).toContain("Which <strong>version</strong>");
   expect(html).toContain("Compact");
 });
 
@@ -82,7 +83,7 @@ test("MessageBubble slightly mutes a sent message until the engine reads it", ()
       owner="Kent"
     />,
   );
-  expect(html).toContain("opacity-70");
+  expect(html).toContain("MessageBubble__styles.pending");
   expect(html).toContain('data-delivery-pending="true"');
 });
 

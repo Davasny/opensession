@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { PlainEntryRow } from "./PlainThreadPanel";
 import type { PlainTimelineEntry } from "../lib/types";
+import { stripStylexClasses } from "../lib/strip-stylex-classes";
 
 // MarkdownBody reads the theme preference while rendering, and lib/theme keeps
 // that in localStorage. Same stub as WalkthroughCard.test.tsx, including the
@@ -64,7 +65,7 @@ test("a customer's **test** is bold, not asterisks", () => {
     <PlainEntryRow entry={entry({ text: "so **test** should be bold" })} />,
   );
 
-  expect(html).toContain("<strong>test</strong>");
+  expect(stripStylexClasses(html)).toContain("<strong>test</strong>");
   expect(html).not.toContain("**test**");
 });
 
@@ -78,8 +79,8 @@ test("our own replies and internal notes render markdown too", () => {
     <PlainEntryRow entry={entry({ kind: "note", text: "**heads up**" })} />,
   );
 
-  expect(reply).toContain("<strong>shipped</strong>");
-  expect(note).toContain("<strong>heads up</strong>");
+  expect(stripStylexClasses(reply)).toContain("<strong>shipped</strong>");
+  expect(stripStylexClasses(note)).toContain("<strong>heads up</strong>");
 });
 
 test("an email's hard line breaks survive without doubling them", () => {
@@ -90,7 +91,7 @@ test("an email's hard line breaks survive without doubling them", () => {
   // `breaks: true` on the shared renderer turns the newline into a <br>, so
   // the body must not ALSO be whitespace-pre-wrap or every break lands twice.
   expect(html).toContain("<br>");
-  expect(html).not.toContain("whitespace-pre-wrap");
+  expect(html).not.toContain("pre-wrap");
 });
 
 test("HTML a customer pastes stays literal text", () => {
@@ -139,7 +140,7 @@ test("image attachments carry the classes the shared lightbox watches for", () =
   expect(html).toContain('alt="broken.png"');
   // The wrapper already draws the surface; the transcript image's own border
   // and margin would double it.
-  expect(html).toContain("border-0");
+  expect(html).toContain("styles.attachmentImage");
 });
 
 test("a non-image attachment stays a download chip", () => {

@@ -6,6 +6,7 @@
  * next handler (see routes/index.ts for the dispatch order).
  */
 
+import { ADMIN_ONLY_ERROR, viewerManages } from "./admin-gate";
 import type { RouteContext } from "./context";
 import { getAgents } from "../agents-registry";
 import {
@@ -35,7 +36,14 @@ import {
   setModelProvider,
   type ModelProviderConfig,
 } from "../model-providers";
-import { discoverProviderModels } from "../model-discovery";
+import { canDiscoverModels, discoverProviderModels } from "../model-discovery";
+import {
+  normalizeVertexCredential,
+  VERTEX_DEFAULT_LOCATION,
+  VERTEX_PROVIDER_ID,
+  vertexProject,
+  vertexServiceAccount,
+} from "../vertex-provider";
 import {
   isPiModelId,
   piEngineEnabled,
@@ -58,9 +66,17 @@ function publicProvider(
     ...(p.baseURL ? { baseURL: p.baseURL } : {}),
     ...(p.api ? { api: p.api } : {}),
     ...(p.name ? { name: p.name } : {}),
+    ...(id === VERTEX_PROVIDER_ID
+      ? {
+          ...(p.project ? { project: p.project } : {}),
+          ...(vertexProject(p) ? { billedProject: vertexProject(p) } : {}),
+          location: p.location || VERTEX_DEFAULT_LOCATION,
+        }
+      : {}),
     ...(p.discoverModels ? { discoverModels: true } : {}),
     ...(p.discovered?.at ? { discoveredAt: p.discovered.at } : {}),
     ...(p.catalogFile ? { catalogFile: p.catalogFile } : {}),
+    ...(canDiscoverModels(id, p) ? { canDiscover: true } : {}),
     catalogModels: catalogIds.length,
     models: pickerModels.filter((m) => m.startsWith(`pi/${id}/`)),
   };
@@ -160,12 +176,20 @@ export async function bootstrapUserAuthOnConnect(
       const existing = team.find(
         (m) => typeof m.github === "string" && m.github.toLowerCase() === key,
       );
+      // Whoever turns sign-in on runs the instance: they are its Owner
+      // when it has none yet (roles.ts).
+      const hasOwner = team.some((m) => m.role === "owner");
       if (existing) {
         existing.github = login;
         if (typeof existing.name !== "string" || !existing.name.trim())
           existing.name = name?.trim() || login;
+        if (!hasOwner) existing.role = "owner";
       } else {
-        team.push({ name: name?.trim() || login, github: login });
+        team.push({
+          name: name?.trim() || login,
+          github: login,
+          ...(hasOwner ? {} : { role: "owner" }),
+        });
       }
       (config.identity as Record<string, unknown>).team = team;
       // Preflight: refuse to flip the gate unless the github login is now
@@ -370,6 +394,8 @@ export async function handleConnectionsRoutes(
   if (mcpOauthMatch && req.method === "DELETE") {
     const { removeMcpOauthGrant } = await import("../mcp-oauth");
     const me = url.searchParams.get("scope") === "me";
+    // Your own sign-in is yours; the shared one is the organization's.
+    if (!me && !viewerManages(ctx)) return adminOnlyResponse();
     const ok = await removeMcpOauthGrant(
       decodeURIComponent(mcpOauthMatch[1]),
       me ? ctx.authUser?.login || ctx.authUser?.name || undefined : undefined,
@@ -384,6 +410,7 @@ export async function handleConnectionsRoutes(
   if (mcpOauthStartMatch && req.method === "POST") {
     const name = decodeURIComponent(mcpOauthStartMatch[1]);
     const body = (await req.json().catch(() => ({}))) as { scope?: string };
+    if (body.scope !== "me" && !viewerManages(ctx)) return adminOnlyResponse();
     const cfg = (await import("../connections")).readMcpConfig().mcpServers[
       name
     ] as { url?: string; oauthUrl?: string } | undefined;
@@ -424,6 +451,7 @@ export async function handleConnectionsRoutes(
       token?: string;
       scope?: string;
     };
+    if (body.scope !== "me" && !viewerManages(ctx)) return adminOnlyResponse();
     const token = typeof body.token === "string" ? body.token.trim() : "";
     if (!token)
       return Response.json({ error: "Paste an API token" }, { status: 400 });
@@ -459,6 +487,7 @@ export async function handleConnectionsRoutes(
 
   const mcpDelMatch = path.match(/^\/api\/connections\/mcp\/([^/]+)$/);
   if (mcpDelMatch && (req.method === "DELETE" || req.method === "PUT")) {
+    if (!viewerManages(ctx)) return adminOnlyResponse();
     const name = decodeURIComponent(mcpDelMatch[1]);
 
     if (req.method === "DELETE") {
@@ -553,11 +582,20 @@ export async function handleConnectionsRoutes(
     if (!body || typeof body !== "object") {
       return Response.json({ error: "Invalid JSON" }, { status: 400 });
     }
-    const apiKey =
-      typeof body.apiKey === "string"
-        ? // Strip all whitespace — pasted keys often carry line-wrap newlines.
-          body.apiKey.replace(/\s+/g, "")
-        : undefined;
+    let apiKey: string | undefined;
+    try {
+      apiKey =
+        typeof body.apiKey !== "string"
+          ? undefined
+          : id === VERTEX_PROVIDER_ID
+            ? // A Vertex API key, or a service account file whose private
+              // key must keep its spaces.
+              normalizeVertexCredential(body.apiKey)
+            : // Strip all whitespace — pasted keys often carry line-wrap newlines.
+              body.apiKey.replace(/\s+/g, "");
+    } catch (e: any) {
+      return Response.json({ error: e?.message }, { status: 400 });
+    }
     const baseURL =
       typeof body.baseURL === "string" ? body.baseURL.trim() : undefined;
     const api = typeof body.api === "string" ? body.api.trim() : undefined;
@@ -568,6 +606,10 @@ export async function handleConnectionsRoutes(
       );
     }
     const name = typeof body.name === "string" ? body.name.trim() : undefined;
+    const project =
+      typeof body.project === "string" ? body.project.trim() : undefined;
+    const location =
+      typeof body.location === "string" ? body.location.trim() : undefined;
     const discoverModels =
       typeof body.discoverModels === "boolean"
         ? body.discoverModels
@@ -575,12 +617,30 @@ export async function handleConnectionsRoutes(
     const models = Array.isArray(body.models)
       ? body.models.filter((m: unknown): m is string => typeof m === "string")
       : undefined;
+    if (id === VERTEX_PROVIDER_ID) {
+      const stored = modelProviders()[id];
+      const effective = {
+        apiKey: apiKey ?? stored?.apiKey,
+        project: project ?? stored?.project,
+      };
+      if (vertexServiceAccount(effective.apiKey) && !vertexProject(effective)) {
+        return Response.json(
+          {
+            error:
+              "The service account key has no project_id. Enter the Google Cloud project to bill.",
+          },
+          { status: 400 },
+        );
+      }
+    }
     try {
       await setModelProvider(id, {
         apiKey,
         baseURL,
         api: api as ModelProviderConfig["api"] | "" | undefined,
         name,
+        project,
+        location,
         discoverModels,
       });
       // setModelProvider validated the effective provider before writing.
@@ -607,7 +667,11 @@ export async function handleConnectionsRoutes(
       }
       let discovery: { added: number; models: string[] } | undefined;
       let discoveryError: string | undefined;
-      if (discoverModels && savedProvider?.baseURL && savedProvider.apiKey) {
+      if (
+        discoverModels &&
+        savedProvider?.apiKey &&
+        canDiscoverModels(id, savedProvider)
+      ) {
         try {
           discovery = await discoverProviderModels(id);
         } catch (e: any) {
@@ -1123,4 +1187,11 @@ export async function handleConnectionsRoutes(
   }
 
   return undefined;
+}
+
+function adminOnlyResponse(): Response {
+  return Response.json(
+    { error: ADMIN_ONLY_ERROR, adminOnly: true },
+    { status: 403 },
+  );
 }

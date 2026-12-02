@@ -13,6 +13,7 @@ import { handleStaticAssetsRoutes } from "./static-assets";
 import { handlePlainRoutes } from "./plain";
 import { handleFeedsRoutes } from "./feeds";
 import { handleSlackChannelRoutes } from "./slack-channels";
+import { handleMeetingNotesRoutes } from "./meeting-notes";
 import { handleSlackComposeRoutes } from "./slack-compose";
 import { handleSystemRoutes } from "./system";
 import { handleMemoryDiagnosticsRoutes } from "./memory-diagnostics";
@@ -70,6 +71,9 @@ import { handleWorkflowsRoutes } from "./workflows";
 import { handleReportsRoutes } from "./reports";
 import { handleDatabasesRoutes } from "./databases";
 import { handleAnalyticsRoutes } from "./analytics";
+import { handleChartMogulRoutes } from "./chartmogul";
+import { handleMcpAnalyticsRoutes } from "./mcp-analytics";
+import { handleRoadmapRoutes } from "./roadmap";
 import { handleSearchRoutes } from "./search";
 import { handleSetupRoutes } from "./setup";
 import { handleOs1UpdateRoutes } from "./os1-update";
@@ -88,6 +92,7 @@ export const routeHandlers: RouteHandler[] = [
   handlePlainRoutes,
   handleFeedsRoutes,
   handleSlackChannelRoutes,
+  handleMeetingNotesRoutes,
   handleSlackComposeRoutes,
   handleSystemRoutes,
   handleMemoryDiagnosticsRoutes,
@@ -152,6 +157,9 @@ export const routeHandlers: RouteHandler[] = [
   handleReportsRoutes,
   handleDatabasesRoutes,
   handleAnalyticsRoutes,
+  handleChartMogulRoutes,
+  handleMcpAnalyticsRoutes,
+  handleRoadmapRoutes,
   handleSearchRoutes,
   handleSetupRoutes,
   handleInstanceSettingsRoutes,

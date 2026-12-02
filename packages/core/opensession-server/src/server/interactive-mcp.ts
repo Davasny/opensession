@@ -17,10 +17,12 @@ import { lazyServerRecord } from "./inprocess-mcp";
 import { deskNavigationMcp } from "./desk-navigation-mcp";
 import { createSessionsMcpServer } from "../agents/slack/sessions-tools";
 import {
+  humanPrompter,
   interactivePrompter,
   sessionCreationOwner,
   waitContinuationOwner,
 } from "./session-actors";
+import { canManage, personRole } from "./roles";
 import { isDevInstance } from "./dev-mode";
 import { createRunnersMcpServer } from "./runners-mcp";
 import { createAdminMcpServer } from "../agents/slack/admin-tools";
@@ -47,14 +49,24 @@ import {
 } from "../agents/slack/goal-tools";
 import { createPapercutsMcpServer } from "../agents/slack/papercuts-tools";
 import { createTodosMcpServer } from "../agents/slack/todos-tools";
+import { createRoadmapMcpServer } from "../agents/slack/roadmap-tools";
 import { createSearchMcpServer } from "../agents/slack/search-tools";
 import { createAssetsMcpServer } from "../agents/slack/assets-tools";
 import { createChartsMcpServer } from "./charts-mcp";
+import {
+  chartmogulToolsAvailable,
+  createChartMogulMcpServer,
+} from "./chartmogul-mcp";
+import {
+  createMcpAnalyticsMcpServer,
+  mcpAnalyticsToolsAvailable,
+} from "./mcp-analytics-mcp";
 import { createHtmlMcpServer } from "./html-mcp";
 import { createCommentsMcpServer } from "./comments-mcp";
 import { createDatabasesMcpServer } from "../agents/slack/databases-tools";
 import { createWorkflowsMcpServer } from "../agents/slack/workflow-tools";
 import { createSelfDeployMcpServer } from "./self-deploy";
+import { createUsageMcpServer } from "./usage-mcp";
 import { createWebMcpServer } from "./web-mcp";
 import { callMcpTool } from "./mcp-client";
 import { papercutsEnabledForRepo } from "./papercuts";
@@ -142,6 +154,28 @@ export function editorFixtureGrantUser(
   return session?.createdByLogin || undefined;
 }
 
+/** ChartMogul's read-only tools, once the instance has a key (the
+ *  ChartMogul page in Library connects one). Absent otherwise, so a run
+ *  without ChartMogul is not told about tools that can only fail. */
+function chartmogulServerFor(): Record<string, () => unknown> {
+  if (!chartmogulToolsAvailable()) return {};
+  return { "opensession-chartmogul": () => createChartMogulMcpServer() };
+}
+
+/** PostHog's MCP analytics, once the instance is connected (the PostHog
+ *  page in Library connects it): query it and save charts to the
+ *  page. Absent otherwise, as ChartMogul's are. */
+function mcpAnalyticsServerFor(
+  sessionId: string,
+  user: string,
+): Record<string, () => unknown> {
+  if (!mcpAnalyticsToolsAvailable()) return {};
+  return {
+    "opensession-mcp-analytics": () =>
+      createMcpAnalyticsMcpServer({ sessionId, user }),
+  };
+}
+
 function desktopServerFor(sessionId: string): Record<string, unknown> {
   if (!findSession(sessionId)?.sandbox?.provider) return {};
   return {
@@ -184,12 +218,65 @@ export function plainDiscussionSessionMcp(
   };
 }
 
+/**
+ * Whether the person behind a turn manages the organization (roles.ts). Their
+ * own turn decides; a machine's turn (a worker report, an agent message)
+ * falls back to whoever started the session, so a Member's session never
+ * picks up admin tools through one.
+ */
+function turnManages(user?: string, sessionId?: string): boolean {
+  const person =
+    humanPrompter(user) ??
+    (sessionId ? findSession(sessionId)?.createdBy : undefined);
+  return canManage(personRole(person));
+}
+
+/**
+ * Servers an Ask session does not get. Ask mode is read-only: the runner
+ * fences its file and shell tools, but these three would still run commands
+ * in its checkout (a script run, a Portal's setup and app) or land write
+ * agents' branches on it (a workflow's merge()). An Ask child shares its
+ * parent's checkout, so without this a reviewer could change the work it is
+ * reviewing.
+ */
+export const ASK_WITHHELD_SERVERS = [
+  "opensession-scripts",
+  "opensession-portals",
+  "opensession-workflows",
+] as const;
+
 export function interactiveMcpServers(
   user?: string,
   sessionId?: string,
   promptEntryId?: string,
+  /** The session's mode, for a create whose session is not cached yet. */
+  mode?: string,
 ): Record<string, unknown> {
   const createdBy = user || productName();
+  // A Member's turn gets no Runner or self-deploy tools, and the admin
+  // server's MCP connection tools stay locked.
+  const manages = turnManages(user, sessionId);
+  const servers = interactiveServerRecord(
+    user,
+    sessionId,
+    promptEntryId,
+    createdBy,
+    manages,
+  );
+  const sessionMode =
+    mode ?? (sessionId ? findSession(sessionId)?.mode : undefined);
+  if (sessionMode === "ask")
+    for (const name of ASK_WITHHELD_SERVERS) delete servers[name];
+  return servers;
+}
+
+function interactiveServerRecord(
+  user: string | undefined,
+  sessionId: string | undefined,
+  promptEntryId: string | undefined,
+  createdBy: string,
+  manages: boolean,
+): Record<string, unknown> {
   return lazyServerRecord({
     "opensession-sessions": () =>
       createSessionsMcpServer({
@@ -214,20 +301,33 @@ export function interactiveMcpServers(
         isPrivate: false,
         createdBy,
         isAdmin: true,
+        managesOrganization: manages,
         // A person who pressed send; scheduled ticks and machine actors
         // resolve to undefined and cannot set an automation's mcpRunAs.
         actingUser: interactivePrompter(user) ?? undefined,
       }),
     // Runners are deliberately trusted persistent machines for platform-locked
     // work. Interactive-only: untrusted automation text must never reach one.
-    "opensession-runners": () => createRunnersMcpServer({ user, sessionId }),
+    ...(manages
+      ? {
+          "opensession-runners": () =>
+            createRunnersMcpServer({ user, sessionId }),
+        }
+      : {}),
     // Long-running goals: create/list/steer persistent, self-pacing missions.
     "opensession-goals": () =>
-      createGoalsMcpServer({ createdBy, isAdmin: true }),
+      createGoalsMcpServer({
+        createdBy,
+        isAdmin: true,
+        currentSessionId: sessionId,
+      }),
     // Search past sessions' distilled records (session-index.ts). Read-only,
     // but transcripts can hold sensitive material — interactive-only like the
     // siblings (the automation gate in the run-rpc builder below fails closed).
     "opensession-search": () => createSearchMcpServer(),
+    // Subscription headroom for planning: accounts this user may run on,
+    // with used/remaining percent per limit. Read-only.
+    "opensession-usage": () => createUsageMcpServer({ user }),
     // Self-deploy: ff-only deploy of THIS instance to a sha + restart, with a
     // last-known-good pin, health gate, and watchdog-covered rollback
     // (deploy/self-deploy.sh). Interactive-only like every sibling — a deploy
@@ -236,7 +336,7 @@ export function interactiveMcpServers(
     // Withheld from dev instances too: the script targets the PRODUCTION
     // service/state (opensession.service, ~/.opensession-deploy), so a
     // throwaway preview must never carry a tool that restarts prod.
-    ...(isDevInstance()
+    ...(isDevInstance() || !manages
       ? {}
       : {
           "opensession-self-deploy": () =>
@@ -575,6 +675,21 @@ export function interactiveMcpServers(
               sessionId,
               user: createdBy,
             }),
+          // The company roadmap (Library → Roadmap): read the direction and
+          // plan, file ideas with their evidence, link work and post
+          // progress. Interactive-only: automation input does not get to
+          // change the company's plan.
+          "opensession-roadmap": () =>
+            createRoadmapMcpServer({
+              sessionId,
+              user: createdBy,
+              // The default product: the one this session's repository
+              // belongs to. A scratch session works in none.
+              repos: async () => {
+                const s = findSession(sessionId);
+                return s && s.mode !== "scratch" ? await sessionRepoIds(s) : [];
+              },
+            }),
           // "Check back on this later": a durable kernel-timer prompt delivered
           // to THIS session (scheduled-prompts.ts). Interactive-only: it
           // authors a future turn in a human's session.
@@ -586,6 +701,11 @@ export function interactiveMcpServers(
           // Friction log — log_papercut/list_papercuts, per-repo toggle in
           // Settings → Papercuts (dropped here when the repo opted out).
           ...papercutsServerFor(sessionId, "prompt", createdBy),
+          // The company's subscription revenue, read-only. Interactive-only:
+          // revenue and customer names are company data, and automation
+          // input does not get to steer what is read out of them.
+          ...chartmogulServerFor(),
+          ...mcpAnalyticsServerFor(sessionId, createdBy),
           // The Sandbox desktop for the agent: screenshot, mouse, keyboard.
           // Only a sandboxed session has one; the person watches the same
           // screen in the session's Desktop tab.

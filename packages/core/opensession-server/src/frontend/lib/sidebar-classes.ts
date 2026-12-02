@@ -3,11 +3,6 @@
  * components so Sidebar, SidebarItem, FeedRows and PrRow can all wear the same
  * geometry without one of them drifting.
  *
- * Everything here is written out in full on purpose. Tailwind scans source
- * TEXT, so a class assembled at runtime — `` `sidebar-status-${tone}` `` and
- * its Tailwind equivalent alike — compiles to nothing at all. A lookup of
- * complete literals is the only shape that survives.
- *
  * ── The two signals (desktop) ───────────────────────────────────────────────
  * Two properties carry the whole rail, and they are INDEPENDENT. Read them as
  * separate questions, and do not bundle them into one "kind" again.
@@ -17,7 +12,7 @@
  *
  *   36px  a FULL LINE. Session/PR/support/archived rows, and the headings
  *         that title a set of rows and lead with a mark: a repo or feed band,
- *         an automation group, Archived. See {@link SIDEBAR_HEADER_ROW}.
+ *         an automation group, Archived. See the `item` heading.
  *   32px  the tool rows, and only them. They lead with the same 22px glyph on
  *         the same rail as a full line, so the column reads unbroken, but the
  *         strip is a short list of places above the work rather than part of
@@ -29,7 +24,7 @@
  *         Recent / Yesterday / Urgent), and the top-level groupings that read
  *         as lanes over the whole list: Needs review, Approved, Awaiting
  *         review, Pinned.
- *         See {@link SIDEBAR_LANE_HEADER} and {@link SIDEBAR_BAND_TOGGLE}.
+ *         See the `lane` heading and {@link SIDEBAR_BAND_TOGGLE}.
  *
  * The HOVER FILL says whether clicking takes you somewhere. Only a line that
  * NAVIGATES paints one ({@link SIDEBAR_HOVER_LAYER}): the rows, the tool rows,
@@ -67,6 +62,1006 @@
  * without anyone re-deriving them.
  */
 
+import * as stylex from "@stylexjs/stylex";
+import {
+  sidebarBandMarker,
+  sidebarHeaderMarker,
+  sidebarRowMarker,
+  sidebarWorkspacesHeadMarker,
+} from "../ui/markers.stylex";
+import { classString as sx, type Styles } from "../ui/sx";
+import {
+  color,
+  corner,
+  focus,
+  geometry,
+  glassRow,
+  leading,
+  media,
+  motion,
+  radius,
+  shadow,
+  sidebarScale as scale,
+  space,
+  text,
+  weight,
+} from "../ui/tokens.stylex";
+import { appBodyMarker } from "../ui/markers.stylex";
+import {
+  sidebarCog,
+  sidebarToolMarker,
+  sidebarToolScale,
+  bandDragScale,
+  rowMetaScale,
+} from "./sidebar.stylex";
+
+/** A row's right padding: at rest, at rest on a phone, and under a pointer. */
+const rowRight = (rest: string, restPhone: string, hover: string) => ({
+  default: rest,
+  [media.phone]: restPhone,
+  ":hover": { default: null, [media.hover]: hover },
+});
+
+/**
+ * The pieces of the rail that are StyleX. The constants below that read
+ * `stylex.props(...)` are these styles as class strings, for call sites that
+ * compose strings.
+ */
+export const sidebarStyles = stylex.create({
+  headerDragging: {
+    borderRadius: radius.md,
+    backgroundColor: color.hover,
+    opacity: bandDragScale.ghostOpacity,
+    boxShadow: bandDragScale.ghostRing,
+  },
+  // A heading's name in bold, sized to its content rather than the row.
+  groupNameStrong: { flex: "0 1 auto", fontWeight: weight.strong },
+  strong: { fontWeight: weight.strong },
+  // One line that ends in an ellipsis, and may shrink to nothing.
+  truncate: {
+    minWidth: 0,
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+  },
+  shrink0: { flexShrink: 0 },
+  // A row's leading dot, at the inline dot size.
+  inlineDot: {
+    width: geometry.dotInline,
+    height: geometry.dotInline,
+    borderRadius: radius.pill,
+  },
+  // A people or automations band: the air above it, and below it the
+  // room the next band or the rail's end needs.
+  bandTop: { marginTop: space.s8 },
+  bandEndTight: { paddingBottom: space.s8 },
+  bandEnd: { paddingBottom: space.s32 },
+  // A row's rename field: the title's box, at the title's size on desktop.
+  rename: {
+    minWidth: 0,
+    flex: "1 1 0%",
+    fontWeight: weight.medium,
+    // The small field's own steps, restated (xstyle merges into its call),
+    // then the title's size on desktop.
+    fontSize: {
+      default: text.label,
+      [media.phone]: text.inputPhone,
+      [media.desktop]: text.itemTitle,
+    },
+  },
+  // The face of whoever tagged you, in the slot the unread dot would use.
+  mention: {
+    position: "relative",
+    marginLeft: space.s4,
+    display: "flex",
+    flexShrink: 0,
+    alignItems: "center",
+  },
+  mentionLink: { cursor: "pointer" },
+  // Its accent mark, cut out of the face in the panel colour.
+  mentionDot: {
+    position: "absolute",
+    right: geometry.countBadgeOffset,
+    bottom: geometry.countBadgeOffset,
+    boxShadow: rowMetaScale.mentionCutout,
+  },
+  // A row action's ink, one colour per call so a pinned action keeps its
+  // accent under the pointer.
+  actionPlain: {
+    color: {
+      default: color.faint,
+      ":hover": { default: null, [media.hover]: color.fg },
+    },
+  },
+  // Accent as text is the readable ink (Tailwind's `text-accent`).
+  actionOn: { color: color.accentInk },
+  actionDone: {
+    color: {
+      default: color.faint,
+      ":hover": { default: null, [media.hover]: color.green },
+    },
+  },
+  actionDanger: {
+    color: {
+      default: color.faint,
+      ":hover": { default: null, [media.hover]: color.red },
+    },
+  },
+  // See SIDEBAR_DENSITY_VARS. Compact is desktop-only and keyed on the same
+  // element's `data-density`.
+  density: {
+    "--sidebar-row-pad": {
+      default: scale.rowPad,
+      [media.desktop]: {
+        default: null,
+        ":is([data-density=compact])": scale.rowPadCompact,
+      },
+    },
+    "--sidebar-tool-pad": {
+      default: scale.toolPad,
+      [media.desktop]: {
+        default: null,
+        ":is([data-density=compact])": scale.toolPadCompact,
+      },
+    },
+    "--sidebar-line-h": {
+      default: scale.lineHeight,
+      [media.desktop]: {
+        default: null,
+        ":is([data-density=compact])": scale.lineHeightCompact,
+      },
+    },
+    "--sidebar-cap-h": {
+      default: scale.caption,
+      [media.desktop]: {
+        default: null,
+        ":is([data-density=compact])": scale.captionCompact,
+      },
+    },
+    "--sidebar-band-slot": {
+      default: scale.bandSlot,
+      [media.desktop]: {
+        default: null,
+        ":is([data-density=compact])": scale.bandSlotCompact,
+      },
+    },
+    "--sidebar-group-gap": {
+      default: scale.groupGap,
+      [media.desktop]: {
+        default: null,
+        ":is([data-density=compact])": scale.groupGapCompact,
+      },
+    },
+    "--sidebar-row-action": {
+      default: scale.rowAction,
+      [media.desktop]: {
+        default: null,
+        ":is([data-density=compact])": scale.rowActionCompact,
+      },
+    },
+  },
+  // See SIDEBAR_PLACE_DENSITY_VARS. Replaces density's tool pad outright
+  // (StyleX merges by property), so it holds at both densities.
+  placeRows: { "--sidebar-tool-pad": scale.rowPadVar },
+  // See SIDEBAR_CHANNEL_DENSITY_VARS. Replaces density's tool pad the same way.
+  channelRows: {
+    "--sidebar-tool-pad": {
+      default: scale.channelPad,
+      [media.desktop]: {
+        default: null,
+        ":is([data-density=compact])": scale.channelPadCompact,
+      },
+    },
+  },
+  rail: {
+    position: "relative",
+    display: "flex",
+    width: scale.rail,
+    height: scale.rail,
+    flex: `0 0 ${scale.rail}`,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  railGap: { gap: scale.railGap },
+  // A line under a row's title starts where the title does: past the rail
+  // and the gap after it.
+  metaIndent: { paddingLeft: `calc(${scale.rail} + ${scale.railGap})` },
+  // A layer, not a colour: see SIDEBAR_HOVER_LAYER.
+  hoverLayer: {
+    backgroundImage: {
+      default: null,
+      ":hover": {
+        default: null,
+        [media.hover]: `linear-gradient(${color.hover}, ${color.hover})`,
+      },
+      // Glass: the selected row is a plate, which the hover does not wash.
+      ":is(html[data-material=glass] *):is(button[data-sidebar-row][data-selected])":
+        glassRow.gloss,
+    },
+  },
+  group: { marginBottom: scale.groupGapVar },
+  navX: {
+    "--sidebar-nav-x": {
+      default: scale.navX,
+      [media.desktop]: scale.navXDesktop,
+    },
+  },
+  list: {
+    flex: "none",
+    overflowY: "visible",
+    paddingInline: { default: space.s12, [media.desktop]: scale.navXVar },
+    paddingTop: scale.listTop,
+    paddingBottom: space.s0,
+  },
+  independentSection: {
+    display: "block",
+    minWidth: 0,
+    flex: "none",
+    marginInline: { default: space.s12, [media.desktop]: scale.navXVar },
+  },
+  independentScroll: {
+    minWidth: 0,
+    overflowY: "visible",
+    paddingBottom: space.s6,
+  },
+  // A lid, not a wash: see SIDEBAR_ROW_CHIP.
+  rowChip: {
+    backgroundColor: {
+      default: null,
+      ":hover": { default: null, [media.hover]: color.rowChip },
+    },
+  },
+
+  // ── Headings: see sidebarHeader ──
+  header: {
+    outline: { default: null, ":focus-visible": focus.ring },
+    outlineOffset: { default: null, ":focus-visible": focus.insetOffset },
+    display: "flex",
+    width: "100%",
+    alignItems: "center",
+    gap: scale.railGap,
+    borderRadius: scale.headerRadius,
+    ["cornerShape"]: corner.squircle,
+    borderStyle: "none",
+    backgroundColor: color.transparent,
+    fontWeight: weight.medium,
+    letterSpacing: 0,
+    color: {
+      default: color.dim,
+      ":hover": { default: null, [media.hover]: color.fg },
+    },
+    paddingTop: { default: scale.headerPadPhone, [media.desktop]: space.s4 },
+    paddingRight: { default: space.s4, [media.desktop]: space.s6 },
+    paddingBottom: { default: scale.headerPadPhone, [media.desktop]: space.s4 },
+    paddingLeft: { default: space.s4, [media.desktop]: scale.railPadVar },
+    transitionProperty: "color, background-color",
+    transitionDuration: motion.micro,
+    transitionTimingFunction: motion.ease,
+  },
+  headerItem: {
+    fontSize: { default: text.body, [media.desktop]: text.itemTitle },
+    height: { default: null, [media.desktop]: scale.lineHeightVar },
+    minHeight: { default: null, [media.desktop]: scale.lineHeightVar },
+  },
+  headerLane: {
+    // A caption toggles its lane, and on a phone its 34px box is under a
+    // finger's 44: an ::after reaches into the air above and below it to
+    // make up the rest without moving anything.
+    position: { default: "relative", [media.desktop]: null },
+    "::after": {
+      content: { default: null, [media.phone]: '""' },
+      position: "absolute",
+      insetInline: space.s0,
+      top: geometry.touchBleed,
+      bottom: geometry.touchBleed,
+    },
+    gap: scale.laneGap,
+    paddingTop: { default: scale.lanePadTopPhone, [media.desktop]: space.s4 },
+    paddingBottom: {
+      default: scale.lanePadBottomPhone,
+      [media.desktop]: space.s4,
+    },
+    // Under a place title (the new layout) the captions take the rows' own
+    // size and weight, set apart by their muted ink alone.
+    fontSize: {
+      default: text.label,
+      [stylex.when.ancestor(":is([data-new-layout])", appBodyMarker)]:
+        text.itemTitle,
+    },
+    fontWeight: {
+      default: weight.heading,
+      [stylex.when.ancestor(":is([data-new-layout])", appBodyMarker)]:
+        weight.medium,
+    },
+    height: { default: null, [media.desktop]: scale.captionVar },
+    minHeight: { default: null, [media.desktop]: scale.captionVar },
+  },
+  headerSelected: { backgroundColor: color.selected, color: color.fg },
+  headerInert: { cursor: "default", color: color.dim },
+  stickyLane: {
+    // Relative on a phone for the caption's touch ::after (see headerLane).
+    position: { default: "relative", [media.desktop]: "sticky" },
+    top: { default: null, [media.desktop]: scale.bandSlotVar },
+    zIndex: { default: null, [media.desktop]: scale.laneLayer },
+  },
+  stickyLaneNested: {
+    top: {
+      default: null,
+      [media.desktop]: `calc(${scale.bandSlotVar} + ${scale.lineHeightVar})`,
+    },
+    zIndex: { default: null, [media.desktop]: scale.nestedLaneLayer },
+  },
+  groupName: {
+    minWidth: 0,
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+    textAlign: "left",
+  },
+  laneName: { paddingLeft: { default: space.s2, [media.desktop]: space.s0 } },
+  count: { fontWeight: weight.medium, color: color.faint },
+  dot: {
+    width: scale.dot,
+    height: scale.dot,
+    flexShrink: 0,
+    borderRadius: radius.pill,
+    opacity: scale.dotOpacity,
+  },
+  chevron: {
+    flexShrink: 0,
+    color: {
+      default: color.faint,
+      [stylex.when.ancestor(":hover", sidebarHeaderMarker)]: {
+        default: null,
+        [media.hover]: color.fg,
+      },
+    },
+    // ui-audit-keep: the header's disclosure chevron; the header itself is the control.
+    opacity: {
+      default: 0,
+      [stylex.when.ancestor(":hover", sidebarHeaderMarker)]: {
+        default: null,
+        [media.hover]: 1,
+      },
+    },
+    transitionProperty: "transform, opacity",
+    transitionDuration: motion.micro,
+    transitionTimingFunction: motion.ease,
+  },
+  chevronCollapsed: { opacity: 1 },
+
+  // ── Rows: see sidebarRow ──
+  row: {
+    outline: { default: null, ":focus-visible": focus.ring },
+    outlineOffset: { default: null, ":focus-visible": focus.insetOffset },
+    position: "relative",
+    marginTop: space.s2,
+    width: "100%",
+    borderRadius: radius.control,
+    ["cornerShape"]: corner.squircle,
+    borderWidth: 0,
+    // The attribute as well as the option: previewSidebarSelection lights
+    // a row by setting `data-selected` before React's render commits.
+    backgroundColor: {
+      default: color.transparent,
+      ":is([data-selected])": color.selected,
+      ":is(html[data-material=glass] *):is(button[data-sidebar-row][data-selected])":
+        glassRow.plate,
+    },
+    boxShadow: {
+      default: null,
+      ":is(html[data-material=glass] *):is(button[data-sidebar-row][data-selected])":
+        glassRow.shadow,
+    },
+    paddingBlock: {
+      default: scale.rowPadVar,
+      [media.phone]: scale.rowPadPhone,
+    },
+    paddingLeft: {
+      default: scale.railPadVar,
+      [media.phone]: scale.rowInsetPhone,
+    },
+    textAlign: "left",
+    color: color.fg,
+  },
+  rowRail: { display: "flex", alignItems: "center", gap: scale.railGap },
+  rowBlock: { display: "block" },
+  rowSwipe: { zIndex: 1, marginTop: space.s0, touchAction: "pan-y" },
+  // A swiped row's slide: none under the finger, quick to settle open,
+  // the standard step back to rest. One layer only while it moves.
+  slideDrag: { transitionProperty: "none", willChange: "transform" },
+  slideOpen: {
+    transitionProperty: "transform",
+    transitionDuration: motion.micro,
+    transitionTimingFunction: motion.ease,
+    willChange: "transform",
+  },
+  slideRest: {
+    transitionProperty: "transform",
+    transitionDuration: motion.standard,
+    transitionTimingFunction: motion.ease,
+  },
+  rowSelected: {
+    backgroundColor: {
+      default: color.selected,
+      ":is(html[data-material=glass] *):is(button[data-sidebar-row][data-selected])":
+        glassRow.plate,
+    },
+  },
+  reserve1: { paddingRight: rowRight(space.s8, space.s8, scale.reserve1) },
+  reserve2: { paddingRight: rowRight(space.s8, space.s8, scale.reserve2) },
+  reserve3: { paddingRight: rowRight(space.s8, space.s8, scale.reserve3) },
+  reserve4: { paddingRight: rowRight(space.s8, space.s8, scale.reserve4) },
+  standing1: {
+    paddingRight: rowRight(
+      scale.reserveStanding,
+      scale.reserveStandingPhone,
+      scale.reserveStanding,
+    ),
+  },
+  standing2: {
+    paddingRight: rowRight(
+      scale.reserveStanding,
+      scale.reserveStandingPhone,
+      scale.reserve2,
+    ),
+  },
+  title: {
+    minWidth: 0,
+    flex: "1 1 0%",
+    overflow: "hidden",
+    whiteSpace: "nowrap",
+    WebkitMaskImage: `linear-gradient(to right, ${color.mask} ${scale.titleFade}, transparent)`,
+    maskImage: `linear-gradient(to right, ${color.mask} ${scale.titleFade}, transparent)`,
+    fontSize: { default: text.body, [media.desktop]: text.itemTitle },
+    lineHeight: scale.titleLeading,
+    fontWeight: {
+      default: weight.medium,
+      [stylex.when.ancestor(":is([data-waiting])", sidebarRowMarker)]:
+        weight.heading,
+      [stylex.when.ancestor(":is([data-finished-unread])", sidebarRowMarker)]:
+        weight.heading,
+    },
+    color: {
+      default: color.dim,
+      [stylex.when.ancestor(":is([data-selected])", sidebarRowMarker)]:
+        color.fg,
+      [stylex.when.ancestor(":is([data-unread])", sidebarRowMarker)]: color.fg,
+    },
+  },
+  // A session row's positioned chip (pin, archive, keep).
+  chip: {
+    position: "absolute",
+    top: "50%",
+    translate: "0 -50%",
+    display: {
+      default: "none",
+      [stylex.when.ancestor(":hover", sidebarRowMarker)]: {
+        default: null,
+        [media.hover]: "flex",
+      },
+    },
+    width: scale.rowActionVar,
+    height: scale.rowActionVar,
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: radius.md,
+    ["cornerShape"]: corner.squircle,
+    fontSize: scale.chipGlyph,
+    lineHeight: leading.none,
+    color: {
+      default: color.faint,
+      ":hover": { default: null, [media.hover]: color.fg },
+    },
+  },
+  chipEdge: { right: scale.chipEdge },
+  chipSecond: { right: scale.chipSecond },
+  chipOn: { backgroundColor: color.pressed, color: color.fg },
+  // A standing chip is the add mark, whose + badge hangs past the inbox
+  // glyph. At the 7px edge the badge nearly touched the row's end, so the
+  // chip sits 3px further in (KeepInSidebarMark centres glyph and badge).
+  chipStanding: {
+    display: "flex",
+    right: { default: space.s10, [media.phone]: space.s0 },
+    width: { default: scale.rowActionVar, [media.phone]: scale.touchTarget },
+    height: { default: scale.rowActionVar, [media.phone]: scale.touchTarget },
+  },
+  // A rail row's chip cluster, and one chip in it.
+  rowActions: {
+    position: "absolute",
+    top: "50%",
+    right: scale.chipEdge,
+    translate: "0 -50%",
+    display: {
+      default: "none",
+      [stylex.when.ancestor(":hover", sidebarRowMarker)]: {
+        default: null,
+        [media.hover]: "inline-flex",
+      },
+    },
+    alignItems: "center",
+    gap: space.s4,
+    borderRadius: radius.sm,
+    ["cornerShape"]: corner.squircle,
+  },
+  rowActionsHidden: { display: "none" },
+  rowAction: {
+    display: "inline-flex",
+    width: scale.rowActionVar,
+    height: scale.rowActionVar,
+    cursor: "pointer",
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: radius.md,
+    ["cornerShape"]: corner.squircle,
+  },
+  time: {
+    marginLeft: "auto",
+    minWidth: { default: scale.timeMin, [media.desktop]: scale.timeMinDesktop },
+    flex: "0 0 auto",
+    justifyContent: "flex-end",
+    paddingRight: { default: space.s6, [media.desktop]: space.s4 },
+    textAlign: "right",
+    fontSize: text.meta,
+    fontWeight: weight.regular,
+    color: color.faint,
+  },
+  timeReveal: {
+    display: {
+      default: "none",
+      [stylex.when.ancestor(":hover", sidebarRowMarker)]: {
+        default: null,
+        [media.hover]: "inline-flex",
+      },
+    },
+  },
+  timeRevealTouch: {
+    display: {
+      default: "none",
+      [stylex.when.ancestor(":hover", sidebarRowMarker)]: {
+        default: null,
+        [media.hover]: "inline-flex",
+      },
+      [media.touch]: "inline-flex",
+    },
+  },
+  timeHidden: { display: "none" },
+  ticker: {
+    marginLeft: "auto",
+    minWidth: { default: scale.timeMin, [media.desktop]: scale.timeMinDesktop },
+    flex: "0 0 auto",
+    justifyContent: "flex-end",
+    paddingRight: { default: space.s2, [media.desktop]: space.s4 },
+    textAlign: "right",
+    fontSize: text.meta,
+    fontWeight: weight.regular,
+    fontVariantNumeric: "tabular-nums",
+    color: color.yellow,
+    display: {
+      default: null,
+      [stylex.when.ancestor(":hover", sidebarRowMarker)]: {
+        default: null,
+        [media.hover]: "none",
+      },
+    },
+  },
+  snooze: {
+    marginLeft: "auto",
+    display: {
+      default: "inline-flex",
+      [stylex.when.ancestor(":hover", sidebarRowMarker)]: {
+        default: null,
+        [media.hover]: "none",
+      },
+    },
+    flex: "0 0 auto",
+    alignItems: "center",
+    gap: space.s4,
+    fontSize: text.meta,
+    fontWeight: weight.regular,
+    fontVariantNumeric: "tabular-nums",
+    color: color.faint,
+  },
+  draft: {
+    display: "inline-flex",
+    flex: "0 0 auto",
+    alignItems: "center",
+    color: color.dim,
+  },
+  // The facepile's avatars ring themselves in the row's own fill, so it
+  // follows the row's hover and selection.
+  faces: {
+    display: "flex",
+    flexShrink: 0,
+    alignItems: "center",
+    "--sidebar-face-ring": {
+      default: scale.faceRing,
+      [stylex.when.ancestor(":not([data-selected]):hover", sidebarRowMarker)]: {
+        default: null,
+        [media.hover]: scale.faceRingHover,
+      },
+      [stylex.when.ancestor(":is([data-selected])", sidebarRowMarker)]:
+        scale.faceRingSelected,
+      [stylex.when.ancestor(":is([data-selected]):hover", sidebarRowMarker)]: {
+        default: null,
+        [media.hover]: scale.faceRingSelectedHover,
+      },
+    },
+  },
+  face: {
+    marginLeft: { default: null, ":not(:first-child)": scale.faceOverlap },
+  },
+
+  // ── Swipe rows: the phone swipe shell and the actions behind it ──
+  // The shell carries the 2px gap between rows, so the row inside it adds
+  // none; its corner clips the revealed actions to the row's own.
+  swipeRow: {
+    position: "relative",
+    marginTop: space.s2,
+    overflow: "hidden",
+    borderRadius: radius.control,
+    ["cornerShape"]: corner.squircle,
+  },
+  swipeAction: {
+    position: "absolute",
+    top: space.s0,
+    bottom: space.s0,
+    zIndex: 0,
+    display: "none",
+    width: scale.swipeActionWidth,
+    flexDirection: "column",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: space.s2,
+    borderStyle: "none",
+    fontSize: text.meta,
+    fontWeight: weight.heading,
+    willChange: "width",
+  },
+  swipeOpen: { display: { default: "none", [media.touch]: "flex" } },
+  swipeEase: {
+    transitionProperty: "width",
+    transitionDuration: motion.standard,
+    transitionTimingFunction: motion.ease,
+  },
+  swipeArchive: {
+    right: space.s0,
+    backgroundColor: color.red,
+    color: color.onRed,
+  },
+  swipeStar: {
+    left: space.s0,
+    backgroundColor: color.yellow,
+    color: color.onYellow,
+  },
+  swipeStarOn: {
+    left: space.s0,
+    backgroundColor: color.accent,
+    color: color.onAccent,
+  },
+  swipeUnsnooze: {
+    left: space.s0,
+    backgroundColor: color.accent,
+    color: color.onAccent,
+  },
+
+  // ── Lanes and pinned entries ──
+  // A lane straight after another lane opens with 8px of its own.
+  statusGroup: {
+    marginTop: { default: null, ":is([data-status-group] + *)": space.s8 },
+  },
+  laneEmpty: { opacity: scale.laneEmpty },
+  laneDropHover: {
+    borderRadius: radius.control,
+    ["cornerShape"]: corner.squircle,
+    backgroundColor: color.pressed,
+    opacity: 1,
+    boxShadow: shadow.dropRing,
+  },
+  pinEntry: { position: "relative" },
+  pinContent: { display: "contents" },
+  pinMuted: { pointerEvents: "none" },
+  pinEntryDragging: {
+    zIndex: scale.dragLayer,
+    borderRadius: radius.control,
+    ["cornerShape"]: corner.squircle,
+    backgroundColor: color.page,
+    boxShadow: shadow.ringSm,
+  },
+  attnCount: {
+    minWidth: space.s16,
+    flex: "0 0 auto",
+    borderRadius: radius.pill,
+    paddingInline: space.s4,
+    textAlign: "center",
+    fontSize: scale.attnText,
+    lineHeight: scale.attnLeading,
+    fontWeight: weight.heading,
+    color: color.onRed,
+  },
+  attnBlue: { backgroundColor: color.blue },
+  attnRed: { backgroundColor: color.red },
+  automationRuns: { "--sidebar-icon-left": scale.nestedIconLeft },
+
+  // ── Bands: see sidebarBandHeading ──
+  bandHeading: {
+    fontSize: {
+      default: text.label,
+      [stylex.when.ancestor(":is([data-new-layout])", appBodyMarker)]:
+        text.itemTitle,
+    },
+    fontWeight: {
+      default: weight.heading,
+      [stylex.when.ancestor(":is([data-new-layout])", appBodyMarker)]:
+        weight.medium,
+    },
+    color: color.dim,
+    paddingBlock: space.s0,
+    paddingLeft: space.s0,
+    paddingRight: { default: space.s8, [media.desktop]: space.s0 },
+  },
+  stickyBand: {
+    position: { default: null, [media.desktop]: "sticky" },
+    top: { default: null, [media.desktop]: space.s0 },
+    zIndex: { default: null, [media.desktop]: scale.bandLayer },
+    display: { default: null, [media.desktop]: "flex" },
+    height: { default: null, [media.desktop]: scale.bandSlotVar },
+    minHeight: { default: null, [media.desktop]: scale.bandSlotVar },
+    alignItems: { default: null, [media.desktop]: "center" },
+    marginTop: { default: null, [media.desktop]: space.s0 },
+  },
+  bandToggle: {
+    margin: space.s0,
+    display: "flex",
+    minHeight: scale.captionVar,
+    width: "100%",
+    cursor: "pointer",
+    alignItems: "center",
+    gap: scale.laneGap,
+    borderRadius: scale.bandRadius,
+    ["cornerShape"]: corner.squircle,
+    // `none`, not a zero width: that is what the `border: none` this
+    // replaced computed to.
+    borderStyle: "none",
+    backgroundColor: color.transparent,
+    paddingBlock: space.s4,
+    paddingRight: { default: space.s4, [media.desktop]: space.s8 },
+    paddingLeft: { default: space.s8, [media.desktop]: scale.railPadVar },
+    textAlign: "left",
+    fontFamily: "inherit",
+    fontSize: "inherit",
+    fontStyle: "inherit",
+    fontWeight: "inherit",
+    lineHeight: "inherit",
+    color: {
+      default: "inherit",
+      ":hover": { default: null, [media.hover]: color.fg },
+    },
+  },
+  bandChevron: {
+    flexShrink: 0,
+    // ui-audit-keep: a band's chevron shows on hover; the band header itself is the control.
+    visibility: {
+      default: "hidden",
+      [stylex.when.ancestor(":hover", sidebarBandMarker)]: {
+        default: null,
+        [media.hover]: "visible",
+      },
+    },
+    color: color.faint,
+  },
+  bandChevronBrighten: {
+    color: {
+      default: color.faint,
+      [stylex.when.ancestor(":hover", sidebarBandMarker)]: {
+        default: null,
+        [media.hover]: color.dim,
+      },
+    },
+  },
+  bandChevronCollapsed: { visibility: "visible" },
+  workspacesBand: {
+    paddingTop: space.s0,
+    paddingBottom: { default: space.s2, [media.desktop]: space.s0 },
+    paddingLeft: space.s16,
+    paddingRight: scale.chipEdge,
+  },
+  workspacesBandBorrowed: {
+    paddingTop: { default: space.s16, [media.desktop]: space.s0 },
+    paddingInline: space.s8,
+  },
+  placeTitle: {
+    fontSize: text.dialogTitle,
+    fontWeight: weight.heading,
+    color: color.fg,
+  },
+  placeTitleGap: { marginBottom: space.s8 },
+  workspacesTitle: {
+    flexShrink: 0,
+    fontSize: text.label,
+    fontWeight: weight.heading,
+    color: {
+      default: color.dim,
+      [stylex.when.ancestor(":hover", sidebarWorkspacesHeadMarker)]: {
+        default: null,
+        [media.hover]: color.fg,
+      },
+    },
+  },
+  workspacesTitlePlace: {
+    fontSize: text.dialogTitle,
+    color: color.fg,
+  },
+  hidden: { display: "none" },
+
+  // ── Chrome and header buttons ──
+  chromeButton: {
+    outline: { default: null, ":focus-visible": focus.ring },
+    outlineOffset: { default: null, ":focus-visible": focus.insetOffset },
+    flexShrink: 0,
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: radius.control,
+    ["cornerShape"]: corner.squircle,
+    // Dim, like the window row's other icon buttons (Back, Forward, the
+    // bell), so the row reads as one set.
+    color: {
+      default: color.dim,
+      ":hover": { default: null, [media.hover]: color.fg },
+    },
+    backgroundColor: {
+      default: null,
+      ":hover": { default: null, [media.hover]: color.hover },
+    },
+    transitionProperty: "color, background",
+    transitionDuration: motion.micro,
+    transitionTimingFunction: motion.ease,
+  },
+  bandAction: {
+    marginLeft: "auto",
+    display: "inline-flex",
+    width: scale.bandAction,
+    height: scale.bandAction,
+    flexShrink: 0,
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: radius.control,
+    ["cornerShape"]: corner.squircle,
+    backgroundColor: {
+      default: null,
+      ":hover": { default: null, [media.hover]: color.hover },
+    },
+    color: {
+      default: color.dim,
+      ":hover": { default: null, [media.hover]: color.fg },
+    },
+  },
+  bandActionActive: {
+    position: "relative",
+    color: {
+      default: color.accent,
+      ":hover": { default: null, [media.hover]: color.fg },
+    },
+    "::after": {
+      content: "''",
+      position: "absolute",
+      top: scale.filterDotInset,
+      right: scale.filterDotInset,
+      width: scale.filterDot,
+      height: scale.filterDot,
+      borderRadius: radius.pill,
+      backgroundColor: color.accent,
+    },
+  },
+  autoCog: {
+    position: "relative",
+    marginBlock: scale.cogBleed,
+    marginLeft: "auto",
+    display: {
+      default: "none",
+      [stylex.when.ancestor(":hover", sidebarHeaderMarker)]: {
+        default: null,
+        [media.hover]: "inline-flex",
+      },
+    },
+    width: scale.cogWidth,
+    flexShrink: 0,
+    cursor: "pointer",
+    alignItems: "center",
+    justifyContent: "center",
+    alignSelf: "stretch",
+    color: {
+      default: color.dim,
+      ":hover": { default: null, [media.hover]: color.fg },
+    },
+    // The wash, its own 28px box centred on the glyph.
+    "::before": {
+      content: "''",
+      position: "absolute",
+      top: "50%",
+      left: "50%",
+      zIndex: 0,
+      width: sidebarCog.wash,
+      height: sidebarCog.wash,
+      translate: "-50% -50%",
+      borderRadius: radius.md,
+      ["cornerShape"]: corner.squircle,
+      backgroundColor: {
+        default: null,
+        ":hover": { default: null, [media.hover]: color.pressed },
+      },
+      transitionProperty: "background",
+      transitionDuration: motion.micro,
+      transitionTimingFunction: motion.ease,
+    },
+    // The wider target: 4px past the box on each side, the row's full height.
+    "::after": {
+      content: "''",
+      position: "absolute",
+      insetInline: scale.cogBleed,
+      insetBlock: space.s0,
+    },
+  },
+  autoCogGlyph: { position: "relative", zIndex: 1 },
+  // ── Tool rows: see sidebarToolRow ──
+  toolRow: {
+    display: "flex",
+    width: "100%",
+    alignItems: "center",
+    columnGap: scale.railGap,
+    rowGap: scale.railGap,
+    borderTopLeftRadius: radius.control,
+    borderTopRightRadius: radius.control,
+    borderBottomLeftRadius: radius.control,
+    borderBottomRightRadius: radius.control,
+    ["cornerShape"]: corner.squircle,
+    backgroundColor: color.transparent,
+    paddingLeft: scale.railPadVar,
+    paddingRight: scale.railPadVar,
+    paddingTop: { default: sidebarToolScale.padVar, [media.phone]: space.s12 },
+    paddingBottom: {
+      default: sidebarToolScale.padVar,
+      [media.phone]: space.s12,
+    },
+    textAlign: "left",
+    fontSize: { default: text.body, [media.desktop]: text.itemTitle },
+    fontWeight: weight.medium,
+    color: {
+      default: color.dim,
+      ":hover": { default: null, [media.hover]: color.fg },
+    },
+    transitionProperty:
+      "color, background-color, border-color, outline-color, text-decoration-color, fill, stroke",
+    transitionDuration: motion.micro,
+    transitionTimingFunction: motion.ease,
+  },
+  // Glass: the place you are in is a plate, which the hover does not wash.
+  toolRowActive: {
+    backgroundColor: {
+      default: color.selected,
+      ":is(html[data-material=glass] *):is([aria-current=page])":
+        glassRow.plate,
+    },
+    backgroundImage: {
+      default: null,
+      ":hover": {
+        default: null,
+        [media.hover]: `linear-gradient(${color.hover}, ${color.hover})`,
+      },
+      ":is(html[data-material=glass] *):is([aria-current=page])":
+        glassRow.gloss,
+    },
+    boxShadow: {
+      default: null,
+      ":is(html[data-material=glass] *):is([aria-current=page])":
+        glassRow.shadow,
+    },
+    color: color.fg,
+  },
+  // A swiped row's action glyph keeps its size in the column.
+  swipeGlyph: { flexShrink: 0 },
+});
+
 /**
  * The rail's vertical scale, as one set of custom properties on the sidebar's
  * scroll root. The default column is the scale described above; the compact
@@ -96,13 +1091,31 @@
  * Two rules ride on this. Compact is gated on `desktop:`, because a phone row
  * is a tap target and its `phone:` padding is deliberately off this scale.
  * And the compact values sit on the SAME element as `data-density`, so they
- * out-rank the defaults on specificity (0,2,0 against 0,1,0) rather than on
- * Tailwind's output order, which two utilities setting one property would
- * otherwise be settled by.
+ * out-rank the defaults on specificity rather than on stylesheet order.
  */
-export const SIDEBAR_DENSITY_VARS =
-  "[--sidebar-row-pad:7px] [--sidebar-tool-pad:5px] [--sidebar-line-h:36px] [--sidebar-cap-h:28px] [--sidebar-band-slot:32px] [--sidebar-group-gap:14px] [--sidebar-row-action:26px] " +
-  "desktop:data-[density=compact]:[--sidebar-row-pad:4px] desktop:data-[density=compact]:[--sidebar-tool-pad:4px] desktop:data-[density=compact]:[--sidebar-line-h:30px] desktop:data-[density=compact]:[--sidebar-cap-h:24px] desktop:data-[density=compact]:[--sidebar-band-slot:28px] desktop:data-[density=compact]:[--sidebar-group-gap:8px] desktop:data-[density=compact]:[--sidebar-row-action:24px]";
+export const SIDEBAR_DENSITY_VARS = sx(sidebarStyles.density);
+
+/**
+ * The same scale for a place's own list in the new layout (Library's pages,
+ * Channels' conversations). Those rows wear the tool row's class, but here
+ * they are the place's content rather than a utility strip above it, so they
+ * take the full line the session rows in Sessions do: 36px, 30px compact.
+ * Every place's sidebar then steps down its column at one rhythm.
+ */
+export const SIDEBAR_PLACE_DENSITY_VARS = sx(
+  sidebarStyles.density,
+  sidebarStyles.placeRows,
+);
+
+/**
+ * Channels' own list is Slack's sidebar, which people scan by the dozen, so
+ * its rows sit tighter than a session row: 30px, 28px compact, as in Slack.
+ * Phones keep the tool row's 46px tap box.
+ */
+export const SIDEBAR_CHANNEL_DENSITY_VARS = sx(
+  sidebarStyles.density,
+  sidebarStyles.channelRows,
+);
 
 /**
  * The rail's HORIZONTAL scale, the counterpart to the vertical one above, on
@@ -119,32 +1132,19 @@ export const SIDEBAR_DENSITY_VARS =
  * outer air could not be changed without re-deriving four inner values and
  * getting the shared rail wrong in whichever one was missed. Only the tool row
  * ever expressed it as the subtraction it is; now they all do, through
- * {@link SIDEBAR_RAIL_PAD}, and the air is one number.
+ * `sidebarScale.railPadVar`, and the air is one number.
  *
  * 10px, not the 6 it was. At 6 the pill sat all but against both edges of the
  * column — a window edge on one side, the seam with the reading pane on the
  * other — and a truncating title faded out 14px short of that seam, which read
  * as the sidebar running out of room rather than as a margin.
  */
-export const SIDEBAR_NAV_X =
-  "[--sidebar-nav-x:6px] desktop:[--sidebar-nav-x:10px]";
+export const SIDEBAR_NAV_X = sx(sidebarStyles.navX);
 
-/**
- * The left padding a box inside that inset takes to put its leading mark back
- * on the shared rail. Fallbacks are today's numbers, so a row rendered outside
- * the sidebar's own root still lands where it always did.
- *
- * Two spellings of one value, both written out: Tailwind compiles the class
- * names it can FIND, variant and all, so a `desktop:` prefix glued on at a
- * call site would compile to nothing. Rows take the bare one (their phone
- * padding overrides it); the headings, which only re-inset on desktop, take
- * the prefixed one.
- */
-export const SIDEBAR_RAIL_PAD =
-  "pl-[calc(var(--sidebar-icon-left,16px)-var(--sidebar-nav-x,6px))]";
-export const SIDEBAR_RAIL_PAD_DESKTOP =
-  "desktop:pl-[calc(var(--sidebar-icon-left,16px)-var(--sidebar-nav-x,6px))]";
-
+/* The left padding a box inside that inset takes to put its leading mark back
+   on the shared rail is `sidebarScale.railPadVar`, which rows and headings
+   read. Its fallbacks are today's numbers, so a row rendered outside the
+   sidebar's own root still lands where it always did. */
 /**
  * The sidebar's leading column. Every row and group header opens with one of
  * these, whatever it holds — a 22px glyph, a 20px one, a 7px status dot, a
@@ -155,8 +1155,7 @@ export const SIDEBAR_RAIL_PAD_DESKTOP =
  * resizing them: the group dot and RepoTile are also dropdown option icons,
  * where a 22px box would be wrong.
  */
-export const SIDEBAR_RAIL =
-  "relative flex size-[22px] flex-[0_0_22px] items-center justify-center";
+export const SIDEBAR_RAIL = sx(sidebarStyles.rail);
 
 /**
  * The air between that rail and the title after it — one value, shared by
@@ -171,7 +1170,10 @@ export const SIDEBAR_RAIL =
  * closed up. Tightening the shared gap keeps that difference where it belongs
  * (inside the rail, centred) instead of adding to it.
  */
-export const SIDEBAR_RAIL_GAP = "gap-[7px]";
+export const SIDEBAR_RAIL_GAP = sx(sidebarStyles.railGap);
+
+/** The indent that puts a row's second line under its title. */
+export const SIDEBAR_ROW_META_INDENT = sx(sidebarStyles.metaIndent);
 
 /**
  * ── Containers ──────────────────────────────────────────────────────────────
@@ -194,19 +1196,17 @@ export const SIDEBAR_RAIL_GAP = "gap-[7px]";
  * queries this box for its candidate rows, and an attribute says "hook" where a
  * class name would read as styling.
  */
-export const SIDEBAR_LIST =
-  "flex-none overflow-y-visible px-3 pt-px pb-0 desktop:px-[var(--sidebar-nav-x)]";
+export const SIDEBAR_LIST = sx(sidebarStyles.list);
 
 /**
  * Bands that are siblings of the workspace list (Automations, People) but
  * participate in the sidebar's single scroll flow rather than creating nested
  * scroll panes.
  */
-export const SIDEBAR_INDEPENDENT_SECTION =
-  "block min-w-0 flex-none mx-3 desktop:mx-[var(--sidebar-nav-x)]";
+export const SIDEBAR_INDEPENDENT_SECTION = sx(sidebarStyles.independentSection);
 
 /** The scroll flow inside one of those bands — visible, not a nested pane. */
-export const SIDEBAR_INDEPENDENT_SCROLL = "min-w-0 overflow-y-visible pb-1.5";
+export const SIDEBAR_INDEPENDENT_SCROLL = sx(sidebarStyles.independentScroll);
 
 /**
  * A hover painted as a background LAYER rather than a background colour — the
@@ -231,8 +1231,7 @@ export const SIDEBAR_INDEPENDENT_SCROLL = "min-w-0 overflow-y-visible pb-1.5";
  * The one thing this is NOT for is an action chip floating over a row — see
  * {@link SIDEBAR_ROW_CHIP}.
  */
-export const SIDEBAR_HOVER_LAYER =
-  "hover:bg-[image:linear-gradient(var(--hover),var(--hover))]";
+export const SIDEBAR_HOVER_LAYER = sx(sidebarStyles.hoverLayer);
 
 /**
  * The pin/archive chip's hover — the deliberate exception to the wash.
@@ -245,10 +1244,10 @@ export const SIDEBAR_HOVER_LAYER =
  * of through its alpha, and it is never more see-through than the sidebar it
  * sits on.
  */
-export const SIDEBAR_ROW_CHIP = "hover:bg-[var(--row-chip)]";
+export const SIDEBAR_ROW_CHIP = sx(sidebarStyles.rowChip);
 
 /** A top-level group in the workspace list, and the gap after it. */
-export const SIDEBAR_GROUP = "mb-[var(--sidebar-group-gap)]";
+export const SIDEBAR_GROUP = sx(sidebarStyles.group);
 
 /**
  * A status lane. Consecutive lanes open with 8px of their own, which was an
@@ -257,36 +1256,64 @@ export const SIDEBAR_GROUP = "mb-[var(--sidebar-group-gap)]";
  * amount of `:not(:first-child)` says the same thing when other kinds of
  * sibling can sit between two lanes.
  */
-export const SIDEBAR_STATUS_GROUP = "[[data-status-group]+&]:mt-2";
+export const SIDEBAR_STATUS_GROUP = sx(sidebarStyles.statusGroup);
 
 /**
  * A lane acting as a drop target while a Pinned row is mid-drag: the one under
  * the pointer wears a pill + accent ring, and lanes that only materialized for
  * the drag (they were empty) sit dimmed.
  */
-export const SIDEBAR_LANE_EMPTY = "opacity-55";
-export const SIDEBAR_LANE_DROP_HOVER =
-  "rounded-row bg-pressed opacity-100 shadow-[inset_0_0_0_1px_var(--accent,#6b8afd)]";
+export interface SidebarLaneOptions {
+  /** Materialized only for the drag: dimmed. */
+  empty?: boolean;
+  /** The lane under the pointer: a pill with an accent ring. */
+  dropHover?: boolean;
+}
 
-/** The drag-to-reorder wrapper around each Pinned row (Motion Reorder.Item). */
-export const SIDEBAR_PIN_ENTRY = "relative";
+/** A status lane, as a drop target or not. One StyleX call, so the drop
+ *  target's full opacity beats the empty lane's dim. */
+export function sidebarLane(options: SidebarLaneOptions = {}): string {
+  return sx(
+    sidebarStyles.statusGroup,
+    options.empty === true && sidebarStyles.laneEmpty,
+    options.dropHover === true && sidebarStyles.laneDropHover,
+  );
+}
+
+/* The drag-to-reorder wrapper around each Pinned row (Motion Reorder.Item). */
+export interface SidebarPinEntryOptions {
+  /** Some drag is in flight. */
+  dragActive: boolean;
+  /** This entry is the one being dragged. */
+  dragging: boolean;
+}
 
 /**
  * While a row is being dragged it floats over its neighbours, so it needs a
  * solid background (rows are transparent over the app bg) and to win the
  * stacking order; the radius matches the row's own so the backdrop doesn't poke
- * out. `[&>*]:pointer-events-none` is the other half of the same state and used
+ * out. Muting the content's pointer events is the other half of the same state and used
  * to key off the LIST (`.sidebar-pin-list.is-drag-active`): rows sliding under
  * the pointer would otherwise fire mouseenter and pop their hover preview
  * cards, so the row content is muted and only the drag gesture sees the
  * pointer. Every entry wears it while any drag is in flight, which is what the
  * list-level selector did — so the list needs no class of its own.
  */
-export const SIDEBAR_PIN_ENTRY_DRAGGING =
-  "z-[5] rounded-row bg-bg smooth-shadow-ring-sm";
-export const SIDEBAR_PIN_DRAG_ACTIVE = "[&>*]:pointer-events-none";
+export function sidebarPinEntry(options: SidebarPinEntryOptions): string {
+  return sx(
+    sidebarStyles.pinEntry,
+    options.dragging && sidebarStyles.pinEntryDragging,
+  );
+}
 
-/**
+/** The wrapper around a pinned entry's content, which mutes it while a drag
+ *  is in flight (see sidebarPinEntry). It lays nothing out of its own, and
+ *  the content inherits the muted pointer. */
+export function sidebarPinContent(dragActive: boolean): string {
+  return sx(sidebarStyles.pinContent, dragActive && sidebarStyles.pinMuted);
+}
+
+/*
  * The RepoTile a repo/feed band header leads with. It rides centred in the 22px
  * leading slot rather than filling it: the tile is a SOLID block of colour
  * where every other mark on that column is a stroke glyph or a small dot, so at
@@ -297,28 +1324,25 @@ export const SIDEBAR_PIN_DRAG_ACTIVE = "[&>*]:pointer-events-none";
  * weight did, and the band's label still starts on the shared text rail either
  * way (the rail sets that, not the tile).
  *
- * Passed as RepoTile's `className`, NOT as its `size`: `size` also recomputes
- * the tile's radius (round(18 * 0.28) = 5px) as inline style, where the band
- * header's tile keeps the `.repo-tile` base radius of 4px. The type size is
- * arbitrary rather than `text-xs` because it is the tile's geometry — it tracks
- * the 18px box, not the sidebar's type scale.
+ * That is RepoTile's own default box, so the band passes no `size`: `size`
+ * also recomputes the tile's radius (round(18 * 0.28) = 5px) as inline style,
+ * where the default tile keeps its 4px.
  */
-export const SIDEBAR_REPO_TILE = "size-[18px] shrink-0 text-meta";
 
 /**
  * ── Group headers ───────────────────────────────────────────────────────────
  * The collapsible headings INSIDE the workspace list: Needs review, Pinned,
- * Archived, the repo bands, the automation groups. `group/gh` is what the
- * chevron and the automation cog key their reveal off, so it has to ride on
- * every one of them.
+ * Archived, the repo bands, the automation groups. sidebarHeaderMarker is
+ * what the chevron and the automation cog key their reveal off, so it rides
+ * on every one of them.
  *
  * Padding is deliberately not here — the Archived heading wears its own,
- * and two utilities from the same group in one string would leave the winner
- * to Tailwind's internal ordering rather than to the call site.
+ * and two class strings setting one property would leave the winner to
+ * stylesheet order rather than to the call site.
  *
  * Neither is the hover FILL, nor a height: those are what separate the two
  * families that share this base. An item heading adds
- * {@link SIDEBAR_HEADER_ROW}; a caption adds {@link SIDEBAR_LANE_HEADER} and
+ * the `item` heading; a caption adds the `lane` heading and
  * takes neither. The ink brightening on hover stays on both — it is what says
  * a caption is still a toggle once the pill is gone.
  */
@@ -327,7 +1351,7 @@ export const SIDEBAR_REPO_TILE = "size-[18px] shrink-0 text-meta";
    pixel between them is what says so; taken all the way down to the label step
    it stopped reading as the same app as the transcript. On a phone the sidebar
    IS the page, so its rows are the thing being read and stay at body. */
-export const SIDEBAR_GROUP_HEADER = `group/gh flex w-full items-center ${SIDEBAR_RAIL_GAP} rounded-[calc(10px*var(--rf))] border-none bg-transparent font-medium tracking-[0px] text-dim hover:text-fg`;
+const HEADER = sidebarStyles.header;
 
 /**
  * A FULL-LINE heading — a repo or feed band, an automation group, Archived.
@@ -345,11 +1369,11 @@ export const SIDEBAR_GROUP_HEADER = `group/gh flex w-full items-center ${SIDEBAR
  * Desktop only. On phones the heading keeps the taller tap box its own inset
  * gives it.
  */
-export const SIDEBAR_HEADER_ROW =
-  "text-body desktop:h-[var(--sidebar-line-h)] desktop:min-h-[var(--sidebar-line-h)] desktop:text-item-title";
+const HEADER_ITEM = sidebarStyles.headerItem;
 
 /** Left pad puts the icon on the shared rail, whatever the list's inset is. */
-export const SIDEBAR_GROUP_HEADER_INSET = `pt-[11px] pr-1 pb-[11px] pl-1 desktop:pt-1 desktop:pr-1.5 desktop:pb-1 ${SIDEBAR_RAIL_PAD_DESKTOP}`;
+// Folded into HEADER: the left pad puts the mark on the shared rail, whatever
+// the list's inset is.
 
 /**
  * Status lanes, inbox bands and Snoozed — the groups nested inside a list or a
@@ -366,29 +1390,32 @@ export const SIDEBAR_GROUP_HEADER_INSET = `pt-[11px] pr-1 pb-[11px] pl-1 desktop
  * like an item, and a list of five lanes then presented five clickable-looking
  * rows that lead nowhere between the rows that do.
  */
-export const SIDEBAR_LANE_HEADER =
-  "gap-[5px] pt-[9px] pb-[5px] text-label font-semibold desktop:h-[var(--sidebar-cap-h)] desktop:min-h-[var(--sidebar-cap-h)] desktop:pt-1 desktop:pb-1";
+const HEADER_LANE = sidebarStyles.headerLane;
+
+/* Under a place title the captions take the rows' own size and weight, set
+ * apart by their muted ink alone (headerLane, keyed off the app body's
+ * `data-new-layout`). Regular weight read too thin beside the medium rows;
+ * the Channels sidebar's section headings match this. */
 
 /**
  * The heading's own name. `truncate` before any width utility: it is the pair
  * of overflow rules that makes the ellipsis, and a min-width of 0 is what lets
  * a flex child shrink far enough to need one.
  */
-export const SIDEBAR_GROUP_NAME = "min-w-0 truncate text-left";
+export const SIDEBAR_GROUP_NAME = sx(sidebarStyles.groupName);
 
 /**
  * Phone lane captions keep a slight 2px inset for arm's-length reading.
  * Desktop captions sit directly on the header's content rail, while the hover
  * pill still runs the sidebar's full width.
  */
-export const SIDEBAR_LANE_NAME = "pl-0.5 desktop:pl-0";
+export const SIDEBAR_LANE_NAME = sx(sidebarStyles.laneName);
 
 /**
  * The collapse chevron. Revealed by the header's hover, and rotated to mark the
  * collapsed state by the call site's inline transform.
  */
-export const SIDEBAR_GROUP_CHEVRON =
-  "shrink-0 text-faint opacity-0 transition-[transform,opacity] group-hover/gh:text-fg group-hover/gh:opacity-100";
+const CHEVRON = sidebarStyles.chevron;
 
 /**
  * A collapsed heading keeps its chevron out of hover. Expanded, the rows below
@@ -401,7 +1428,12 @@ export const SIDEBAR_GROUP_CHEVRON =
  * loud. Muting the label instead would say the opposite of what is true: a
  * collapsed group is hiding work, which is worth more attention, not less.
  */
-export const SIDEBAR_GROUP_CHEVRON_COLLAPSED = "opacity-100";
+const CHEVRON_COLLAPSED = sidebarStyles.chevronCollapsed;
+
+/** The collapse chevron on a group heading, in its open or collapsed state. */
+export function sidebarChevron(collapsed: boolean): string {
+  return sx(CHEVRON, collapsed && CHEVRON_COLLAPSED);
+}
 
 /**
  * The count on a group or band heading. Written phone-first for the same
@@ -420,17 +1452,17 @@ export const SIDEBAR_GROUP_CHEVRON_COLLAPSED = "opacity-100";
  * numeral has no ascender, so the same nominal gap costs it more than it costs
  * a word.
  */
-export const SIDEBAR_GROUP_COUNT = "font-medium text-faint";
+export const SIDEBAR_GROUP_COUNT = sx(sidebarStyles.count);
 
 /**
  * The same count on a status-lane heading. Identical to
  * {@link SIDEBAR_GROUP_COUNT} today and kept as its own name because the two
  * headings are free to diverge; neither sets a size.
  */
-export const SIDEBAR_LANE_COUNT = "font-medium text-faint";
+export const SIDEBAR_LANE_COUNT = sx(sidebarStyles.count);
 
 /** The 7px liveness dot a lane or automation heading leads with. */
-export const SIDEBAR_GROUP_DOT = "size-[7px] shrink-0 rounded-full opacity-85";
+export const SIDEBAR_GROUP_DOT = sx(sidebarStyles.dot);
 
 /* The 22px glyph a top-level heading used to lead with is gone: Needs review,
    Approved, Awaiting review and Pinned are groupings rather than
@@ -456,7 +1488,7 @@ export const SIDEBAR_GROUP_DOT = "size-[7px] shrink-0 rounded-full opacity-85";
  * still reserves 24px, and the heading's name truncates at the same
  * character it did before. The wash is its own 28px pseudo, because filling
  * the target would paint a slab the height of the row for a control that is
- * not the row (`paletteIconBtn` insets its own for the same reason).
+ * not the row (`PaletteIconButton` insets its own for the same reason).
  *
  * The wash belongs to the glyph, so it waits for the glyph. Hovering the row
  * reveals the control and nothing more; the fill and the brighter ink arrive
@@ -464,11 +1496,10 @@ export const SIDEBAR_GROUP_DOT = "size-[7px] shrink-0 rounded-full opacity-85";
  * a heading you were only reading carried a filled box at its end, which read
  * as a second, already-lit control rather than as the row's own hover.
  */
-export const SIDEBAR_AUTO_COG =
-  "relative -my-1 ml-auto hidden w-6 shrink-0 cursor-pointer items-center justify-center self-stretch text-dim group-hover/gh:inline-flex hover:text-fg " +
-  "before:absolute before:top-1/2 before:left-1/2 before:z-0 before:size-7 before:-translate-x-1/2 before:-translate-y-1/2 before:rounded-[calc(6px*var(--rf))] before:[corner-shape:var(--cs)] before:transition-[background] before:content-[''] hover:before:bg-pressed " +
-  "after:absolute after:-inset-x-1 after:inset-y-0 after:content-[''] " +
-  "[&>svg]:relative [&>svg]:z-[1]";
+export const SIDEBAR_AUTO_COG = sx(sidebarStyles.autoCog);
+
+/** The cog's glyph, riding above its wash. */
+export const SIDEBAR_AUTO_COG_GLYPH = sx(sidebarStyles.autoCogGlyph);
 
 /**
  * What sits under an automation heading: its latest report, then its runs.
@@ -482,7 +1513,7 @@ export const SIDEBAR_AUTO_COG =
  * an owned automation's latest report. The step says "belongs to the heading
  * above", which is as true of a report as of a run; what says the group is
  * closed is the heading's own chevron, which is why that chevron shows at rest
- * rather than on hover (see {@link SIDEBAR_GROUP_CHEVRON_COLLAPSED}). Flatten
+ * rather than on hover (see the collapsed `sidebarChevron`). Flatten
  * the report onto the heading's rail instead and it stops reading as that
  * automation's finding and starts reading as another automation.
  *
@@ -493,7 +1524,7 @@ export const SIDEBAR_AUTO_COG =
  * also how a nested row reads in Finder and the Xcode navigator. Indenting the
  * row box instead would leave one ragged left edge in a column of pills.
  */
-export const SIDEBAR_AUTOMATION_RUNS = "[--sidebar-icon-left:28px]";
+export const SIDEBAR_AUTOMATION_RUNS = sx(sidebarStyles.automationRuns);
 
 /**
  * ── Sticky machinery ────────────────────────────────────────────────────────
@@ -502,7 +1533,8 @@ export const SIDEBAR_AUTOMATION_RUNS = "[--sidebar-icon-left:28px]";
  * slot, and the lane, repo and status headers under it pin one row lower.
  * Every pinning element also carries `data-sticky-head`, which is what
  * Sidebar's scroll listener queries. CSS has no interoperable `:stuck`, so JS
- * toggles `data-stuck` and only then does a header paint its backing. This must
+ * toggles `data-stuck`, and masks the rows under a stuck header
+ * (hooks/useSidebarStickyHeadings.ts): a header paints no fill. This must
  * be a dedicated attribute rather than an imperative class: React owns
  * `className` and rewrites it on a sidebar rerender, even while the scroll
  * position stays put.
@@ -511,11 +1543,10 @@ export const SIDEBAR_AUTOMATION_RUNS = "[--sidebar-icon-left:28px]";
  * page that scrolls as one, and nothing pins.
  */
 
-/** Tier 1 — a band heading pinned at the top of the rail. */
-export const SIDEBAR_STICKY_BAND = "desktop:sticky desktop:top-0 desktop:z-20";
-
-/**
- * One invariant row height for the tier-1 headings, which is what stops the
+/*
+ * Tier 1: a band heading pinned at the top of the rail. `stickyBand` (worn
+ * through sidebarBandHeading and sidebarWorkspacesBand) gives the tier-1
+ * headings one invariant row height, which is what stops the
  * outgoing and incoming labels peeking around each other while one section
  * pushes the next away. It overrides whatever vertical padding/margin the
  * heading wears in the phone layout, so it is written at the same `min-[721px]`
@@ -528,13 +1559,10 @@ export const SIDEBAR_STICKY_BAND = "desktop:sticky desktop:top-0 desktop:z-20";
  * left over is the air a heading wants above the rows it names. It is also
  * what every tier-2 header pins under, so the offsets below start from it.
  */
-export const SIDEBAR_STICKY_BAND_ROW =
-  "desktop:mt-0 desktop:flex desktop:h-[var(--sidebar-band-slot)] desktop:min-h-[var(--sidebar-band-slot)] desktop:items-center desktop:py-0";
-
 /**
  * Tier 2: a lane / repo / status header, pinned one band-row lower. Once
- * pinned, its trailing fade makes the rows passing underneath remain visible
- * without leaving a hard edge below the caption.
+ * pinned, the rows passing underneath are masked out and fade back in just
+ * under the caption.
  *
  * Position only — this used to pin a 30px height on everything it touched,
  * which is where the rail's third and fourth heights came from: a repo band
@@ -543,15 +1571,12 @@ export const SIDEBAR_STICKY_BAND_ROW =
  * now brings its own height from its family class, and the two agree with the
  * rows around them instead of with each other.
  */
-export const SIDEBAR_STICKY_LANE =
-  "desktop:sticky desktop:top-[var(--sidebar-band-slot)] desktop:z-[15] " +
-  "desktop:data-[stuck]:after:pointer-events-none desktop:data-[stuck]:after:absolute desktop:data-[stuck]:after:top-[calc(100%-8px)] desktop:data-[stuck]:after:left-[-400px] desktop:data-[stuck]:after:right-[-400px] desktop:data-[stuck]:after:z-[-1] desktop:data-[stuck]:after:h-5 desktop:data-[stuck]:after:content-[''] desktop:data-[stuck]:after:[background:linear-gradient(to_bottom,var(--sidebar-material),transparent),linear-gradient(to_bottom,var(--sidebar-bg),transparent)]";
+const STICKY_LANE = sidebarStyles.stickyLane;
 
 /**
  * A status lane nested inside a repo band sits one row lower again — its repo
  * header already occupies the first sub-header slot — and must pass UNDER that
- * header, hence the lower z-index. Pass it after {@link SIDEBAR_STICKY_LANE}
- * through `cn()`, which resolves the pair to this one.
+ * header, hence the lower z-index.
  *
  * The offset is the band slot above it plus the repo header above it (an item):
  * 32 + 36 = 68 by default, 28 + 30 = 58 compact. Both of those heights are fixed
@@ -559,8 +1584,53 @@ export const SIDEBAR_STICKY_LANE =
  * instead of a measurement; spelling it as the sum rather than as either
  * number is what keeps it right at both densities.
  */
-export const SIDEBAR_STICKY_LANE_NESTED =
-  "desktop:top-[calc(var(--sidebar-band-slot)+var(--sidebar-line-h))] desktop:z-[14]";
+const STICKY_LANE_NESTED = sidebarStyles.stickyLaneNested;
+
+export interface SidebarHeaderOptions {
+  /** `item`: a full-line heading that titles rows (a repo band, an
+   *  automation group, Archived). `lane`: a caption (a status lane, an inbox
+   *  band, Snoozed). */
+  kind: "item" | "lane";
+  /** Pins under the band slot on desktop, masking the rows under it. */
+  sticky?: boolean;
+  /** Pins one item lower again, under its repo band's own heading. */
+  nested?: boolean;
+  /** The one heading that navigates (Archived) paints the hover layer. */
+  navigates?: boolean;
+  /** The navigating heading's selected state. */
+  selected?: boolean;
+  /** A caption that toggles nothing: no hover ink, no pointer. */
+  inert?: boolean;
+  /** The repo band being dragged: a ghost of the heading. */
+  dragging?: boolean;
+}
+
+/**
+ * A group heading in the workspace list, as one class string. Every heading
+ * shares the base box (the rail gap, the inset that puts its mark on the
+ * shared rail, the ink that brightens on hover); `kind` picks the item's
+ * line height or the caption's. One StyleX call, so the caption's tighter gap
+ * and padding beat the base's by argument order.
+ */
+export function sidebarHeader(options: SidebarHeaderOptions): string {
+  return sx(sidebarHeaderStyles(options));
+}
+
+/** {@link sidebarHeader} as StyleX, for a primitive's `xstyle`. */
+export function sidebarHeaderStyles(options: SidebarHeaderOptions): Styles {
+  const { kind, sticky = false, nested = false } = options;
+  return [
+    HEADER,
+    kind === "item" ? HEADER_ITEM : HEADER_LANE,
+    options.navigates === true && sidebarStyles.hoverLayer,
+    options.selected === true && sidebarStyles.headerSelected,
+    options.inert === true && sidebarStyles.headerInert,
+    options.dragging === true && sidebarStyles.headerDragging,
+    sticky && STICKY_LANE,
+    sticky && nested && STICKY_LANE_NESTED,
+    sidebarHeaderMarker,
+  ];
+}
 
 /**
  * ── Band headings ───────────────────────────────────────────────────────────
@@ -570,7 +1640,7 @@ export const SIDEBAR_STICKY_LANE_NESTED =
  * actions live on the right.
  *
  * The type is the CAPTION: the same 13px semibold ink a status lane wears (see
- * {@link SIDEBAR_LANE_HEADER}), at both widths. A band and a lane are the same
+ * the `lane` heading), at both widths. A band and a lane are the same
  * kind of thing on this rail, a glyphless word naming the rows under it, so the
  * sidebar carries ONE label rather than one per nesting level. This used to
  * step down to 11px faint on desktop and up to 15px on phones, which left a
@@ -578,33 +1648,95 @@ export const SIDEBAR_STICKY_LANE_NESTED =
  * made Automations and Earlier read as two different kinds of thing in the same
  * column.
  */
-export const SIDEBAR_BAND_LABEL = "text-label font-semibold text-dim";
+/**
+ * The Automations and Team band headings: the caption, pinned in the band
+ * slot on desktop. A band heading carries no leading
+ * mark, so on phones it takes the 8px a 22px glyph spends on its own padding
+ * before the ink starts.
+ */
+export function sidebarBandHeading(): string {
+  // Under a place title a band (Team's Working now, Library's Automations)
+  // is a caption like Sessions' Active, so it takes the same new-layout type.
+  return sx(sidebarStyles.bandHeading, sidebarStyles.stickyBand);
+}
+
+export interface SidebarWorkspacesBandOptions {
+  /** Someone else's sidebar: this row is the lens bar, a filled strip on
+   *  the rows' 8px inset, with air on phones to clear the floating top
+   *  bar's fade. */
+  borrowedLens: boolean;
+  /** The place title's gap under it, as PlaceNav sets it. */
+  newLayout: boolean;
+}
 
 /**
- * The heading's toggle button. Horizontal padding is NOT here: each band sits
- * at a different inset, and two utilities from the same group in one string
- * would leave the winner to Tailwind's internal ordering rather than to the
- * call site. Give it `group/band` so the chevron can key off its hover.
+ * The Workspaces band row in the sidebar's chrome. A caption starts on the
+ * rail's 16px text column. Phones drop its top air: with the caption hidden
+ * and the chevron invisible but in layout, it was a near-empty band between
+ * the tool cards and the first project.
  */
-export const SIDEBAR_BAND_TOGGLE =
-  // `border-none`, not `border-0`: the latter zeroes the width but leaves the
-  // style at Tailwind's `solid` default, which is not what the `border: none`
-  // this replaced computed to. Width resolves to 0 under either.
-  //
-  // A band heading is a LABEL, so it paints no hover fill: only the ink
-  // brightens, to `text-fg`, which is the same step a lane caption takes (see
-  // SIDEBAR_GROUP_HEADER). `--sidebar-cap-h` is the 28px label height; it sits
-  // inside the 32px slot SIDEBAR_STICKY_BAND_ROW reserves, so the caption keeps
-  // a little air around it without the pinned slot growing. Compact takes the
-  // pair to 24 inside 28, which is the same 4px of air.
-  "group/band m-0 flex min-h-[var(--sidebar-cap-h)] w-full cursor-pointer items-center gap-[5px] rounded-[calc(8px*var(--rf))] border-none bg-transparent py-1 text-left text-inherit [font:inherit] hover:text-fg";
+export function sidebarWorkspacesBand(
+  options: SidebarWorkspacesBandOptions,
+): string {
+  return sx(
+    sidebarStyles.workspacesBand,
+    options.borrowedLens && sidebarStyles.workspacesBandBorrowed,
+    sidebarStyles.stickyBand,
+    options.newLayout && sidebarStyles.placeTitleGap,
+  );
+}
+
+/** The Workspaces header row, as the hook its caption brightens with. */
+export const SIDEBAR_WORKSPACES_HEAD = sx(sidebarWorkspacesHeadMarker);
+
+export interface SidebarWorkspacesTitleOptions {
+  /** The new layout's place title instead of the band caption. */
+  newLayout: boolean;
+  hidden: boolean;
+}
+
+/** The Workspaces caption, or the new layout's place title in its place. */
+export function sidebarWorkspacesTitle(
+  options: SidebarWorkspacesTitleOptions,
+): string {
+  return sx(
+    sidebarStyles.workspacesTitle,
+    options.newLayout && sidebarStyles.workspacesTitlePlace,
+    options.hidden && sidebarStyles.hidden,
+  );
+}
 
 /**
- * The inset the Automations and People headings take. The desktop value lands
- * the glyphless labels on the same 16px rail as Tools, Workspaces and lane
- * captions. The phone layout keeps its tighter base inset.
+ * The new layout names each place (Sessions, Team, Support, Library) at the
+ * top of its sidebar. It is the sidebar's title, not a caption over a band, so
+ * it is set a clear step above the rows in full ink.
  */
-export const SIDEBAR_BAND_TOGGLE_INSET = `pr-1 pl-2 desktop:pr-2 ${SIDEBAR_RAIL_PAD_DESKTOP}`;
+export const SIDEBAR_PLACE_TITLE = sx(sidebarStyles.placeTitle);
+
+/**
+ * The air between a place title and the first row under it. The title's slot
+ * centers a 19px line in 32px, which left only a few pixels above the first
+ * row's pill, so the title read as stuck to the list.
+ */
+export const SIDEBAR_PLACE_TITLE_GAP = sx(sidebarStyles.placeTitleGap);
+
+/**
+ * The heading's toggle button. A band heading is a LABEL, so it paints no
+ * hover fill: only the ink brightens, to `fg`, which is the same step a lane
+ * caption takes (see sidebarHeader). `--sidebar-cap-h` is the 28px label
+ * height; it sits inside the 32px band slot, so the caption keeps a little
+ * air around it without the pinned slot growing. Compact takes the pair to
+ * 24 inside 28, which is the same 4px of air.
+ *
+ * The desktop inset lands the glyphless labels on the same 16px rail as
+ * Tools, Workspaces and lane captions; phones keep the tighter base inset.
+ * It carries sidebarBandMarker, so the chevron keys off its hover.
+ */
+export const SIDEBAR_BAND_TOGGLE_STYLES: Styles = [
+  sidebarStyles.bandToggle,
+  sidebarBandMarker,
+];
+export const SIDEBAR_BAND_TOGGLE = sx(SIDEBAR_BAND_TOGGLE_STYLES);
 
 /**
  * The chevron reveals on hover but stays IN LAYOUT at all times (visibility,
@@ -613,39 +1745,26 @@ export const SIDEBAR_BAND_TOGGLE_INSET = `pr-1 pl-2 desktop:pr-2 ${SIDEBAR_RAIL_
  * and nudge the whole list below. Reserved-but-hidden costs only trailing
  * space at the row's right edge, which is invisible.
  */
-export const SIDEBAR_BAND_CHEVRON = "invisible shrink-0 text-faint";
+export interface SidebarBandChevronOptions {
+  /** Stays visible while the band is folded: the counterpart to the
+   *  collapsed `sidebarChevron`. */
+  collapsed: boolean;
+  /** Lifts its ink a step under the pointer too. */
+  brighten: boolean;
+}
 
-/** The band heading's counterpart to {@link SIDEBAR_GROUP_CHEVRON_COLLAPSED}. */
-export const SIDEBAR_BAND_CHEVRON_COLLAPSED = "visible";
+export function sidebarBandChevron(options: SidebarBandChevronOptions): string {
+  return sx(
+    sidebarStyles.bandChevron,
+    options.brighten && sidebarStyles.bandChevronBrighten,
+    options.collapsed && sidebarStyles.bandChevronCollapsed,
+  );
+}
 
-/**
- * The full-width surface a header paints once it is actually pinned. It uses
- * the sidebar's exact material and extends one pixel below the host so rows
- * cannot show through its translucent bottom border. The ±400px overhang keeps
- * the backing edge-to-edge regardless of the heading's own inset; the sidebar
- * clips the excess horizontally.
- *
- * This deliberately avoids backdrop-filter. Toggling blur from the scroll
- * listener re-rasterized the whole sidebar mid-scroll on loaded machines.
- */
-export const SIDEBAR_STUCK_BACKING =
-  "desktop:data-[stuck]:before:absolute desktop:data-[stuck]:before:top-0 desktop:data-[stuck]:before:bottom-[-1px] desktop:data-[stuck]:before:left-[-400px] desktop:data-[stuck]:before:right-[-400px] desktop:data-[stuck]:before:z-[-1] desktop:data-[stuck]:before:content-[''] desktop:data-[stuck]:before:[background:linear-gradient(var(--sidebar-material),var(--sidebar-material)),var(--sidebar-bg)]";
+/** A toggle that is not SIDEBAR_BAND_TOGGLE (the Workspaces one) wears this
+ *  so its chevron still reveals on its hover. */
+export const SIDEBAR_BAND_HOOK = sx(sidebarBandMarker);
 
-/**
- * The live-state dot a row, group header or hover card carries, minus the
- * `size-2 shrink-0 rounded-full` box the call sites already give it.
- *
- * The reduced-motion exceptions ride on the element rather than on a class
- * name listed in base.css: that block kills every animation with `!important`
- * and then hands the genuine liveness signals back BY CLASS NAME, so dropping
- * a legacy class name silently freezes the indicator with nothing to catch it.
- * These durations match what base.css grants `.sidebar-status-running` (1.4s)
- * and `.sidebar-status-waiting` (1.2s).
- *
- * `pulse` resolves to Tailwind's keyframes, not the stylesheet's: both define
- * one, keyframes don't cascade by specificity, and Tailwind's sheet is linked
- * second — which is already what these dots animate with today.
- */
 /**
  * The sidebar's collapse toggle, and the floating re-open control that stands
  * in for it once the sidebar is hidden. They share a look on purpose: the
@@ -654,50 +1773,21 @@ export const SIDEBAR_STUCK_BACKING =
  * Size and `display` are deliberately NOT here. The in-row toggle is a padding
  * box matching `.viewer-code-icon`, so the two top bars read as one system,
  * while the floating re-open control keeps a fixed 34x34 square (what centers
- * it on the collapsed header row) and starts out `hidden`. Two utilities from
- * the same group in one string would leave the winner to Tailwind's internal
- * ordering rather than to the call site.
+ * it on the collapsed header row) and starts out `hidden`. Two class strings
+ * setting one property would leave the winner to stylesheet order rather than
+ * to the call site.
  */
-export const SIDEBAR_CHROME_BTN =
-  "shrink-0 items-center justify-center rounded-control text-faint transition-[color,background] hover:bg-hover hover:text-fg";
+export const SIDEBAR_CHROME_BTN = sx(sidebarStyles.chromeButton);
 
 /**
- * The square icon buttons in the workspace header — the filter and the new
- * session "+". 20px glyph type on a 34px box, stepped up to 22 on 38 at phone
- * widths, where the whole sidebar is a tap surface. The hover wash is applied
- * by the call site rather than baked in, because the filter button's `active`
- * state paints a stronger wash that hovering must NOT wash back out.
+ * The trailing icon button on a band heading (the feed filter). While a
+ * non-default filter is applied it rests in the accent and wears a dot. Its
+ * hover still lifts the ink to `fg`: unlike the workspace header's filter,
+ * the accent is a resting colour here, not a sticky one.
  */
-export const SIDEBAR_HEADER_BTN = "shrink-0 rounded-control font-medium";
-/**
- * Size and type step together, so each viewport carries its whole pair rather
- * than overriding half of the other's. `leading-none` has to sit AFTER the
- * `text-*` in the same string: cn() is tailwind-merge, which files `leading`
- * as a conflict of `font-size`, so a later type size silently drops an earlier
- * line-height and the glyph starts riding on `normal`.
- */
-export const SIDEBAR_HEADER_BTN_PHONE = "size-[38px] text-[22px] leading-none";
-export const SIDEBAR_HEADER_BTN_DESKTOP =
-  "size-[34px] text-[20px] leading-none";
-
-/**
- * The trailing icon button on a band heading (the feed filter). Carries no
- * resting colour of its own: the call site picks exactly one, because two
- * `text-*` utilities on one element are decided by Tailwind's internal order,
- * not by which one you wrote last.
- */
-export const SIDEBAR_BAND_ACTION =
-  "ml-auto inline-flex size-7 shrink-0 items-center justify-center rounded-control hover:bg-hover hover:text-fg";
-
-/**
- * The dot a filter button wears while a non-default filter is applied — the
- * mark only; its accent TEXT colour is the call site's, for the reason above.
- * A bare `border-radius: 50%` with no corner-shape of its own, so
- * `rounded-full` — the one radius spelling base.css does NOT squircle — is the
- * correct spelling here.
- */
-export const SIDEBAR_FILTER_DOT =
-  "relative after:absolute after:top-[5px] after:right-[5px] after:size-1.5 after:rounded-full after:bg-accent after:content-['']";
+export function sidebarBandAction(active: boolean): string {
+  return sx(sidebarStyles.bandAction, active && sidebarStyles.bandActionActive);
+}
 
 /**
  * The attention count on a COLLAPSED band — urgent rows must not vanish inside
@@ -705,11 +1795,14 @@ export const SIDEBAR_FILTER_DOT =
  * site's, because it carries the meaning: a repo band counts needs-input rows
  * and wears that lane's blue, while a feed band counts its attention lane and
  * wears that lane's colour (Plain's Urgent is red — SUPPORT_PRIORITY_GROUPS).
- * `rounded-full`, not `rounded-[999px]`: the old rule set no corner-shape, and
- * rounded-full is the one radius spelling base.css leaves un-squircled.
+ * A true pill: no squircle corner.
  */
-export const SIDEBAR_ATTN_COUNT =
-  "min-w-4 flex-[0_0_auto] rounded-full px-1 text-center text-[10px] leading-4 font-semibold text-white";
+export function sidebarAttnCount(tone: "blue" | "red"): string {
+  return sx(
+    sidebarStyles.attnCount,
+    tone === "blue" ? sidebarStyles.attnBlue : sidebarStyles.attnRed,
+  );
+}
 
 /**
  * ── Workspace rows: the trailing cluster ────────────────────────────────────
@@ -720,71 +1813,47 @@ export const SIDEBAR_ATTN_COUNT =
  * Which of those is visible was decided by a stack of competing `display`
  * rules, three of which carried a comment about the SOURCE ORDER they depended
  * on ("must be @media-gated … it sits after the mobile override blocks",
- * "Three classes so it outranks …", "it must stay below it to win"). Utilities
- * cannot reproduce that: two utilities setting one property are settled by
- * Tailwind's internal output order, not by the order they are written on the
- * element. So the state is resolved in the components instead — every element
+ * "Three classes so it outranks …", "it must stay below it to win"). Two
+ * classes setting one property are settled by stylesheet order, not by the
+ * order they are written on the element. So the state is resolved in the components instead — every element
  * is handed exactly one `display` per variant level, and nothing needs to
  * out-rank anything. The same rule applies to the action colours below.
  */
 
-/**
- * A workspace row: {@link SIDEBAR_ROW} laid out as one flex line, so the rail,
- * the title and the trailing cluster sit on the sidebar's shared columns. The
- * gap is {@link SIDEBAR_RAIL_GAP}, the same one every railed family takes.
+/* A rail row (`sidebarRow({ layout: "rail" })`) is one flex line, so the
+ * rail, the title and the trailing cluster sit on the sidebar's shared
+ * columns. The gap is the rail gap, the same one every railed family takes.
  *
- * On hover the line gives up its right end to {@link SIDEBAR_WS_ACTIONS}, which
+ * On hover the line gives up its right end to `sidebarRowActions`, which
  * floats over that spot. The reserve lives here, on the row, because it is the
  * row that has to clear it: it used to be a margin on the time badge, which
  * left a row without a time (a PR row, a ticket with no status change) with its
  * title running under the icons — invisible for as long as the actions wore an
  * opaque plate to cover it, and plainly wrong once they stopped.
- * Spelled `hover:`, not `group-hover:`: the row IS the `group`, and Tailwind's
- * group variant only matches a group's DESCENDANTS. Either way it is
- * hover-device-only, so touch layouts never pay for it.
+ * The reserve is the row's own `:hover`, gated to hover devices, so touch
+ * layouts never pay for it.
  *
- * 98px is the cluster (7px right edge + three chips + the gaps) plus a little
+ * 98px (`chips: 3`) is the cluster (7px right edge + three chips + the gaps) plus a little
  * air, and it is the number the session rows reserve for the same trio, so a
  * title truncates at one place in the rail rather than 12px
  * earlier on the families that share this row.
  */
-export const SIDEBAR_WS_ROW = `flex items-center ${SIDEBAR_RAIL_GAP} hover:pr-[98px]`;
 
-/**
- * Pin + snooze + archive, floated over the row's right edge so revealing them can never
+/* Pin + snooze + archive, floated over the row's right edge so revealing them can never
  * change the row's height. The cluster used to wear an opaque plate, because a
  * long title runs under it; it doesn't need one — the row itself now reserves
- * that space on hover (see {@link SIDEBAR_WS_ROW}), so the title has
+ * that space on hover (see sidebarRow's `chips`), so the title has
  * re-truncated clear of the actions by the time they appear. A solid chip would
  * also cut a hole in the translucent row underneath it.
  *
- * Resting `display` is the CALL SITE's, because it is the one thing that
- * differs between a live row (hover only), a row whose swipe action is open
- * (never) and an archived row on touch (always).
+ * The reveal is gated to real hover devices: on touch a sticky first-tap
+ * `:hover` would otherwise expose actions that live behind the swipe gesture
+ * there. A row whose swipe action is open hides the cluster outright.
  */
-export const SIDEBAR_WS_ACTIONS =
-  "absolute top-1/2 right-[7px] -translate-y-1/2 items-center gap-1 rounded-sm";
-
-/**
- * The hover-only reveal. `group-hover` is gated to real hover devices by
- * Tailwind, which is exactly what the `@media (hover: hover)` around the old
- * rule was for: on touch a sticky first-tap `:hover` would otherwise expose
- * actions that live behind the swipe gesture there.
- */
-export const SIDEBAR_WS_ACTIONS_HOVER = "hidden group-hover:inline-flex";
-
-/**
- * An archived row carries no swipe gesture — that is a live-row affordance —
- * so its unarchive/pin pair is the only way back from the band and has to stay
- * visible on touch. Resting rather than hover-revealed, so it drops the plate
- * (which would read as a chip on every row) and the title reserves the space
- * instead.
- */
-export const SIDEBAR_WS_ACTIONS_TOUCH = "[@media(hover:none)]:inline-flex";
 
 /**
  * One icon button in that cluster — the same box the session rows' pin and
- * archive wear (ROW_ACTION in sidebar/SidebarItem.tsx), so one hover chip
+ * archive wear (sidebarRowChip), so one hover chip
  * covers the whole rail. It was a flat 32px here while the session rows next
  * to it painted 26, which showed as two different chip heights on one column;
  * at the compact density 32 was also TALLER than the 30px row, so the chip
@@ -793,7 +1862,7 @@ export const SIDEBAR_WS_ACTIONS_TOUCH = "[@media(hover:none)]:inline-flex";
  *
  * The size is {@link SIDEBAR_DENSITY_VARS}'s, so it steps down with the line
  * height and keeps its 5px / 3px margin inside the row at either setting.
- * `rounded-md` against the row's `rounded-row` is roughly concentric at both:
+ * `rounded-md` against the row's `rounded-control` is roughly concentric at both:
  * the chip's corner plus the air around it lands on the row's own.
  *
  * Its colour is the call site's: a pinned action stays accent even under the
@@ -801,23 +1870,40 @@ export const SIDEBAR_WS_ACTIONS_TOUCH = "[@media(hover:none)]:inline-flex";
  * three `color` declarations that used to be settled by where their rules sat
  * in the sheet relative to each other.
  */
-export const SIDEBAR_WS_ACTION = `inline-flex size-[var(--sidebar-row-action,26px)] cursor-pointer items-center justify-center rounded-md ${SIDEBAR_ROW_CHIP}`;
+export const SIDEBAR_WS_ACTION_STYLES: Styles = [
+  sidebarStyles.rowAction,
+  sidebarStyles.rowChip,
+];
+export const SIDEBAR_WS_ACTION = sx(SIDEBAR_WS_ACTION_STYLES);
 
-/**
- * Compact last-activity time. It has no `display` of its own on purpose: as a
+/** A row action with its ink: `plain` brightens under the pointer, `on` (a
+ *  pinned or marked action) stays accent, `done` greens and `danger` reds. */
+export function sidebarWsAction(
+  tone: "plain" | "on" | "done" | "danger",
+): string {
+  return sx(
+    SIDEBAR_WS_ACTION_STYLES,
+    tone === "plain"
+      ? sidebarStyles.actionPlain
+      : tone === "on"
+        ? sidebarStyles.actionOn
+        : tone === "done"
+          ? sidebarStyles.actionDone
+          : sidebarStyles.actionDanger,
+  );
+}
+
+/* A row's compact last-activity time (sidebarRowTime). It has no `display`
+ * of its own at rest on purpose: as a
  * flex item it blockifies, and `text-right` is what right-aligns the digits at
  * rest, while `justify-end` is what right-aligns them once a reveal turns it
  * into a flex box. When something precedes it, that element's own
  * `margin-left: auto` has already pushed the pair right — a second auto margin
  * would split the free space and strand one of them mid-row.
+ *
+ * Revealed, it is hidden at rest and shown on the row's hover. The room for
+ * the action cluster is the row's own, so the time carries no margin for it.
  */
-export const SIDEBAR_WS_TIME =
-  "ml-auto min-w-[28px] flex-[0_0_auto] justify-end pr-1.5 text-right text-meta text-faint desktop:min-w-[34px] desktop:pr-1";
-
-/** Hidden at rest and revealed on row hover. The room for the action cluster is
- *  the row's own (see {@link SIDEBAR_WS_ROW}), so this no longer carries a
- *  margin of its own. Call sites that need an always-visible time omit this. */
-export const SIDEBAR_WS_TIME_HOVER = "hidden group-hover:inline-flex";
 
 /**
  * Live "in progress" elapsed ticker — it sits where the time badge would, in
@@ -831,8 +1917,7 @@ export const SIDEBAR_WS_TIME_HOVER = "hidden group-hover:inline-flex";
  * see formatDuration), so it stays about as wide as the idle time badge it
  * stands in for instead of growing a clock's worth of digits.
  */
-export const SIDEBAR_WS_TICKER =
-  "ml-auto min-w-[28px] flex-[0_0_auto] justify-end pr-0.5 text-right text-meta tabular-nums text-yellow group-hover:hidden desktop:min-w-[34px] desktop:pr-1";
+export const SIDEBAR_WS_TICKER = sx(sidebarStyles.ticker);
 
 /**
  * Teammates focused on this row's work, as the same overlapping pile used by
@@ -842,28 +1927,22 @@ export const SIDEBAR_WS_TICKER =
  * including the extra layer where selection and hover meet, instead of cutting
  * a sidebar-coloured halo through it.
  */
-export const SIDEBAR_WS_FACES =
-  "flex shrink-0 items-center [--sidebar-face-ring:var(--sidebar-bg)] " +
-  "group-hover:[--sidebar-face-ring:var(--sidebar-row-hover)] " +
-  "group-data-[selected]:[--sidebar-face-ring:var(--sidebar-row-selected)] " +
-  "group-hover:group-data-[selected]:[--sidebar-face-ring:var(--sidebar-row-selected-hover)]";
-export const SIDEBAR_WS_FACE = "[&:not(:first-child)]:-ml-1.5";
+export const SIDEBAR_WS_FACES = sx(sidebarStyles.faces);
 
 /**
  * Slack-style unsent-draft pencil. Its left margin is the call site's: on a
  * workspace row it pins itself to the right edge, unless a ticker or a snooze
- * countdown already did that pushing.
+ * countdown already did that pushing. It stays beside the hover actions, so
+ * pointing at it reads the draft back.
  */
-export const SIDEBAR_WS_DRAFT =
-  "inline-flex flex-[0_0_auto] items-center text-dim";
+export const SIDEBAR_WS_DRAFT = sx(sidebarStyles.draft);
 
 /**
  * Wake countdown on a snoozed workspace row (moon + "1h"). It stands in for
  * the idle time badge, so it rests in that same right-edge slot, matches its
  * type, and yields to the pin/archive actions like every other trailing badge.
  */
-export const SIDEBAR_WS_SNOOZE =
-  "ml-auto inline-flex flex-[0_0_auto] items-center gap-1 text-meta tabular-nums text-faint group-hover:hidden";
+export const SIDEBAR_WS_SNOOZE = sx(sidebarStyles.snooze);
 
 /**
  * ── Swipe rows ──────────────────────────────────────────────────────────────
@@ -872,63 +1951,219 @@ export const SIDEBAR_WS_SNOOZE =
  * sheet. The wrapper carries the 2px gap between rows, so the row inside it
  * must not add its own or wrapped rows would gap twice.
  *
- * `rounded-row` is what clips the revealed actions to the row's own corner —
+ * `rounded-control` is what clips the revealed actions to the row's own corner —
  * and, because base.css grants `corner-shape: squircle` to every `rounded-*`
  * class, it is also what lets this name drop out of the hand-written list of
  * legacy classes base.css squircles there.
  */
-export const SIDEBAR_SWIPE_ROW = "relative mt-0.5 overflow-hidden rounded-row";
+export const SIDEBAR_SWIPE_ROW = sx(sidebarStyles.swipeRow);
+
+export interface SidebarSwipeActionOptions {
+  /** `archive`: destructive, on the trailing edge because the swipe travels
+   *  left. `star`: pin, on the leading edge, in dark ink because the yellow
+   *  is too light for white. `starOn`: already pinned, the same action in
+   *  the accent, so the swipe reads as a toggle. `unsnooze`: a snoozed row's
+   *  leading edge wakes it instead (Pinned leaves snoozed rows out, so a pin
+   *  there would change nothing visible). */
+  side: "archive" | "star" | "starOn" | "unsnooze";
+  /** The gesture opened this side. Touch only: on a hover device the same
+   *  jobs are the row's hover actions, and a mouse can never open this. */
+  open: boolean;
+  /** The finger is down: no transition, which would lag the drag a frame. */
+  dragging: boolean;
+}
 
 /**
- * One revealed action behind the row. Hidden until the gesture opens its side,
- * and only on touch — on a hover device the same two jobs are the row's hover
- * actions, and a mouse can never open this. Its width tracks the drag through
- * `--swipe-action-w`, written straight onto the wrapper per frame.
+ * One revealed action behind a swiped row, its width tracking the drag
+ * through `--swipe-action-w`, written straight onto the wrapper per frame.
+ * Each side carries its own fill and its own ink; its glyph wears
+ * SIDEBAR_SWIPE_GLYPH.
  */
-export const SIDEBAR_SWIPE_ACTION =
-  // `border-none`, not `border-0`: the latter zeroes the width but leaves
-  // the style at Tailwind's `solid` default, where the `border: 0` this
-  // replaced computed to `none`. Width resolves to 0 under either.
-  "absolute top-0 bottom-0 z-0 hidden w-[var(--swipe-action-w,82px)] flex-col items-center justify-center gap-0.5 border-none text-meta font-semibold will-change-[width] [&>svg]:shrink-0";
+export function sidebarSwipeAction(options: SidebarSwipeActionOptions): string {
+  return sx(sidebarSwipeActionStyles(options));
+}
 
-/** Revealed because the gesture opened this side. Touch only, as above. */
-export const SIDEBAR_SWIPE_ACTION_OPEN = "[@media(hover:none)]:flex";
+/** {@link sidebarSwipeAction} as StyleX, for a primitive's `xstyle`. */
+export function sidebarSwipeActionStyles(
+  options: SidebarSwipeActionOptions,
+): Styles {
+  return [
+    sidebarStyles.swipeAction,
+    options.side === "archive"
+      ? sidebarStyles.swipeArchive
+      : options.side === "star"
+        ? sidebarStyles.swipeStar
+        : options.side === "starOn"
+          ? sidebarStyles.swipeStarOn
+          : sidebarStyles.swipeUnsnooze,
+    options.open && sidebarStyles.swipeOpen,
+    !options.dragging && sidebarStyles.swipeEase,
+  ];
+}
 
-/** The action grows and shrinks with the finger, except while the finger is
- *  actually down — a transition there would lag the drag by a frame. */
-export const SIDEBAR_SWIPE_ACTION_TRANSITION =
-  "transition-[width] duration-(--dur) ease-(--ease)";
+/** A swipe action's glyph (see sidebarSwipeAction). */
+export const SIDEBAR_SWIPE_GLYPH = sx(sidebarStyles.swipeGlyph);
+
+export interface SidebarRowOptions {
+  /** `rail`: the row lays its mark, title and trailing meta out on the rail
+   *  (every family but the session row). `block`: a session row, which
+   *  stacks its own lines. */
+  layout: "rail" | "block";
+  /** Inside a swipe shell: the shell carries the 2px gap and the row the
+   *  slide, above the revealed actions. */
+  swipe?: boolean;
+  selected?: boolean;
+  /** How many chips the row's right end makes room for under the pointer:
+   *  8px of edge plus 30px a chip. */
+  chips: 1 | 2 | 3 | 4;
+  /** One chip stands at rest (Team's add): the room for it is kept without
+   *  a pointer, at its 44px touch size on phones. */
+  standing?: boolean;
+  /** A swiped row's motion: `drag` under the finger, `open` settling onto
+   *  its actions, `rest` sliding home. */
+  slide?: "drag" | "open" | "rest";
+}
 
 /**
- * Each side carries its own fill AND its own ink, so exactly one `text-*` ever
- * lands on the button. Kept off {@link SIDEBAR_SWIPE_ACTION}: a shared
- * `text-white` there plus a per-side override is two colour utilities on one
- * element, and which of those wins is Tailwind's output order, not the order
- * they are written.
+ * The sidebar's selectable row: the box every list family wears (session,
+ * workspace, PR, support, feed, report and draft rows), as one StyleX call.
+ * State rides `data-selected` / `data-waiting` / `data-unread` on the row,
+ * and its parts read it through `sidebarRowMarker`. `group` stays on as a hook
+ * for the parts that reveal on the row's hover.
+ * `data-sidebar-row` is the hook the row walker queries by, set at the call
+ * site.
+ *
+ * `--sidebar-row-pad` around the 22px rail is the ITEM height (36px, 30px
+ * compact), the box the tool rows and item headings take too. Phones keep a
+ * 13px pad at both densities: there the row is a tap target.
  */
+export function sidebarRow(options: SidebarRowOptions): string {
+  return sx(sidebarRowStyles(options));
+}
 
-/** Destructive, and on the trailing edge because the swipe travels left. */
-export const SIDEBAR_SWIPE_ACTION_ARCHIVE = "right-0 bg-red text-white";
+/** {@link sidebarRow} as StyleX, for a primitive's `xstyle`. */
+export function sidebarRowStyles(options: SidebarRowOptions): Styles {
+  const { chips, standing = false } = options;
+  const reserve = standing
+    ? chips === 1
+      ? sidebarStyles.standing1
+      : sidebarStyles.standing2
+    : chips === 1
+      ? sidebarStyles.reserve1
+      : chips === 2
+        ? sidebarStyles.reserve2
+        : chips === 3
+          ? sidebarStyles.reserve3
+          : sidebarStyles.reserve4;
+  return [
+    sidebarStyles.row,
+    options.layout === "rail" ? sidebarStyles.rowRail : sidebarStyles.rowBlock,
+    options.swipe === true && sidebarStyles.rowSwipe,
+    reserve,
+    sidebarStyles.hoverLayer,
+    options.selected === true && sidebarStyles.rowSelected,
+    options.slide === "drag" && sidebarStyles.slideDrag,
+    options.slide === "open" && sidebarStyles.slideOpen,
+    options.slide === "rest" && sidebarStyles.slideRest,
+    sidebarRowMarker,
+  ];
+}
 
-/** Pin, on the leading edge. Dark ink: the yellow is too light for white. */
-export const SIDEBAR_SWIPE_ACTION_STAR = "left-0 bg-yellow text-[#17130a]";
+/**
+ * A row's title: one line that fades out at the available edge instead of
+ * ending in an ellipsis. Read conversations stay quiet; unread ones brighten,
+ * then bold once the agent finishes. A blocked one bolds too, because it
+ * needs a person.
+ */
+export const SIDEBAR_ROW_TITLE = sx(sidebarStyles.title);
 
-/** Already pinned — the same action in the accent, so the swipe reads as a
- *  toggle rather than as a second way to pin. */
-export const SIDEBAR_SWIPE_ACTION_STAR_ON = "left-0 bg-accent text-on-accent";
+export interface SidebarRowChipOptions {
+  /** `edge`: the row's right end. `second`: one chip in from it. */
+  slot: "edge" | "second";
+  /** A pinned pin: pressed, in full ink. */
+  on?: boolean;
+  /** Visible at rest, at touch size on phones (Team's add). */
+  standing?: boolean;
+}
 
-/** A snoozed row's leading edge wakes it instead of pinning it: a pin on a
- *  snoozed row changes nothing visible (Pinned leaves snoozed rows out), so
- *  the one swipe that side has goes to the action the row can actually take. */
-export const SIDEBAR_SWIPE_ACTION_UNSNOOZE = "left-0 bg-accent text-on-accent";
+/**
+ * A session row's positioned chip, revealed by the row's hover. A lid, not a
+ * wash: its hover takes `--row-chip` (see SIDEBAR_ROW_CHIP).
+ */
+export function sidebarRowChipStyles(options: SidebarRowChipOptions): Styles {
+  return [
+    sidebarStyles.chip,
+    sidebarStyles.rowChip,
+    options.slot === "edge" ? sidebarStyles.chipEdge : sidebarStyles.chipSecond,
+    options.on === true && sidebarStyles.chipOn,
+    options.standing === true && sidebarStyles.chipStanding,
+  ];
+}
 
-export const SIDEBAR_STATUS_DOT = {
-  /** Yellow to match the "In progress" lane — green means "In review". */
-  running:
-    "bg-yellow animate-[pulse_1.4s_ease-in-out_infinite] motion-reduce:[animation-duration:1.4s]! motion-reduce:[animation-iteration-count:infinite]!",
-  /** A stopped run is actionable, but it is not a question for the person. */
-  failed: "bg-red shadow-[0_0_6px_var(--red)]",
-  waiting:
-    "bg-blue shadow-[0_0_6px_var(--blue)] animate-[pulse_1.2s_ease-in-out_infinite] motion-reduce:[animation-duration:1.2s]! motion-reduce:[animation-iteration-count:infinite]!",
-  idle: "bg-faint",
-} as const;
+export function sidebarRowChip(options: SidebarRowChipOptions): string {
+  return sx(sidebarRowChipStyles(options));
+}
+
+/**
+ * A rail row's hover chip cluster (pin, snooze, archive, keep): it takes the
+ * metadata's place at the far right on the row's hover. `hidden` keeps it out
+ * entirely, for a row whose swipe action owns that edge.
+ */
+export function sidebarRowActions(hidden = false): string {
+  return sx(sidebarStyles.rowActions, hidden && sidebarStyles.rowActionsHidden);
+}
+
+export interface SidebarRowTimeOptions {
+  /** Shown only under the row's hover. */
+  reveal: boolean;
+  /** Revealed: also shown on a touch device, which has no hover. */
+  touch?: boolean;
+  /** Hidden at rest (a running row shows its duration there instead); a
+   *  revealed time still takes the hover. */
+  hidden?: boolean;
+}
+
+/** A row's trailing time. */
+export function sidebarRowTime(options: SidebarRowTimeOptions): string {
+  return sx(
+    sidebarStyles.time,
+    options.reveal
+      ? options.touch === true
+        ? sidebarStyles.timeRevealTouch
+        : sidebarStyles.timeReveal
+      : options.hidden === true && sidebarStyles.timeHidden,
+  );
+}
+
+/** One row of the tools strip: the box, its type and its selected fill. The
+ *  new layout's place lists (components/shell/PlaceNav.tsx) wear it too.
+ *
+ *  One look at both widths. Only the box changes, and only because a phone
+ *  row is pressed rather than read. Rows use control-label type, with glyphs
+ *  on the sidebar's standard 22px leading rail.
+ *
+ *  `--sidebar-tool-pad` is 5px for a 32px box: the tools are a short utility
+ *  strip above the work lists, and at the session rows' 36px the four of
+ *  them took more of the rail than what they lead to. The glyph and the
+ *  label's left rail are untouched, so they still line up with the rows
+ *  below; only the air around them is tighter. Don't take it below 30. At 28
+ *  the 22px glyph has 3px of margin and the hover pill stops reading as a
+ *  row; the compact density's 4px stops at 30, level with the rows under it
+ *  rather than below them. Phones take a 12px pad for a 46px box, past the
+ *  44px touch floor: 32px is a reading height, not a tap target.
+ *
+ *  Padding, corner and gap are longhands: the place lists put this on a
+ *  plain `ListRow`, whose shorthands they then outrank. */
+export function sidebarToolRow(active: boolean): string {
+  return sx(sidebarToolRowStyles(active));
+}
+
+/** {@link sidebarToolRow} as StyleX, for a primitive's `xstyle`. */
+export function sidebarToolRowStyles(active: boolean): Styles {
+  return [
+    sidebarStyles.toolRow,
+    sidebarStyles.hoverLayer,
+    active && sidebarStyles.toolRowActive,
+    sidebarToolMarker,
+  ];
+}

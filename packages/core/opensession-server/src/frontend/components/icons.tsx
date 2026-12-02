@@ -1,4 +1,7 @@
 import React from "react";
+import * as stylex from "@stylexjs/stylex";
+import { media, stroke as strokeWidths } from "../ui/tokens.stylex";
+import { IconStyle } from "../ui/control-scale";
 
 /**
  * Icon set lifted from an `iconic-pro` library
@@ -6,69 +9,95 @@ import React from "react";
  * session UI uses the same quality stroke icons as the product instead of emoji.
  * All are 24×24, `currentColor`, stroke-width 1.5 — size via the `size` prop.
  *
- * Size scale — stick to these three steps so icons feel consistent (bumped
- * one step 2026-07: the old 18/20 read too small):
+ * Size scale: `IconSize`, a closed union, so an off-scale size does not
+ * compile.
  *   20 = inline/meta glyphs riding along with text (draft pencil, trailing
  *        chevrons, tool-status check/x, disclosure carets in rows)
- *   22 = standard standalone icons (the default — search, list rows, menus)
+ *   22 = standard standalone icons (the default: search, list rows, menus)
  *   24 = primary action buttons + overlay chrome (composer send/mic/plus,
  *        lightbox nav, mobile top-bar buttons, the footer settings gear)
+ *   28 = a feature glyph on the website
+ *   40 = the hero glyph of an empty state or a drop target
  * Note: the few hand-drawn 16-viewBox SVGs around the app render ~15% denser
  * than this 24-grid set, so their pixel sizes run smaller for the same visual
  * weight (a raw 17 ≈ iconic 20). Migrate them here when touched.
  */
-type IconProps = React.SVGProps<SVGSVGElement> & {
-  size?: number;
-  /**
-   * Opt out of MIN_ICON_SIZE. For a glyph riding INSIDE a small chip, the
-   * floor inverts its own reasoning: at 20 the icon, not the text, sets the
-   * chip's height, so the chip grows to fit the glyph instead of the glyph
-   * sitting with the word. Only for that case — a standalone icon that looks
-   * too big is a container to rework, not a size to shrink.
-   */
-  dense?: boolean;
-};
+export type IconSize = 20 | 22 | 24 | 28 | 40;
 
-// Hard floor at the scale's smallest step: these 24-grid glyphs only draw
-// ~60% of their box, so anything below 20px renders as a speck. Sub-20 sizes
-// kept sneaking in (11–17px) — clamp them here; if a spot can't fit a 20px
-// icon, rework the container, don't shrink the icon.
+/**
+ * The sizes a `dense` glyph may take: one riding INSIDE a small chip, where
+ * the scale's 20 floor inverts its own reasoning. At 20 the icon, not the
+ * text, sets the chip's height, so the chip grows to fit the glyph instead of
+ * the glyph sitting with the word. Only for that case: a standalone icon that
+ * looks too big is a container to rework, not a size to shrink.
+ */
+export type DenseIconSize = 12 | 14 | 16 | 18;
+
+export type IconProps = React.SVGProps<SVGSVGElement> &
+  ({ size?: IconSize; dense?: false } | { size: DenseIconSize; dense: true });
+
+/** An icon from this set, for a prop or a table that holds one. */
+export type IconComponent = (props: IconProps) => React.JSX.Element;
+
+// The scale's smallest step: these 24-grid glyphs only draw ~60% of their
+// box, so anything below 20px renders as a speck. Sub-20 sizes kept sneaking
+// in (11-17px) and used to be clamped here at runtime, silently, so the number
+// a call site wrote was not the size it got. The type now rules them out.
 //
-// Exported because the clamp is silent, and a container that sizes ITSELF from
-// the same number a caller passed the icon will be too small for what actually
-// renders. `ui/copy`'s CopyCheck is the one that bit: it drew a 15px box for a
-// glyph the clamp had already made 20, so the icon overflowed down and right
-// and read as badly centred. Anything sizing a box around one of these glyphs
-// takes this floor too.
+// Exported for anything that sizes a box around one of these glyphs from the
+// size it passes the icon: `ui/copy`'s CopyCheck once drew a 15px box for a
+// glyph the clamp had made 20, so the icon overflowed and read as badly
+// centred.
 export const MIN_ICON_SIZE = 20;
-const MIN_SIZE = MIN_ICON_SIZE;
 
 function Svg({
   size = 22,
-  dense,
+  dense: _dense,
   children,
+  className,
   ...rest
 }: IconProps & { children: React.ReactNode }) {
-  const px = dense ? size : Math.max(size, MIN_SIZE);
+  // A surface that sizes or colours the glyphs in it (a strip of chrome, a
+  // sheet row) sets this around them (ui/control-scale).
+  const surface = React.useContext(IconStyle);
   return (
     <svg
-      width={px}
-      height={px}
+      width={size}
+      height={size}
       viewBox="0 0 24 24"
       fill="none"
       aria-hidden="true"
       {...rest}
+      className={
+        surface
+          ? [stylex.props(surface).className, className]
+              .filter(Boolean)
+              .join(" ")
+          : className
+      }
     >
       {children}
     </svg>
   );
 }
 
+const strokeStyles = stylex.create({
+  // On a `GlyphTile`'s bright plate (`data-glyph-tile`) a white line draws a
+  // weight up, 2 for the set's 1.5: it reads thinner there than on paper.
+  path: {
+    strokeWidth: {
+      default: null,
+      ":where([data-glyph-tile] *)": strokeWidths.double,
+    },
+  },
+});
+
 const stroke = {
   stroke: "currentColor",
   strokeWidth: 1.5,
   strokeLinecap: "round" as const,
   strokeLinejoin: "round" as const,
+  className: stylex.props(strokeStyles.path).className,
 };
 
 const ARROW_UP_PATHS = ["M17.25 10.25L12 4.75L6.75 10.25", "M12 19.25V5.75"];
@@ -95,12 +124,93 @@ export function IconArrowUpToLine(p: IconProps) {
   );
 }
 
-export function IconArrowDown(p: IconProps) {
+/** The arrow drops out through the bottom of its clip box and falls back in
+ *  from the top, like a download landing. It accelerates out and decelerates
+ *  in, so the timing lives in the keyframes. */
+const arrowDropKeyframes = stylex.keyframes({
+  "0%": {
+    transform: "translateY(0)",
+    opacity: 1,
+    animationTimingFunction: "cubic-bezier(0.55, 0, 1, 0.45)",
+  },
+  "40%": { transform: "translateY(80%)", opacity: 0 },
+  "40.01%": {
+    transform: "translateY(-80%)",
+    opacity: 0,
+    animationTimingFunction: "cubic-bezier(0.32, 0.72, 0, 1)",
+  },
+  "100%": { transform: "translateY(0)", opacity: 1 },
+});
+
+const arrowStyles = stylex.create({
+  // The hover is the button's, wherever the icon sits inside it.
+  drop: {
+    animationName: {
+      default: null,
+      ":is(button:hover:not(:disabled) *)": {
+        default: null,
+        [media.motionOk]: arrowDropKeyframes,
+      },
+    },
+    animationDuration: {
+      default: null,
+      ":is(button:hover:not(:disabled) *)": {
+        default: null,
+        [media.motionOk]: "0.6s",
+      },
+    },
+  },
+});
+
+/** `arrowDrop` makes the arrow drop out of the icon's box and land again
+ *  while the button holding it is hovered; the svg's own box clips it. */
+export function IconArrowDown({
+  arrowDrop = false,
+  ...p
+}: IconProps & { arrowDrop?: boolean }) {
+  return (
+    <Svg {...p} overflow="hidden">
+      <g {...(arrowDrop ? stylex.props(arrowStyles.drop) : {})}>
+        {ARROW_DOWN_PATHS.map((d) => (
+          <path key={d} {...stroke} d={d} />
+        ))}
+      </g>
+    </Svg>
+  );
+}
+
+/** A stubby arrow, for a glyph beside a label inside a button (Push, Pull):
+ *  IconArrowUp/Down's long stem towers over the label there. The stem is
+ *  cut to the head's own width and the head drawn a little larger, so the
+ *  glyph reads as a square mark rather than a tall one. */
+export function IconArrowUpShort(p: IconProps) {
   return (
     <Svg {...p}>
-      {ARROW_DOWN_PATHS.map((d) => (
-        <path key={d} {...stroke} d={d} />
-      ))}
+      <path {...stroke} d="M18 12L12 6L6 12" />
+      <path {...stroke} d="M12 18V7" />
+    </Svg>
+  );
+}
+
+export function IconArrowDownShort(p: IconProps) {
+  return (
+    <Svg {...p}>
+      <path {...stroke} d="M18 12L12 18L6 12" />
+      <path {...stroke} d="M12 6v11" />
+    </Svg>
+  );
+}
+
+/** Arrow down into a tray: save a file, where IconArrowDown is a direction. */
+export function IconDownload(p: IconProps) {
+  return (
+    <Svg {...p}>
+      <path
+        {...stroke}
+        d="M4.75 14.75v1.5a3 3 0 0 0 3 3h8.5a3 3 0 0 0 3-3v-1.5"
+      />
+      <path {...stroke} d="M8.75 10.75L12 14.25L15.25 10.75" />
+      <path {...stroke} d="M12 14.25V4.75" />
     </Svg>
   );
 }
@@ -422,6 +532,222 @@ export function IconHash(p: IconProps) {
       <path {...stroke} d="M16.5 4.75L14.5 19.25" />
       <path {...stroke} d="M5 8.75H18.5" />
       <path {...stroke} d="M4.5 15.25H18" />
+    </Svg>
+  );
+}
+
+// Message formatting, for the Channels composer's toolbar (Slack's own row:
+// bold, italic, strikethrough, link, lists, quote, code, code block).
+export function IconBold(p: IconProps) {
+  return (
+    <Svg {...p}>
+      <path
+        {...stroke}
+        d="M7.75 5.75h5a3 3 0 0 1 0 6h-5v-6Zm0 6h5.75a3.25 3.25 0 0 1 0 6.5H7.75v-6.5Z"
+      />
+    </Svg>
+  );
+}
+
+export function IconItalic(p: IconProps) {
+  return (
+    <Svg {...p}>
+      <path {...stroke} d="M10.75 5.75h6.5M6.75 18.25h6.5M14 5.75l-4 12.5" />
+    </Svg>
+  );
+}
+
+export function IconStrikethrough(p: IconProps) {
+  return (
+    <Svg {...p}>
+      <path {...stroke} d="M4.75 12h14.5" />
+      <path
+        {...stroke}
+        d="M16.25 7.5c-.6-1.2-2.1-1.95-4.15-1.95-2.4 0-4.1 1.15-4.1 3 0 .9.4 1.6 1.1 2.1M8 16.25c.55 1.3 2.15 2.2 4.25 2.2 2.55 0 4.25-1.25 4.25-3.15 0-.7-.2-1.3-.65-1.8"
+      />
+    </Svg>
+  );
+}
+
+export function IconListBullet(p: IconProps) {
+  return (
+    <Svg {...p}>
+      <path {...stroke} d="M10.75 6.75h8.5M10.75 12h8.5M10.75 17.25h8.5" />
+      <circle cx="6" cy="6.75" r="1.25" fill="currentColor" />
+      <circle cx="6" cy="12" r="1.25" fill="currentColor" />
+      <circle cx="6" cy="17.25" r="1.25" fill="currentColor" />
+    </Svg>
+  );
+}
+
+export function IconListOrdered(p: IconProps) {
+  return (
+    <Svg {...p}>
+      <path {...stroke} d="M10.75 6.75h8.5M10.75 12h8.5M10.75 17.25h8.5" />
+      <path
+        {...stroke}
+        d="M5 5.25l1.25-.5v4M5 13.25c0-.75.55-1.25 1.25-1.25s1.25.45 1.25 1.1c0 .9-2.5 1.65-2.5 2.9h2.5"
+      />
+    </Svg>
+  );
+}
+
+export function IconQuote(p: IconProps) {
+  return (
+    <Svg {...p}>
+      <path
+        {...stroke}
+        d="M5.75 4.75v14.5M10.75 7.75h8.5M10.75 12h8.5M10.75 16.25h5.5"
+      />
+    </Svg>
+  );
+}
+
+export function IconCode(p: IconProps) {
+  return (
+    <Svg {...p}>
+      <path
+        {...stroke}
+        d="M8.25 7.75 4 12l4.25 4.25M15.75 7.75 20 12l-4.25 4.25M13.25 5.75l-2.5 12.5"
+      />
+    </Svg>
+  );
+}
+
+export function IconCodeBlock(p: IconProps) {
+  return (
+    <Svg {...p}>
+      <rect
+        {...stroke}
+        x="4.75"
+        y="4.75"
+        width="14.5"
+        height="14.5"
+        rx="2.25"
+      />
+      <path
+        {...stroke}
+        d="M10 9.75 7.75 12 10 14.25M14 9.75 16.25 12 14 14.25"
+      />
+    </Svg>
+  );
+}
+
+// A plain face: the composer's emoji button (IconReactionAdd is the one
+// with a plus, for reacting to a message).
+export function IconSmile(p: IconProps) {
+  return (
+    <Svg {...p}>
+      <circle {...stroke} cx="12" cy="12" r="7.25" />
+      <path {...stroke} d="M9 14.25c.75.9 1.8 1.5 3 1.5s2.25-.6 3-1.5" />
+      <circle cx="9.5" cy="10" r="1" fill="currentColor" />
+      <circle cx="14.5" cy="10" r="1" fill="currentColor" />
+    </Svg>
+  );
+}
+
+// A leaf with its vein: the emoji picker's Nature & food tab.
+export function IconLeaf(p: IconProps) {
+  return (
+    <Svg {...p}>
+      <path
+        {...stroke}
+        d="M5.75 18.25C5.75 10.75 9.75 5.75 18.25 5.75C18.25 14.25 13.25 18.25 5.75 18.25Z"
+      />
+      <path {...stroke} d="M5.75 18.25L12.75 11.25" />
+    </Svg>
+  );
+}
+
+// A cup with a handle and steam: the emoji picker's Food & drink tab.
+export function IconCup(p: IconProps) {
+  return (
+    <Svg {...p}>
+      <path
+        {...stroke}
+        d="M5.75 10.75H16.25V14.25A4 4 0 0 1 12.25 18.25H9.75A4 4 0 0 1 5.75 14.25Z"
+      />
+      <path {...stroke} d="M16.25 11.75H17A2 2 0 0 1 17 15.75H16" />
+      <path {...stroke} d="M9 4.75V7.25M12.75 4.75V7.25" />
+    </Svg>
+  );
+}
+
+// A tennis ball's seams: the emoji picker's Activities tab.
+export function IconBall(p: IconProps) {
+  return (
+    <Svg {...p}>
+      <circle {...stroke} cx="12" cy="12" r="7.25" />
+      <path {...stroke} d="M6.75 7C9.25 9.5 9.25 14.5 6.75 17" />
+      <path {...stroke} d="M17.25 7C14.75 9.5 14.75 14.5 17.25 17" />
+    </Svg>
+  );
+}
+
+// An outlined heart: the emoji picker's Symbols tab.
+export function IconHeart(p: IconProps) {
+  return (
+    <Svg {...p}>
+      <path
+        {...stroke}
+        d="M12 18.75C11.6 18.75 4.75 14.75 4.75 9.85A3.85 3.85 0 0 1 12 7.6A3.85 3.85 0 0 1 19.25 9.85C19.25 14.75 12.4 18.75 12 18.75Z"
+      />
+    </Svg>
+  );
+}
+
+// A paper plane: send a chat message, as Slack draws it.
+export function IconSend(p: IconProps) {
+  return (
+    <Svg {...p}>
+      <path
+        {...stroke}
+        d="M5.4 4.95 19.25 12 5.4 19.05a.5.5 0 0 1-.7-.6L7 12 4.7 5.55a.5.5 0 0 1 .7-.6ZM7 12h5.75"
+      />
+    </Svg>
+  );
+}
+
+// A curved arrow to the right: share or forward a message.
+export function IconForward(p: IconProps) {
+  return (
+    <Svg {...p}>
+      <path
+        {...stroke}
+        d="M14.25 6.25 19.25 11l-5 4.75M19 11h-7.25c-3.9 0-7 2.9-7 6.75"
+      />
+    </Svg>
+  );
+}
+
+export function IconDotsVertical(p: IconProps) {
+  return (
+    <Svg {...p}>
+      <circle cx="12" cy="6.5" r="1.4" fill="currentColor" />
+      <circle cx="12" cy="12" r="1.4" fill="currentColor" />
+      <circle cx="12" cy="17.5" r="1.4" fill="currentColor" />
+    </Svg>
+  );
+}
+
+// A key: the Keychain, credentials sessions borrow with your approval.
+export function IconKey(p: IconProps) {
+  return (
+    <Svg {...p}>
+      <circle {...stroke} cx="8.25" cy="15.75" r="3.5" />
+      <path {...stroke} d="M10.75 13.25L18.25 5.75" />
+      <path {...stroke} d="M15.75 8.25L18 10.5" />
+      <path {...stroke} d="M17.25 6.75L19.25 8.75" />
+    </Svg>
+  );
+}
+
+// A padlock: a private Slack channel in the Channels place.
+export function IconLock(p: IconProps) {
+  return (
+    <Svg {...p}>
+      <rect {...stroke} x="5.75" y="10.75" width="12.5" height="8.5" rx="2" />
+      <path {...stroke} d="M8.75 10.5V8a3.25 3.25 0 0 1 6.5 0v2.5" />
     </Svg>
   );
 }
@@ -750,6 +1076,21 @@ export function IconUser(p: IconProps) {
   );
 }
 
+// IconUser with a plus beside it: add a person (invite a member).
+export function IconUserPlus(p: IconProps) {
+  return (
+    <Svg {...p}>
+      <circle {...stroke} cx="10" cy="8" r="3.25" />
+      <path
+        {...stroke}
+        d="M4.75 19.25C4.75 16.35 7.1 14.25 10 14.25C10.9 14.25 11.75 14.45 12.5 14.8"
+      />
+      <path {...stroke} d="M18 13.75V19.25" />
+      <path {...stroke} d="M20.75 16.5H15.25" />
+    </Svg>
+  );
+}
+
 export function IconBadge(p: IconProps) {
   return (
     <Svg {...p}>
@@ -917,6 +1258,39 @@ export function IconBook(p: IconProps) {
   );
 }
 
+/** Books on a shelf, one leaning: the Library place, a collection rather
+ *  than one book to read. */
+export function IconBooks(p: IconProps) {
+  return (
+    <Svg {...p}>
+      <path
+        {...stroke}
+        d="M4.75 19.25V7.75C4.75 7.19772 5.19772 6.75 5.75 6.75H7.25C7.80228 6.75 8.25 7.19772 8.25 7.75V19.25"
+      />
+      <path
+        {...stroke}
+        d="M8.25 19.25V5.75C8.25 5.19772 8.69772 4.75 9.25 4.75H11.25C11.8023 4.75 12.25 5.19772 12.25 5.75V19.25"
+      />
+      <path {...stroke} d="M13.33 18.52L15.72 7.27L19.14 8L16.75 19.25Z" />
+      <path {...stroke} d="M3.75 19.25H20.25" />
+    </Svg>
+  );
+}
+
+/** A lifebuoy: support, as a place rather than a mailbox. */
+export function IconLifebuoy(p: IconProps) {
+  return (
+    <Svg {...p}>
+      <circle {...stroke} cx="12" cy="12" r="7.25" />
+      <circle {...stroke} cx="12" cy="12" r="3.25" />
+      <path
+        {...stroke}
+        d="M9.75 9.75L6.9 6.9M14.25 9.75L17.1 6.9M14.25 14.25L17.1 17.1M9.75 14.25L6.9 17.1"
+      />
+    </Svg>
+  );
+}
+
 export function IconBranches(p: IconProps) {
   return (
     <Svg {...p}>
@@ -1023,6 +1397,24 @@ export function IconExpand(p: IconProps) {
   );
 }
 
+/** IconExpand reversed: the two corners drawn in toward the middle. */
+const COLLAPSE_PATHS = [
+  "M14.25 5.75V9.75H18.25",
+  "M19.25 4.75L14.25 9.75",
+  "M9.75 18.25V14.25H5.75",
+  "M4.75 19.25L9.75 14.25",
+];
+
+export function IconCollapse(p: IconProps) {
+  return (
+    <Svg {...p}>
+      {COLLAPSE_PATHS.map((d) => (
+        <path key={d} {...stroke} d={d} />
+      ))}
+    </Svg>
+  );
+}
+
 // ── Glyphs as markup ───────────────────────────────────────────────────────
 // A few controls are built as an innerHTML string rather than as JSX, because
 // the surface they sit on is itself injected HTML with no element for React to
@@ -1035,9 +1427,10 @@ const STROKE_MARKUP =
   `stroke="currentColor" stroke-width="${stroke.strokeWidth}"` +
   ` stroke-linecap="${stroke.strokeLinecap}" stroke-linejoin="${stroke.strokeLinejoin}"`;
 
-function iconMarkup(inner: string, size: number): string {
+function iconMarkup(inner: string, size: number, className?: string): string {
+  const cls = className ? ` class="${className}"` : "";
   return (
-    `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none"` +
+    `<svg${cls} width="${size}" height="${size}" viewBox="0 0 24 24" fill="none"` +
     ` aria-hidden="true">${inner}</svg>`
   );
 }
@@ -1078,13 +1471,19 @@ export function checkIconMarkup(size = MIN_ICON_SIZE): string {
 }
 
 /** <IconArrowUp> as markup. */
-export function arrowUpIconMarkup(size = MIN_ICON_SIZE): string {
-  return iconMarkup(pathsMarkup(ARROW_UP_PATHS), size);
+export function arrowUpIconMarkup(
+  size = MIN_ICON_SIZE,
+  className?: string,
+): string {
+  return iconMarkup(pathsMarkup(ARROW_UP_PATHS), size, className);
 }
 
 /** <IconArrowDown> as markup. */
-export function arrowDownIconMarkup(size = MIN_ICON_SIZE): string {
-  return iconMarkup(pathsMarkup(ARROW_DOWN_PATHS), size);
+export function arrowDownIconMarkup(
+  size = MIN_ICON_SIZE,
+  className?: string,
+): string {
+  return iconMarkup(pathsMarkup(ARROW_DOWN_PATHS), size, className);
 }
 
 // ── Callout glyphs ─────────────────────────────────────────────────────────
@@ -1120,26 +1519,40 @@ export type CalloutIconKind =
   | "warning"
   | "caution";
 
-/** The callout title glyph for one admonition kind, as markup. */
+/** The callout title glyph for one admonition kind, as markup. `className`
+ *  lands on the `<svg>`; `strokeWidth` replaces the shared 1.5 on every
+ *  stroke (a callout's white glyph on a bright plate reads thinner). */
 export function calloutIconMarkup(
   kind: CalloutIconKind,
   size = MIN_ICON_SIZE,
+  { className, strokeWidth }: { className?: string; strokeWidth?: number } = {},
 ): string {
+  const markup = calloutIconBody(kind);
+  const inner =
+    strokeWidth === undefined
+      ? markup
+      : markup.replaceAll(
+          `stroke-width="${stroke.strokeWidth}"`,
+          `stroke-width="${strokeWidth}"`,
+        );
+  return iconMarkup(inner, size, className);
+}
+
+function calloutIconBody(kind: CalloutIconKind): string {
   switch (kind) {
     case "note":
-      return iconMarkup(
+      return (
         `<circle cx="12" cy="12" r="7.25" ${STROKE_MARKUP}/>` +
-          pathsMarkup(INFO_CIRCLE_PATHS),
-        size,
+        pathsMarkup(INFO_CIRCLE_PATHS)
       );
     case "tip":
-      return iconMarkup(pathsMarkup(LIGHTBULB_PATHS), size);
+      return pathsMarkup(LIGHTBULB_PATHS);
     case "important":
-      return iconMarkup(pathsMarkup(REPORT_PATHS), size);
+      return pathsMarkup(REPORT_PATHS);
     case "warning":
-      return iconMarkup(pathsMarkup(WARNING_TRIANGLE_PATHS), size);
+      return pathsMarkup(WARNING_TRIANGLE_PATHS);
     case "caution":
-      return iconMarkup(pathsMarkup(OCTAGON_ALERT_PATHS), size);
+      return pathsMarkup(OCTAGON_ALERT_PATHS);
   }
 }
 
@@ -1200,9 +1613,13 @@ export function chevronLeftIconMarkup(size = MIN_ICON_SIZE): string {
   return iconMarkup(pathsMarkup([CHEVRON_LEFT_PATH]), size);
 }
 
-/** <IconChevronRight> as markup: the fold caret on a JSON tree row. */
-export function chevronRightIconMarkup(size = MIN_ICON_SIZE): string {
-  return iconMarkup(pathsMarkup([CHEVRON_RIGHT_PATH]), size);
+/** <IconChevronRight> as markup: the fold caret on a JSON tree row.
+ *  `className` lands on the `<svg>` (the caret turns with its row). */
+export function chevronRightIconMarkup(
+  size = MIN_ICON_SIZE,
+  className?: string,
+): string {
+  return iconMarkup(pathsMarkup([CHEVRON_RIGHT_PATH]), size, className);
 }
 
 /** <IconFile> as markup. */
@@ -1283,6 +1700,28 @@ export function IconClock(p: IconProps) {
     <Svg {...p}>
       <circle {...stroke} cx="12" cy="12" r="7.25" />
       <path {...stroke} d="M12 8.25V12L14.75 14.25" />
+    </Svg>
+  );
+}
+
+export function IconDollarCircle(p: IconProps) {
+  return (
+    <Svg {...p}>
+      <circle {...stroke} cx="12" cy="12" r="7.25" />
+      <path
+        {...stroke}
+        d="M14.25 9.75C14.25 9.75 13.5 8.75 12 8.75C10.75 8.75 9.75 9.4 9.75 10.375C9.75 12.5 14.25 11.5 14.25 13.625C14.25 14.6 13.25 15.25 12 15.25C10.5 15.25 9.75 14.25 9.75 14.25M12 7.75V8.75M12 15.25V16.25"
+      />
+    </Svg>
+  );
+}
+
+/** Two overlapping coins: a token count, as opposed to money. */
+export function IconTokens(p: IconProps) {
+  return (
+    <Svg {...p}>
+      <circle {...stroke} cx="9.5" cy="9.5" r="4.75" />
+      <path {...stroke} d="M14.24 9.76A4.75 4.75 0 1 1 9.76 14.24" />
     </Svg>
   );
 }
@@ -1456,6 +1895,74 @@ export function IconMoon(p: IconProps) {
   );
 }
 
+/** IconSpeaker with its waves crossed out: sound off. */
+export function IconSpeakerOff(p: IconProps) {
+  return (
+    <Svg {...p}>
+      <path
+        {...stroke}
+        d="M4.75 9.75V14.25C4.75 14.8 5.2 15.25 5.75 15.25H8.25L12.25 18.75V5.25L8.25 8.75H5.75C5.2 8.75 4.75 9.2 4.75 9.75Z"
+      />
+      <path {...stroke} d="M15.75 9.75L20.25 14.25M20.25 9.75L15.75 14.25" />
+    </Svg>
+  );
+}
+
+/** A screen with a small window in its corner: picture in picture. */
+export function IconPictureInPicture(p: IconProps) {
+  return (
+    <Svg {...p}>
+      <path
+        {...stroke}
+        d="M19.25 11.25V7.75C19.25 6.65 18.35 5.75 17.25 5.75H6.75C5.65 5.75 4.75 6.65 4.75 7.75V16.25C4.75 17.35 5.65 18.25 6.75 18.25H10.25"
+      />
+      <rect {...stroke} x="13.25" y="13.75" width="6" height="4.5" rx="1" />
+    </Svg>
+  );
+}
+
+/** A video's play: a solid triangle with rounded corners, as tall as
+ *  IconPauseFill's bars. Its outline sits 0.75 right of the grid's centre:
+ *  a triangle centred by its outline reads left, and one nudged further
+ *  reads right. */
+export function IconPlayFill(p: IconProps) {
+  return (
+    <Svg {...p}>
+      <path
+        {...stroke}
+        fill="currentColor"
+        d="M7.6 6.8V17.2A1 1 0 0 0 9.12 18.05L17.42 12.85A1 1 0 0 0 17.42 11.15L9.12 5.95A1 1 0 0 0 7.6 6.8Z"
+      />
+    </Svg>
+  );
+}
+
+/** IconPause as two solid bars, for a video's transport beside IconPlay. */
+export function IconPauseFill(p: IconProps) {
+  return (
+    <Svg {...p}>
+      <rect
+        {...stroke}
+        fill="currentColor"
+        x="7"
+        y="6"
+        width="3"
+        height="12"
+        rx="1"
+      />
+      <rect
+        {...stroke}
+        fill="currentColor"
+        x="14"
+        y="6"
+        width="3"
+        height="12"
+        rx="1"
+      />
+    </Svg>
+  );
+}
+
 export function IconSpeaker(p: IconProps) {
   return (
     <Svg {...p}>
@@ -1500,6 +2007,23 @@ export function IconBell(p: IconProps) {
         {...stroke}
         d="M9.75 16.5C9.75 17.74 10.76 18.75 12 18.75C13.24 18.75 14.25 17.74 14.25 16.5"
       />
+    </Svg>
+  );
+}
+
+/** IconBell struck through: a conversation that tells you nothing. */
+export function IconBellOff(p: IconProps) {
+  return (
+    <Svg {...p}>
+      <path
+        {...stroke}
+        d="M17.25 12V10C17.25 7.1 14.9 4.75 12 4.75C9.1 4.75 6.75 7.1 6.75 10V12L4.75 16.25H19.25L17.25 12Z"
+      />
+      <path
+        {...stroke}
+        d="M9.75 16.5C9.75 17.74 10.76 18.75 12 18.75C13.24 18.75 14.25 17.74 14.25 16.5"
+      />
+      <path {...stroke} d="M4.75 4.75L19.25 19.25" />
     </Svg>
   );
 }
@@ -1661,6 +2185,18 @@ export function IconIssue(p: IconProps) {
     <Svg {...p}>
       <circle {...stroke} cx="12" cy="12" r="8.25" />
       <circle {...stroke} cx="12" cy="12" r="2.25" />
+    </Svg>
+  );
+}
+
+// iconic-pro rotate-clockwise: IconRestore mirrored, for reload rather than undo.
+export function IconRefresh(p: IconProps) {
+  return (
+    <Svg {...p}>
+      <path
+        {...stroke}
+        d="M11 18.25A6.25 6.25 0 1 1 17.25 12v2.385m-2.5-1.635L17 15.25l2.25-2.5"
+      />
     </Svg>
   );
 }
@@ -1895,6 +2431,25 @@ export function IconDesk(p: IconProps) {
       />
       <path {...stroke} d="M10.9 4.4L5.2 11.9L8.35 15.4L8.9 19.25" />
       <path {...stroke} d="M4.75 19.25H14.1" />
+    </Svg>
+  );
+}
+
+// The Hub: one node with four spokes, the session that coordinates the
+// others. The centre is drawn larger than the nodes so it reads as the one
+// in charge at 20px; the spokes stop short of both so the joints stay open.
+export function IconHub(p: IconProps) {
+  return (
+    <Svg {...p}>
+      <circle {...stroke} cx="12" cy="12" r="2.75" fill="none" />
+      <circle {...stroke} cx="5.25" cy="5.25" r="1.75" fill="none" />
+      <circle {...stroke} cx="18.75" cy="5.25" r="1.75" fill="none" />
+      <circle {...stroke} cx="5.25" cy="18.75" r="1.75" fill="none" />
+      <circle {...stroke} cx="18.75" cy="18.75" r="1.75" fill="none" />
+      <path {...stroke} d="M10.05 10.05L6.5 6.5" />
+      <path {...stroke} d="M13.95 10.05L17.5 6.5" />
+      <path {...stroke} d="M10.05 13.95L6.5 17.5" />
+      <path {...stroke} d="M13.95 13.95L17.5 17.5" />
     </Svg>
   );
 }

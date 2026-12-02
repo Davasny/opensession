@@ -21,12 +21,18 @@
  * breaks one. Unknown frame types must be ignored by clients.
  */
 
-import type { AnsweredAskData, EntryNotice, NoticeKind } from "./notices";
+import type {
+  AnsweredAskData,
+  EntryNotice,
+  NoticeKind,
+  NoticeTone,
+} from "./notices";
 import type { ToolPresentation } from "./tool-presentation";
+import type { ContextBreakdown, RunActivity } from "./events";
 
 /** The complete set of managed Executor providers. */
 /** Service speed for ChatGPT subscription runs. "fast" is OpenAI's priority
- * tier; "ultrafast" is GPT-6 Astra only and needs a Pro $500 login. */
+ * tier; "ultrafast" is Astra or Sol only and needs a Pro $500 login. */
 export const SESSION_SPEEDS = ["standard", "fast", "ultrafast"] as const;
 export type SessionSpeed = (typeof SESSION_SPEEDS)[number];
 
@@ -96,6 +102,12 @@ export interface TranscriptEntry {
    * fake user message. Stored context payloads remain private; the server
    * projects only this boolean boundary. */
   turnBoundary?: boolean;
+  /** Set beside `turnBoundary` when the server nudged the agent to continue
+   * after a turn that had ended, instead of the agent's own wait waking it.
+   * The turn above it is complete, so its answer stays visible, and the turn
+   * below is ordinary work: clients end the turn here without opening a
+   * check-back fold. */
+  turnBoundaryKind?: "nudge";
   // Set on a tool_result whose block carried is_error — the UI shows the step
   // with an error state instead of a success check.
   isError?: boolean;
@@ -150,6 +162,10 @@ export interface TranscriptEntry {
    *  the marker is gone by the time an entry reaches the classifier; adding a
    *  kind must not add another boolean here. */
   noticeKind?: NoticeKind;
+  /** The tone the writer gave this system line (`<runner-notice tone="…">`).
+   *  classifyEntry uses it as the notice's tone. Lines written before the
+   *  attribute existed carry none, and fall back to their wording. */
+  noticeTone?: NoticeTone;
   /** Structured payload parsed from a durable answered-question record. The
    *  classifier moves it onto `notice.ask`; title + markdown content remain the
    *  compatibility path for clients that predate the richer card. */
@@ -197,7 +213,9 @@ export type TranscriptIndexRole =
   | "notice"
   | "review_handoff"
   /** A turn the agent's own wait or scheduled check-back started, with no
-   *  person in between. Clients fold runs of these like review loops. */
+   *  person in between. Clients fold runs of these like review loops. A
+   *  server nudge to continue is indexed the same way, so the turn before it
+   *  ends there; its payload's `turnBoundaryKind` says it is not a check-back. */
   | "check_back"
   | "system"
   | "assistant"
@@ -215,6 +233,10 @@ export interface TranscriptIndexEntry {
   contentLength: number;
   /** Present only on review handoffs, for the collapsed loop label. */
   reviewPrNumber?: number;
+  /** Present only on a context-compaction notice. The engine compacts between
+   *  steps of one turn, so clients keep it inside the surrounding range
+   *  instead of starting a new one there. */
+  noticeKind?: "compaction";
 }
 
 /** Cumulative token/cost accounting for a session, as viewers render it. */
@@ -228,6 +250,8 @@ export interface SessionUsage {
   contextTokens: number;
   /** Token ceiling of the model that produced `contextTokens`. */
   contextWindow: number;
+  /** What `contextTokens` is made of, from the latest run that reported it. */
+  context?: ContextBreakdown;
   /** Number of completed turns folded into these totals. */
   turns: number;
   /** ISO time of the last update. */
@@ -375,12 +399,18 @@ export type ProtocolClientMessage =
       requestId?: string;
       queueId?: string;
       queueIndex?: number;
+      /** Deletes a conversation message no run has picked up yet, by its
+       * transcript entry id, instead of a queued item. */
+      entryId?: string;
     }
   | {
       type: "take_queued_prompt";
       sessionId: string;
       requestId?: string;
       queueId: string;
+      /** Takes back a conversation message no run has picked up yet, by its
+       * transcript entry id. Clients send the same id as `queueId`. */
+      entryId?: string;
     }
   | {
       type: "take_steered_prompt";
@@ -611,6 +641,12 @@ export type SessionLiveEvent =
   | { type: "stream_tool_use"; sessionId?: string; entry: TranscriptEntry }
   | { type: "stream_tool_result"; sessionId?: string; entry: TranscriptEntry }
   | { type: "stream_done"; sessionId?: string }
+  /** The running turn entered a phase worth naming, or (null) left one. */
+  | {
+      type: "stream_activity";
+      sessionId?: string;
+      activity: RunActivity | null;
+    }
   | {
       type: "session_status";
       sessionId?: string;
@@ -721,7 +757,14 @@ export type ProtocolServerMessage =
         by?: string;
         text: string;
         startedAt: number;
+        /** The phase the turn is in, for a viewer that joins mid-run. */
+        activity?: RunActivity | null;
       };
+      /** Delivery ids (prompt request ids) the current turn answers, empty
+       *  when none. Sent even when a resume leaves `active` out; absent when
+       *  the server runs a turn it has no record of (adopted on restart). A
+       *  steer joins the list once the engine acknowledges reading it. */
+      activePromptIds?: string[];
     }
   // The same live-turn frames a feed server wraps in session_feed.event.
   | SessionLiveEvent
@@ -992,7 +1035,14 @@ export type ProtocolServerMessage =
       /** Failed validation is terminal; transient ownership/storage failures stay queued. */
       terminal?: boolean;
     }
-  | { type: "notice"; sessionId?: string; message: string }
+  | {
+      type: "notice";
+      sessionId?: string;
+      message: string;
+      /** How loudly it reads. Absent from older servers: derive it from
+       *  `message` (noticeTone). */
+      tone?: NoticeTone;
+    }
   | { type: "pong" }
   | { type: "error"; sessionId?: string; message: string };
 

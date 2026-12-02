@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   assessPrMergeReadiness,
+  blockedOnlyForBot,
   formatPrMergeVerdict,
   type PrReadinessSource,
 } from "./pr-merge-readiness";
@@ -48,6 +49,80 @@ function source(overrides: Partial<PrReadinessSource> = {}): PrReadinessSource {
   };
 }
 
+describe("blockedOnlyForBot", () => {
+  const rules = {
+    requiredChecks: ["Install", "Gate"],
+    requiredApprovals: 0,
+    strictUpToDate: false,
+    restrictsUpdates: true,
+  };
+  const green = [
+    check("Install", "SUCCESS"),
+    check("Gate", "SUCCESS", { workflowName: undefined }),
+    check("Optional", "SKIPPED"),
+  ];
+
+  test("is the bot's alone when every readable rule is met", () => {
+    expect(
+      blockedOnlyForBot({
+        rules,
+        checks: green,
+        reviewDecision: "",
+        approvals: 0,
+      }),
+    ).toBe(true);
+  });
+
+  test("stays blocked without an update restriction", () => {
+    expect(
+      blockedOnlyForBot({
+        rules: { ...rules, restrictsUpdates: false },
+        checks: green,
+        reviewDecision: "",
+        approvals: 0,
+      }),
+    ).toBe(false);
+    expect(
+      blockedOnlyForBot({
+        rules: null,
+        checks: green,
+        reviewDecision: "",
+        approvals: 0,
+      }),
+    ).toBe(false);
+  });
+
+  test("stays blocked while a required check fails, runs or never reported", () => {
+    for (const checks of [
+      [check("Install", "SUCCESS"), check("Gate", "ACTION_REQUIRED")],
+      [check("Install", "SUCCESS"), check("Gate", "")],
+      [check("Install", "SUCCESS")],
+    ])
+      expect(
+        blockedOnlyForBot({ rules, checks, reviewDecision: "", approvals: 0 }),
+      ).toBe(false);
+  });
+
+  test("stays blocked while a review is outstanding", () => {
+    expect(
+      blockedOnlyForBot({
+        rules,
+        checks: green,
+        reviewDecision: "REVIEW_REQUIRED",
+        approvals: 0,
+      }),
+    ).toBe(false);
+    expect(
+      blockedOnlyForBot({
+        rules: { ...rules, requiredApprovals: 1 },
+        checks: green,
+        reviewDecision: "",
+        approvals: 0,
+      }),
+    ).toBe(false);
+  });
+});
+
 describe("assessPrMergeReadiness", () => {
   test("an open, clean, green PR with no review rule is ready", () => {
     const v = assessPrMergeReadiness(source());
@@ -82,6 +157,7 @@ describe("assessPrMergeReadiness", () => {
       changesRequestedBy: [],
       awaiting: [],
       requiredApprovals: 0,
+      openThreads: null,
     });
     expect(v.summary).toContain("approved by michiel");
     expect(v.warnings).toEqual([]);
@@ -112,6 +188,20 @@ describe("assessPrMergeReadiness", () => {
     );
     expect(v.checks.failing[0].name).toBe("Native client CI / build-and-test");
     expect(v.checks.pending[0].name).toBe("Vercel / Deploy preview");
+  });
+
+  test("unresolved review threads block an otherwise green PR", () => {
+    const v = assessPrMergeReadiness(source({ openReviewThreads: 2 }));
+    expect(v.ready).toBe(false);
+    expect(v.blockers).toEqual(["2 review threads are still unresolved"]);
+    expect(v.review.openThreads).toBe(2);
+    expect(formatPrMergeVerdict(v)).toContain("2 unresolved threads");
+    expect(assessPrMergeReadiness(source({ openReviewThreads: 0 })).ready).toBe(
+      true,
+    );
+    const unread = assessPrMergeReadiness(source({ openReviewThreads: null }));
+    expect(unread.ready).toBe(true);
+    expect(unread.warnings).toContain("review threads could not be read");
   });
 
   test("a draft is not ready even when everything else is green", () => {
@@ -192,6 +282,7 @@ describe("assessPrMergeReadiness", () => {
       requiredChecks: ["Type-check and tests", "Secret scan"],
       requiredApprovals: 0,
       strictUpToDate: true,
+      restrictsUpdates: false,
     });
   });
 
@@ -217,6 +308,26 @@ describe("assessPrMergeReadiness", () => {
     expect(v.warnings[0]).toBe(
       "branch rules could not be read, so the verdict leans on GitHub's merge state",
     );
+  });
+
+  test("BLOCKED under an update restriction is the bot's own block, not the PR's", () => {
+    const v = assessPrMergeReadiness(
+      source({
+        mergeStateStatus: "BLOCKED",
+        rules: {
+          requiredChecks: ["Install"],
+          requiredApprovals: 0,
+          strictUpToDate: false,
+          restrictsUpdates: true,
+        },
+      }),
+    );
+    expect(v.ready).toBe(true);
+    expect(v.blockers).toEqual([]);
+    expect(v.warnings).toContain(
+      "a ruleset limits who can update main, so only someone it allows can merge this",
+    );
+    expect(v.rules.restrictsUpdates).toBe(true);
   });
 
   test("BEHIND asks for an update", () => {

@@ -25,6 +25,10 @@ enum TranscriptBlock: Identifiable, Equatable {
     /// A PR review handoff and the fix work it triggered, or the turns the
     /// agent started itself (`ReviewLoop.Kind.checkBack`), as one fold.
     case reviewLoop(ReviewLoop)
+    /// An opt-in status line (`✓ **CI**: All checks passed`) standing in for
+    /// every earlier update in the same task, with the check-back work it
+    /// reports on folded under it. See `ProgressProjection`.
+    case progress(ProgressGroup, work: ReviewLoop? = nil)
 
     var id: String {
         switch self {
@@ -35,6 +39,9 @@ enum TranscriptBlock: Identifiable, Equatable {
         case .walkthrough(let walkthrough): "walkthrough:\(walkthrough.publishedAt)"
         case .note(let note): "note:\(note.id)"
         case .reviewLoop(let loop): loop.id
+        // A row that took in a check-back fold keeps the fold's id, so the
+        // fold turns into the status in place instead of remounting.
+        case .progress(let group, let work): work?.id ?? group.id
         }
     }
 
@@ -52,6 +59,7 @@ enum TranscriptBlock: Identifiable, Equatable {
     /// assets) still see work that a loop swallowed.
     var flattened: [TranscriptBlock] {
         if case .reviewLoop(let loop) = self { return [self] + loop.blocks }
+        if case .progress(_, let work?) = self { return [self] + work.blocks }
         return [self]
     }
 
@@ -69,6 +77,10 @@ enum TranscriptBlock: Identifiable, Equatable {
         // A loop stands in for every entry it folded, so an anchor inside one
         // resolves to the loop's row rather than to nothing.
         case .reviewLoop(let loop): loop.blocks.flatMap(\.entryIds)
+        // The row stands in for every update it replaced, so an anchor on a
+        // later one still resolves to it.
+        case .progress(let group, let work):
+            (work?.blocks.flatMap(\.entryIds) ?? []) + group.entries.map(\.id)
         }
     }
 }
@@ -85,8 +97,10 @@ struct ReviewLoop: Identifiable, Equatable {
     /// itself, with no person in between: a background wait waking it
     /// (usually to look at CI again) or its own scheduled check-back. It
     /// folds the same way and draws the same row, without a PR or verdict.
-    /// Mirrors the web's `CheckBackBlock`.
-    enum Kind: Equatable { case review, checkBack }
+    /// Mirrors the web's `CheckBackBlock`. A work fold is a whole task the
+    /// agent reported on with status lines and then answered, folded above
+    /// that answer (`foldReportedTasks`, web `WorkFoldBlock`).
+    enum Kind: Equatable { case review, checkBack, work }
 
     var id: String
     var kind: Kind = .review
@@ -108,12 +122,18 @@ struct ReviewLoop: Identifiable, Equatable {
     /// an open PR carries; every earlier or merged loop keeps this durable
     /// verdict instead of a bare round count.
     var settled: ReviewSettledOutcome?
+    /// On a work fold: from the task's first work to its answer.
+    var duration: TimeInterval?
+    /// On a work fold an automated event started (its first block): the
+    /// event's one-line name, which the row reads instead of "Worked".
+    var trigger: String?
 
     /// What the closed row says. A live loop is always working, whatever
     /// GitHub last reported about the PR.
     var detail: String {
         if isLive { return "Working" }
         if kind == .checkBack { return rounds == 1 ? "once" : "\(rounds) times" }
+        if kind == .work { return duration.flatMap(TranscriptFormat.duration) ?? "" }
         switch result?.status {
         case .passed: return "Ready to merge"
         case .failed: return "Needs changes"
@@ -381,8 +401,10 @@ struct WorkTurn: Identifiable, Equatable {
         return preference.defaultExpanded(isLive: isLive)
     }
 
+    /// Only when the Tool calls preference keeps them open. Otherwise every
+    /// fold, narrated or not, shows the same closed "Ran 4 commands" rows.
     func rendersToolCallsInPlace(preference: TurnActivity) -> Bool {
-        !hasNarration || preference.rendersToolCallsInPlace
+        preference.rendersToolCallsInPlace
     }
 }
 
@@ -465,6 +487,80 @@ struct ReasoningSummaryDisplay: Equatable {
         if heading.hasSuffix("**") { heading.removeLast(2) }
         heading = heading.trimmingCharacters(in: .whitespacesAndNewlines)
         return heading.isEmpty ? nil : heading
+    }
+}
+
+/// A thinking step's one line and the live state of the thought a turn ends
+/// on. Mirrors the web's `ReasoningStep` (`reasoningExcerpt`) and
+/// `TurnBlock`'s `activeReasoning`.
+enum ThinkingStep {
+    /// The one line a folded thinking step shows: the latest heading, else
+    /// the first line of its prose, without Markdown syntax.
+    static func excerpt(_ displays: [ReasoningSummaryDisplay]) -> String {
+        if let title = displays.last(where: { !$0.title.isEmpty })?.title {
+            let line = title.split(separator: "\n", omittingEmptySubsequences: false).last ?? ""
+            return ProgressUpdate.plainText(String(line))
+        }
+        let body = displays.first(where: { !$0.body.isEmpty })?.body ?? ""
+        for row in body.split(separator: "\n") {
+            let line = String(row)
+                .replacing(#/^\s*(?:[#>*-]+|\d+\.)\s+/#, with: "")
+                .trimmingCharacters(in: .whitespaces)
+            if !line.isEmpty { return ProgressUpdate.plainText(line) }
+        }
+        return ""
+    }
+
+    /// The thinking still under way in a live turn: its newest message, while
+    /// that message is reasoning. Once narration follows it, the thought is
+    /// over. Tool calls after it do not end it, as on the web.
+    static func activeReasoningId(in items: [TurnItem], isLive: Bool) -> String? {
+        guard isLive else { return nil }
+        for item in items.reversed() {
+            guard case .message(let entry) = item else { continue }
+            return entry.isReasoning == true ? entry.id : nil
+        }
+        return nil
+    }
+
+    /// Whether a running transcript ends on an open thought: a trailing
+    /// reasoning row, a live turn whose newest message is reasoning, or a
+    /// streamed heading not yet persisted. Streamed prose means the model has
+    /// moved on to writing.
+    static func endsOnActiveThought(
+        _ blocks: [TranscriptBlock],
+        liveText: String = ""
+    ) -> Bool {
+        if !liveText.isEmpty {
+            return ReasoningSummaryDisplay.liveHeading(liveText) != nil
+        }
+        switch blocks.last {
+        case .message(let entry):
+            return entry.isReasoning == true
+        case .work(let turn):
+            return activeReasoningId(in: turn.items, isLive: turn.isLive) != nil
+        default:
+            return false
+        }
+    }
+}
+
+/// The live run's age, counted up from its first second: "0s", "59s",
+/// "1m 05s", "1h 02m". Floored, so the count never runs ahead of the clock,
+/// and padded past a minute so the seconds hold their width. Mirrors the
+/// web's `liveElapsed`.
+enum LiveElapsed {
+    static func label(_ seconds: TimeInterval) -> String {
+        guard seconds.isFinite else { return "0s" }
+        let secs = Int(max(0, seconds).rounded(.down))
+        if secs < 60 { return "\(secs)s" }
+        let mins = secs / 60
+        if mins < 60 { return "\(mins)m \(pad(secs % 60))s" }
+        return "\(mins / 60)h \(pad(mins % 60))m"
+    }
+
+    private static func pad(_ value: Int) -> String {
+        value < 10 ? "0\(value)" : "\(value)"
     }
 }
 
@@ -612,11 +708,13 @@ enum TranscriptGrouping {
                 text: final.text,
                 timestamp: end,
                 model: final.model,
-                duration: duration(from: start, to: end),
+                // The fold above the answer already reads "Worked for 25m".
+                duration: folded.isEmpty ? duration(from: start, to: end) : nil,
                 files: mergeTouchedFiles(tools),
                 assets: writtenAssets(tools)
             )
-            if !footer.isEmpty { blocks.append(.footer(footer)) }
+            // A turn with work keeps its copy and ⋯ row without the duration.
+            if !footer.isEmpty || !folded.isEmpty { blocks.append(.footer(footer)) }
         }
 
         func flush(isTrailing: Bool) {
@@ -627,9 +725,13 @@ enum TranscriptGrouping {
             let start = turn.first.flatMap(startTimestamp)
             // A message sent mid-turn reaches the model between steps, so its
             // answer is followed by more work and would otherwise fold away as
-            // narration. Keep that first reply beside the message it answers.
+            // narration. Keep that first reply beside the message it answers,
+            // when it comes before any tool call: text after a few steps is
+            // progress narration, and pulling it out split one run into two
+            // "Worked for" folds.
             if answersSteer,
                let reply = turn.firstIndex(where: { item in
+                   if case .tool = item { return true }
                    guard case .message(let entry) = item else { return false }
                    return entry.isReasoning != true
                        && !ReasoningSummaryDisplay.isLegacyHeading(entry.text)
@@ -696,15 +798,49 @@ enum TranscriptGrouping {
             }
             if isLast { flush(isTrailing: true) }
         }
+        let progress = ProgressProjection.collect(
+            from: items,
+            noteDates: notes.map(\.date)
+        )
+        var starts: [String: Date] = [:]
+        for item in items {
+            switch item {
+            case .entry(let entry): starts[entry.id] = entry.timestampDate
+            case .toolCall(let use, _, _): starts[use.id] = use.timestampDate
+            }
+        }
         let grouped = groupCheckBacks(
             groupReviewLoops(
-                place(notes, into: place(walkthrough, into: blocks)),
+                foldReportedTasks(
+                    place(notes, into: place(walkthrough, into: blocks)),
+                    progress: progress,
+                    live: live,
+                    start: { id in starts[id] }
+                ),
                 live: live,
                 result: reviewResult
             ),
-            live: live
+            live: live,
+            progress: progress
         )
-        return thinkingMessages.visibleBlocks(grouped)
+        return thinkingMessages.visibleBlocks(dropStatusLines(project(progress, into: grouped)))
+    }
+
+    /// A reply that opens or ends with a status line ("✓ **Header icons**:
+    /// Live", a blank line, then prose, or the other way round) shows only its
+    /// prose: the prose already says
+    /// the outcome, and the line above it only repeated it. The footer keeps
+    /// the whole text, so Copy copies the whole message. Mirrors the web's
+    /// `dropStatusLines`.
+    private static func dropStatusLines(_ blocks: [TranscriptBlock]) -> [TranscriptBlock] {
+        var blocks = blocks
+        for index in blocks.indices {
+            guard case .message(var entry) = blocks[index],
+                  let prose = ProgressUpdate.prose(of: entry) else { continue }
+            entry.content = prose
+            blocks[index] = .message(entry)
+        }
+        return blocks
     }
 
     /// Where the run of person and system messages closing the transcript
@@ -901,7 +1037,7 @@ enum TranscriptGrouping {
     /// grouping, so a check-back inside a review loop stays there. Mirrors the
     /// web's `groupCheckBacks`.
     private static func groupCheckBacks(
-        _ blocks: [TranscriptBlock], live: Bool
+        _ blocks: [TranscriptBlock], live: Bool, progress: ProgressProjection
     ) -> [TranscriptBlock] {
         guard blocks.contains(where: isCheckBack) else { return blocks }
         var grouped: [TranscriptBlock] = []
@@ -928,9 +1064,13 @@ enum TranscriptGrouping {
             }
             index += 1
             // A lone wait boundary has nothing to fold: it is structural only.
-            // A lone scheduled check-back notice stays a readable notice.
+            // A lone scheduled check-back notice stays a readable notice,
+            // unless all it led to is a status row, which says enough.
             if loop.count == 1 {
-                if case .message(let entry) = first, entry.turnBoundary != true {
+                let leadsToStatus = index < blocks.count
+                    && progress.contains(blocks[index].id)
+                if case .message(let entry) = first, entry.turnBoundary != true,
+                   !leadsToStatus {
                     grouped.append(first)
                 }
                 continue
@@ -962,6 +1102,253 @@ enum TranscriptGrouping {
             grouped[last] = .reviewLoop(loop)
         }
         return grouped
+    }
+
+    /// A task the agent reported on with status lines, or picked back up on
+    /// its own (a wait waking it, its scheduled check-back), and then
+    /// answered reads as one message: "Worked for 7m ›" above its last
+    /// answer. Statuses, check-backs and short interim notes fold in; an
+    /// earlier answer with more to it (a list, a question, a wrap-up) stays
+    /// visible, with its own row above it. A check-back that did no work and
+    /// said nothing in between gets no row: its answer just follows. A
+    /// running answer does not close a task, so a live one keeps its row.
+    /// Human messages, notes, notices and review loops are never folded in,
+    /// and check-backs inside a review loop stay with that loop. Mirrors the
+    /// web's `foldReportedTasks`.
+    /// An answer the agent picked back up after that only said where things
+    /// stood ("Pushed; waiting on CI."): one short plain paragraph, no list,
+    /// heading or question. Mirrors the web's `isInterimNote`.
+    static func isInterimNote(_ content: String) -> Bool {
+        let text = content.trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.count <= 280 && text.range(
+            of: #"(?m)\n\s*\n|^\s*(?:[-*+]|\d+\.|#)\s|\?"#,
+            options: .regularExpression
+        ) == nil
+    }
+
+    private static func foldReportedTasks(
+        _ blocks: [TranscriptBlock],
+        progress: ProgressProjection,
+        live: Bool,
+        start: (String) -> Date?
+    ) -> [TranscriptBlock] {
+        func isStatus(_ block: TranscriptBlock) -> Bool {
+            if case .message(let entry) = block { return progress.contains(entry.id) }
+            return false
+        }
+        func isStatusFooter(_ block: TranscriptBlock) -> Bool {
+            if case .footer(let footer) = block { return progress.contains(footer.entryId) }
+            return false
+        }
+        func isFoldable(_ block: TranscriptBlock) -> Bool {
+            switch block {
+            case .work, .footer, .tool: true
+            case .message(let entry): entry.isAssistant || isCheckBack(block)
+            default: false
+            }
+        }
+        var inReview = false
+        func continuesTask(_ block: TranscriptBlock) -> Bool {
+            isStatus(block) || (!inReview && isCheckBack(block))
+        }
+        /// Whether the agent picks the task back up after `index` on its own.
+        func pickedBackUp(after index: Int) -> Bool {
+            guard !inReview else { return false }
+            for block in blocks[(index + 1)...] {
+                guard isFoldable(block) else { return false }
+                if isCheckBack(block) { return true }
+            }
+            return false
+        }
+        func triggerTitle(_ block: TranscriptBlock?) -> String? {
+            guard case .message(let entry)? = block, entry.isUser,
+                  entry.turnBoundary != true else { return nil }
+            return entry.notice?.triggerTitle
+        }
+        var folded: [TranscriptBlock] = []
+        var run: [TranscriptBlock] = []
+        // An answer left outside the fold takes its footer along.
+        var keptAnswer: String?
+        for (index, block) in blocks.enumerated() {
+            if case .footer(let footer) = block, footer.entryId == keptAnswer {
+                folded.append(block)
+                keptAnswer = nil
+                continue
+            }
+            // Read before this block updates it: a settle notice that closes
+            // a loop stays with that loop, one outside any loop is an event.
+            let event = !inReview && triggerTitle(block) != nil
+            switch reviewBlockRole(block) {
+            case .handoff: inReview = true
+            case .settled, .userMessage: inReview = false
+            case .checkBack, .other: break
+            }
+            // An automated event (a GitHub notice, a worker's report) opens a
+            // task of its own: the event, its work and any interim answers
+            // fold into one row named by the event, above the answer.
+            if event {
+                folded += run
+                run = [block]
+                continue
+            }
+            let trigger: String? = run.contains(where: { if case .work = $0 { true } else { false } })
+                ? triggerTitle(run.first)
+                : nil
+            if case .message(let answer) = block, answer.isAssistant,
+               !progress.contains(answer.id),
+               !(live && index == blocks.count - 1) {
+                // An interim note folds into the task the agent goes on with.
+                if pickedBackUp(after: index), isInterimNote(answer.text) {
+                    run.append(block)
+                    continue
+                }
+                keptAnswer = answer.id
+                let said = run.contains { inner in
+                    if case .work = inner { return true }
+                    if case .message(let entry) = inner { return entry.isAssistant }
+                    return false
+                }
+                guard trigger != nil || run.contains(where: isStatus)
+                    || (said && run.contains(where: continuesTask)) else {
+                    // Nothing to fold: plain work keeps its own turn row, and
+                    // a lone wake boundary renders nothing.
+                    folded += run
+                    folded.append(block)
+                    run = []
+                    continue
+                }
+                // A status's footer says nothing the fold does not.
+                let work = run.filter { inner in
+                    if case .footer(let footer) = inner { return !progress.contains(footer.entryId) }
+                    return true
+                }
+                let first = work.lazy.flatMap(\.entryIds).compactMap(start).first
+                var duration: TimeInterval?
+                if let first, let end = answer.timestampDate {
+                    duration = end.timeIntervalSince(first)
+                }
+                folded.append(.reviewLoop(ReviewLoop(
+                    id: "work:\(work.first?.id ?? answer.id)",
+                    kind: .work,
+                    rounds: 0,
+                    isLive: false,
+                    blocks: work,
+                    duration: duration,
+                    trigger: trigger
+                )))
+                folded.append(block)
+                run = []
+                continue
+            }
+            // An automated event handled with nothing left for the person
+            // gets a one-line status answer ("✓ **Merge conflicts**:
+            // Resolved"). The event and its work then fold under that status
+            // row (`project`), so the whole thing is one line.
+            if let trigger, case .message(let answer) = block,
+               progress.owners[answer.id] != nil,
+               !pickedBackUp(after: index) {
+                // Interim statuses are the row's own history.
+                let work = run.filter { !isStatus($0) && !isStatusFooter($0) }
+                let first = work.lazy.flatMap(\.entryIds).compactMap(start).first
+                var duration: TimeInterval?
+                if let first, let end = answer.timestampDate {
+                    duration = end.timeIntervalSince(first)
+                }
+                folded.append(.reviewLoop(ReviewLoop(
+                    id: "work:\(work.first?.id ?? answer.id)",
+                    kind: .work,
+                    rounds: 0,
+                    isLive: false,
+                    blocks: work,
+                    duration: duration,
+                    trigger: trigger
+                )))
+                folded.append(block)
+                run = []
+                continue
+            }
+            if isFoldable(block) {
+                run.append(block)
+            } else {
+                folded += run
+                folded.append(block)
+                run = []
+            }
+        }
+        return folded + run
+    }
+
+    /// One status row per task. Status messages (and their footers) leave
+    /// their folds; the check-back fold that holds or leads straight to the
+    /// row's latest update folds under that row instead of drawing its own
+    /// "Checked back" line beside it. Review loops stay intact. Mirrors the
+    /// web's `projectProgressBlocks`.
+    private static func project(
+        _ progress: ProgressProjection, into blocks: [TranscriptBlock]
+    ) -> [TranscriptBlock] {
+        guard !progress.isEmpty else { return blocks }
+        func isProgress(_ block: TranscriptBlock) -> Bool {
+            switch block {
+            case .message(let entry): progress.contains(entry.id)
+            case .footer(let footer): progress.contains(footer.entryId)
+            default: false
+            }
+        }
+        func owner(_ block: TranscriptBlock) -> ProgressGroup? {
+            guard case .message(let entry) = block else { return nil }
+            return progress.owners[entry.id]
+        }
+        var projected: [TranscriptBlock] = []
+        var pending: ReviewLoop?
+        for (index, block) in blocks.enumerated() {
+            if isProgress(block) {
+                if let group = owner(block) {
+                    projected.append(.progress(group, work: pending))
+                    pending = nil
+                }
+                continue
+            }
+            if let loop = pending { projected.append(.reviewLoop(loop)) }
+            pending = nil
+            // An automated event's work, answered by a status: that row's work.
+            if case .reviewLoop(let loop) = block, loop.trigger != nil,
+               index + 1 < blocks.count, owner(blocks[index + 1]) != nil {
+                pending = loop
+                continue
+            }
+            guard case .reviewLoop(var loop) = block, loop.kind != .work else {
+                projected.append(block)
+                continue
+            }
+            let group = loop.blocks.lazy.compactMap(owner).first
+            let hadProgress = loop.blocks.contains(where: isProgress)
+            loop.blocks = loop.blocks.filter { !isProgress($0) }
+            // A fold with no status inside is left exactly as it was.
+            let hasWork = !hadProgress || loop.kind == .review || loop.blocks.contains { inner in
+                guard case .message(let entry) = inner else { return true }
+                return entry.turnBoundary != true && !isCheckBack(inner)
+            }
+            let work = hasWork ? loop : nil
+            if loop.kind == .review {
+                if let work { projected.append(.reviewLoop(work)) }
+                if let group { projected.append(.progress(group)) }
+                continue
+            }
+            if let group {
+                projected.append(.progress(group, work: work))
+                continue
+            }
+            // A check-back fold right above the row's latest update is that
+            // row's work.
+            let next = blocks[(index + 1)...].first { !isProgress($0) || owner($0) != nil }
+            if let work, let next, owner(next) != nil {
+                pending = work
+            } else if let work {
+                projected.append(.reviewLoop(work))
+            }
+        }
+        if let loop = pending { projected.append(.reviewLoop(loop)) }
+        return projected
     }
 
     /// Whether this block is the GitHub-delivered review handoff that opens a
@@ -1068,6 +1455,7 @@ enum TranscriptGrouping {
         // Loops are formed after placement, so this is only for completeness:
         // a loop reads as the time of the last thing inside it.
         case .reviewLoop(let loop): loop.blocks.last.flatMap(blockTime)
+        case .progress(let group, _): group.entries.last?.timestampDate
         }
     }
 
@@ -1089,9 +1477,10 @@ enum TranscriptGrouping {
         let start = items.first.flatMap(startTimestamp)
         let end = items.last.flatMap(endTimestamp)
         var preview: String?
-        // Name the step still running, else the latest one.
+        // Say what the step still running is doing, else the latest one, in
+        // words rather than as the raw tool call.
         if isLive, let step = tools.last(where: \.isPending) ?? tools.last {
-            preview = step.presentation.stepLabel
+            preview = step.presentation.family.activityLabel
         }
         return WorkTurn(
             id: firstId,
@@ -1105,7 +1494,7 @@ enum TranscriptGrouping {
             touchedFiles: files,
             lineStats: stats,
             hasMedia: tools.contains(where: \.hasMedia),
-            featuredMedia: featuredMedia(from: tools),
+            featuredMedia: featuredMedia(from: items),
             suggestedTasks: SuggestedTaskProposal.proposals(in: tools),
             htmlRenders: HtmlRenderItem.renders(in: tools),
             livePreview: preview,
@@ -1116,16 +1505,22 @@ enum TranscriptGrouping {
         )
     }
 
-    /// Explicitly surfaced media in tool order, with repeated captures to the
-    /// same source shown once.
-    private static func featuredMedia(from tools: [ToolCallItem]) -> TranscriptMedia {
+    /// Explicitly surfaced media in turn order, with repeated captures to the
+    /// same source shown once. Narration counts too: an agent answering "show
+    /// me the screenshots" mid-turn writes the markers in its prose, and the
+    /// closed fold used to take them away with the steps.
+    private static func featuredMedia(from items: [TurnItem]) -> TranscriptMedia {
         var media = TranscriptMedia()
         var seen: Set<String> = []
-        for tool in tools {
-            for source in tool.featuredMedia.images where seen.insert(source).inserted {
+        for item in items {
+            let featured = switch item {
+            case .message(let entry): entry.explicitlyFeaturedMedia
+            case .tool(let tool): tool.featuredMedia
+            }
+            for source in featured.images where seen.insert(source).inserted {
                 media.images.append(source)
             }
-            for source in tool.featuredMedia.videos where seen.insert(source).inserted {
+            for source in featured.videos where seen.insert(source).inserted {
                 media.videos.append(source)
             }
         }
@@ -1192,6 +1587,9 @@ final class TurnFoldState {
     var expanded: Bool
     /// Once the human decides, later default changes stop overriding them.
     private(set) var userToggled = false
+    /// Whether the store last saw this fold's turn running, so the moment it
+    /// settles can fold it once. Not observed: no view reads it.
+    @ObservationIgnored var lastSeenLive = false
 
     init(expanded: Bool) {
         self.expanded = expanded
@@ -1233,11 +1631,19 @@ final class FoldStateStore {
         if let existing = states[key] {
             // Only the live tail may re-derive its default afterwards; a
             // settled fold above the reader must never change height on its
-            // own (see the transcript's scroll notes in SessionView).
-            if turn.isLive { existing.syncDefault(fallback) }
+            // own (see the transcript's scroll notes in SessionView). The one
+            // exception is the live tail settling: open while it worked, it
+            // folds as it finishes, like the web. Without this a turn whose id
+            // survived the settle stayed open for good, while one whose id
+            // changed got a fresh, folded state, so collapsing looked random.
+            if turn.isLive || existing.lastSeenLive {
+                existing.syncDefault(fallback)
+            }
+            existing.lastSeenLive = turn.isLive
             return existing
         }
         let state = TurnFoldState(expanded: fallback)
+        state.lastSeenLive = turn.isLive
         states[key] = state
         return state
     }

@@ -1,6 +1,27 @@
+import * as stylex from "@stylexjs/stylex";
+import { ControlScaleReset } from "../../ui/control-scale-scope";
+import { sx } from "../../ui/sx";
+import {
+  color,
+  controlHeight,
+  corner,
+  geometry,
+  layer,
+  leading,
+  motion,
+  radius,
+  shadow,
+  space,
+  text,
+  tracking,
+  weight,
+} from "../../ui/tokens.stylex";
+import { viewerPopup } from "../../lib/viewer.stylex";
+import type { TabStripPlacement } from "../../lib/split-tabs";
 import type { useSessionModelWorkflowController } from "../../hooks/useSessionModelWorkflowController";
 import { HuddleButton, huddleTarget } from "../huddle/HuddleButton";
 import type React from "react";
+import { useState } from "react";
 import type { Dispatch, RefObject, SetStateAction } from "react";
 import { createPortal } from "react-dom";
 import { BASE_PATH } from "../../lib/base";
@@ -27,7 +48,11 @@ import type { PortalTarget } from "../../lib/portals";
 import type { SidePanelPage } from "../../lib/side-panel-open";
 import type { SessionSocketSend } from "../../hooks/useSessionSocket";
 import type { WorkflowRunSnapshot } from "../../../server/workflow-types";
-import { DiffPanel, type SessionDiffState } from "../DiffPanel";
+import {
+  ChangesNotStarted,
+  DiffPanel,
+  type SessionDiffState,
+} from "../DiffPanel";
 import { SessionHeader } from "../session/SessionHeader";
 import { SidePanelToggle } from "../session/SidePanelToggle";
 import { ArchivedSessionItems } from "../ArchivedSessionItems";
@@ -42,26 +67,24 @@ import { SandboxBadge } from "../SandboxBadge";
 import { canMoveToSandbox, MoveToSandboxMenu } from "../MoveToSandboxMenu";
 import { SessionReportsPanel } from "../SessionReportsPanel";
 import { SessionDatabasesPanel } from "../SessionDatabasesPanel";
-import { SpinOffMenu } from "../SpinOffMenu";
+import { SpinOffDialog, SpinOffMenu, type SpinOffFlavor } from "../SpinOffMenu";
 import { StagingLink } from "../StagingLink";
-import { UsageMeter } from "../UsageMeter";
 import { UserAvatar } from "../UserAvatar";
 import { WorkflowPanel } from "../WorkflowPanel";
+import type { PanelBrowserFrame } from "../../lib/panel-browser-frame";
 import { WorkspaceSummary, WorkspaceSummaryBody } from "../WorkspaceSummary";
-import { CollaboratorsSubmenu } from "../WorkspaceCollaborators";
-import { WorkspaceWaiting } from "./busy-indicators";
+import { WorkspacePeoplePile } from "../WorkspaceCollaborators";
 import { ThreadsDetailsSection } from "../threads/ThreadsPanel";
 import { CoordinatorOverflowItems } from "../threads/CoordinatorMenuItems";
 import {
   IconArchive,
-  IconChevronRight,
   IconCopy,
-  IconDesk,
+  IconHub,
   IconDotsHorizontal,
   IconFile,
   IconGlobe,
   IconHistory,
-  IconLink,
+  IconPeople,
   IconListCircles,
   IconNewBranch,
   IconPencil,
@@ -73,8 +96,13 @@ import {
 import { KeepInSidebarIcon } from "../sidebar/KeepInSidebarMark";
 import { Button } from "../../ui/button";
 import type { ConfirmRequest } from "../../ui/confirm";
-import { CopyCheck } from "../../ui/copy";
-import { Menu, MENU_ICON } from "../../ui/menu";
+import {
+  Menu,
+  MENU_ICON,
+  MenuLabel,
+  MenuSubmenuArrow,
+  MenuShortcut,
+} from "../../ui/menu";
 import { PulseDot } from "../../ui/status";
 import { Tooltip } from "../../ui/tooltip";
 import {
@@ -85,32 +113,14 @@ import {
   TopBarTitle,
 } from "../../ui/top-bar";
 import { cn } from "../../ui/cn";
+import { useTabMenuSlot } from "../../lib/tab-menu-slot";
 import { toast } from "../../ui/toast";
 import { copySessionTranscript } from "../../lib/transcript-copy";
-import { dedupeViewers, facepileAvatarStyle } from "../../lib/presence";
 import { personKey } from "../../lib/review-queue";
 import { metadataModelLabel } from "./model-labels";
+import { SessionBanners } from "../SessionBanners";
+import { ShareButton, ShareDialog } from "../ShareWorkspace";
 import {
-  HEADER_SESSIONBAR,
-  HEADER_SESSIONBAR_MODEL,
-  HEADER_SESSIONBAR_SEP,
-  HEADER_SESSIONBAR_USAGE,
-} from "../../lib/app-header-classes";
-import {
-  INFO_CONTENT,
-  INFO_HERO,
-  INFO_NAME,
-  INFO_PAGE,
-  INFO_SECTION,
-  INFO_SUB,
-  INFO_SUMMARY_CARD,
-  SESSION_LINK,
-  SESSION_LINK_LINEAR,
-  SESSION_LINK_PLAIN,
-  VIEWER_MENU_SEP,
-  VIEWER_OVERFLOW,
-  VIEWER_PRESENCE,
-  VIEWER_PRESENCE_AVATAR,
   infoTopbarClass,
   infoTopbarTitleClass,
 } from "../../lib/session-viewer-classes";
@@ -120,10 +130,9 @@ interface ChromeIdentity {
   hasWorkspace: boolean;
   workspaceName: string | undefined;
   parentSession: React.ComponentProps<typeof SessionHeader>["parentSession"];
-  workerSessions: React.ComponentProps<typeof SessionHeader>["workerSessions"];
   archivedSessions: UnifiedSession[] | undefined;
   workspaceSessions: UnifiedSession[] | undefined;
-  tabStripVisible: boolean | undefined;
+  tabStripVisible: TabStripPlacement | undefined;
   deskOwner: string;
   currentUser: string;
   newSiblingKeys: string[] | null;
@@ -139,8 +148,7 @@ interface ChromeLayout {
   topbarEl: HTMLElement | null | undefined;
   headerActionsEl: HTMLElement | null | undefined;
   headerRepoEl: HTMLElement | null | undefined;
-  headerModelEl: HTMLElement | null | undefined;
-  mobileActionMenuEl: HTMLDivElement | null;
+  headerStatusEl: HTMLElement | null | undefined;
   headerRef: RefObject<HTMLDivElement | null>;
   headerActionsRef: RefObject<HTMLDivElement | null>;
   panelAvailable: boolean;
@@ -196,7 +204,7 @@ interface ChromeSessionActions {
   onRestoreSession: ((session: UnifiedSession) => void) | undefined;
   onRename: ((id: string, title: string) => void) | undefined;
   setRenameDraft: Dispatch<SetStateAction<string | null>>;
-  commitRename: () => void;
+  commitRename: (title?: string) => void;
   handleFork: (messageId?: string) => void;
   send: SessionSocketSend;
   connected: boolean;
@@ -213,8 +221,8 @@ interface ChromeWorkspaceActions {
   openPr: ((repo: string, branch: string) => void) | undefined;
   openAssetFromTranscript: (path: string) => void;
   openAssets: (() => void) | undefined;
-  setActivePanelOpen: (open: boolean) => void;
-  setDesktopPanelPage: (page: SidePanelPage) => void;
+  /** Open the side panel on `page`, or on its overview (the toggle). */
+  openActivePanel: (page?: SidePanelPage) => void;
   setSummaryOpen: Dispatch<SetStateAction<boolean>>;
   gitRefreshTick: number;
   reviewPage: PrReviewPage | null;
@@ -269,7 +277,7 @@ interface ChromePortalLaunch {
   setLaunching: (recipeId: string | null) => void;
 }
 interface ChromeInfoActions {
-  setPreviewStatus: Dispatch<SetStateAction<PreviewStatus | null>>;
+  setPreviewStatus: (status: PreviewStatus | null) => void;
   portalTarget: PortalTarget | null;
   openPortal: ((target: PortalTarget) => void) | undefined;
   portalLaunch: ChromePortalLaunch;
@@ -309,7 +317,117 @@ interface SessionViewerChromeProps {
   infoState: ChromeInfoState;
   infoActions: ChromeInfoActions;
   conversation: ChromeConversation;
+  /** The side panel Browser page the summary card previews, or null. */
+  summaryBrowser: { frame: PanelBrowserFrame; onOpen: () => void } | null;
 }
+
+/** The phone workspace page rises into place as it opens. */
+const infoPageIn = stylex.keyframes({
+  from: { opacity: 0, transform: `translateY(${space.s8})` },
+  to: { opacity: 1, transform: "translateY(0)" },
+});
+
+const styles = stylex.create({
+  /** A menu whose rows carry a second line or a submenu. */
+  menuWide: { minWidth: viewerPopup.menuWide },
+  /** Above the bar's centred title, which spans it. */
+  infoBarControl: { position: "relative", zIndex: 1 },
+  /** The hero's repo tile lifts off the page on a soft ring. */
+  heroTile: { boxShadow: shadow.ringSm },
+  /** The phone workspace page: a full-screen scrolling column. Its children
+   *  must not shrink (`[&>*]:shrink-0` at the call site): a column flex
+   *  container still fits its children to its own height, and the one child
+   *  that clips would give up its height first. */
+  infoPage: {
+    position: "fixed",
+    inset: 0,
+    zIndex: layer.sheet,
+    display: "flex",
+    flexDirection: "column",
+    gap: space.s2,
+    overflowY: "auto",
+    overscrollBehavior: "contain",
+    backgroundColor: color.page,
+    paddingBottom: geometry.pagePadBottom,
+    animationName: infoPageIn,
+    animationDuration: motion.standard,
+    animationTimingFunction: motion.ease,
+  },
+  /** Identity: repo tile, name, and the repo · model line. */
+  infoHero: {
+    display: "flex",
+    flexDirection: "column",
+    alignItems: "center",
+    paddingInline: space.s20,
+    paddingTop: space.s2,
+    paddingBottom: space.s20,
+    textAlign: "center",
+  },
+  /** The page's one heading. */
+  infoName: {
+    marginTop: space.s8,
+    maxWidth: "100%",
+    fontSize: text.pageTitle,
+    fontWeight: weight.strong,
+    lineHeight: leading.tight,
+    letterSpacing: tracking.title,
+    overflowWrap: "break-word",
+    color: color.fg,
+  },
+  infoSub: {
+    display: "flex",
+    minHeight: controlHeight.touch,
+    width: "100%",
+    maxWidth: "100%",
+    alignItems: "center",
+    justifyContent: "center",
+    columnGap: space.s4,
+    paddingInline: space.s24,
+    fontSize: text.label,
+    fontWeight: weight.medium,
+    color: color.dim,
+  },
+  infoContent: {
+    minHeight: geometry.infoContentMinHeight,
+    paddingBottom: space.s8,
+  },
+  /** Each section brings its own quiet plate. */
+  infoSummaryCard: {
+    marginInline: space.s12,
+    marginTop: space.s8,
+    display: "flex",
+    flexDirection: "column",
+    gap: space.s10,
+  },
+  /** A section rendered by its own component: the page's inset, 16px above. */
+  infoSection: { marginTop: space.s16, paddingInline: space.s12 },
+  /** Header controls sit 6px apart. */
+  keepGap: { marginInlineEnd: space.s6 },
+  /** The ⋯ menu's anchor. */
+  overflow: { position: "relative", display: "inline-flex" },
+  /** Who else is viewing: a facepile between the header actions. */
+  contents: { display: "contents" },
+  diffUnderInfoBar: { "--diff-panel-top": geometry.infoBarClearance },
+  // A section of the phone info page keeps its own height: the page scrolls.
+  infoPageRow: { flexShrink: 0 },
+  dim: { color: color.dim },
+  heroModel: {
+    display: "inline-flex",
+    minHeight: controlHeight.touch,
+    alignItems: "center",
+    paddingInline: space.s6,
+  },
+  sandboxCard: {
+    display: "flex",
+    minHeight: controlHeight.touch,
+    alignItems: "center",
+    borderRadius: radius.xxl,
+    ["cornerShape"]: corner.squircle,
+    backgroundColor: color.panel,
+    paddingInline: space.s20,
+    paddingBlock: space.s8,
+  },
+});
 
 export function SessionViewerChrome({
   identity,
@@ -321,13 +439,13 @@ export function SessionViewerChrome({
   infoState,
   infoActions,
   conversation,
+  summaryBrowser,
 }: SessionViewerChromeProps) {
   const {
     session,
     hasWorkspace,
     workspaceName,
     parentSession,
-    workerSessions,
     archivedSessions,
     workspaceSessions,
     tabStripVisible,
@@ -346,8 +464,7 @@ export function SessionViewerChrome({
     topbarEl,
     headerActionsEl,
     headerRepoEl,
-    headerModelEl,
-    mobileActionMenuEl,
+    headerStatusEl,
     headerRef,
     headerActionsRef,
     panelAvailable,
@@ -401,13 +518,21 @@ export function SessionViewerChrome({
     openPr,
     openAssetFromTranscript,
     openAssets,
-    setActivePanelOpen,
-    setDesktopPanelPage,
+    openActivePanel,
     setSummaryOpen,
     gitRefreshTick,
     reviewPage,
   } = workspaceActions;
   const showReview = reviewPage !== null;
+  // On desktop the summary card and side panel are one surface at two
+  // widths, opened from one header button (lib/workspace-summary-open).
+  const newLayoutRow = !isPhone;
+  const oneSummaryButton = newLayoutRow && !showReview;
+  // On desktop Review is a tab of its own, so the row around it keeps
+  // the controls a session tab's row has. The session's ⋯ belongs on the
+  // session's tab, the strip's + already starts a session, and the side
+  // panel button opens the summary's rows: none of them repeat in the bar.
+  const reviewInNewRow = newLayoutRow && showReview;
   const {
     models,
     model,
@@ -447,6 +572,10 @@ export function SessionViewerChrome({
     changeWorktreeDiffSource,
     previewStatus,
   } = infoState;
+  // The new layout's open tab has a slot for this session's ⋯ menu; while
+  // it does, the menu lives there instead of in the header.
+  const tabMenuSlot = useTabMenuSlot(session.id);
+  const menuInTab = !isPhone && !infoPageOpen && !!tabMenuSlot;
   const {
     setPreviewStatus,
     portalTarget,
@@ -465,80 +594,83 @@ export function SessionViewerChrome({
     openSlackComposer,
   } = infoActions;
   const { others, entries } = conversation;
+  /** The goal/loop strip under the header; the Workspace summary card hangs
+   *  below it instead of over it. */
+  const [bannerHeight, setBannerHeight] = useState(0);
+  /** The spin-off form, opened from the session menu but owned here so the
+   *  menu can close underneath it. Scoped to the session it was opened on. */
+  const [spinOff, setSpinOff] = useState<{
+    flavor: SpinOffFlavor;
+    sessionId: string;
+  } | null>(null);
+  const [shareOpen, setShareOpen] = useState(false);
+  const shareProps = {
+    workspaceId: session.workspaceId || null,
+    sessionId: session.id,
+    title: workspaceName || session.title,
+    viewers: others,
+    onCopyLink: handleShare,
+    copied,
+  };
   return (
     <>
+      <ShareDialog
+        {...shareProps}
+        open={shareOpen}
+        onClose={() => setShareOpen(false)}
+      />
+      <SpinOffDialog
+        key={session.id}
+        flavor={spinOff?.sessionId === session.id ? spinOff.flavor : null}
+        onClose={() => setSpinOff(null)}
+        session={session}
+        entries={entries}
+        send={send}
+        connected={connected}
+      />
       {!hideHeader &&
         (() => {
           const workspaceScopedMenu = Boolean(session.workspaceId);
-          const keepInSidebarAction = (inMenu: boolean) =>
-            canKeepInSidebar &&
-            (inMenu ? (
-              <Menu.Item onClick={keepInSidebar} title="Add to sidebar">
-                <KeepInSidebarIcon className={MENU_ICON} />
-                <span className="grow">Add to sidebar</span>
-              </Menu.Item>
-            ) : (
-              <Button
-                size="md"
-                variant="default"
-                className="mr-1.5 text-fg"
-                icon={<KeepInSidebarIcon />}
-                iconTone="full"
-                onClick={keepInSidebar}
-                title="Add to sidebar"
-              >
-                Add to sidebar
-              </Button>
-            ));
-          // Share rides inline on a wide header but tucks into the ⋯ overflow
-          // menu when it gets narrow. Both spellings use the link glyph, since
-          // the action copies a link rather than opening a share sheet. Inline
-          // it's icon-only (the header is dense, and the glyph carries it); in
-          // the menu it keeps a label so it lines up with the other rows. The
-          // copied confirmation is CopyCheck's green checkmark in both.
+          // On desktop the sidebar offers this too, as the Viewing row's add
+          // mark (Sidebar.tsx), so the header carries no button for it.
+          const keepInSidebarAction = canKeepInSidebar && (
+            <Menu.Item onClick={keepInSidebar} title="Add to sidebar">
+              <KeepInSidebarIcon className={MENU_ICON} />
+              <MenuLabel>Add to sidebar</MenuLabel>
+            </Menu.Item>
+          );
+          // The side panel's header button. It always opens the panel: the
+          // summary card follows its own stored preference, and the docked
+          // panel's Show as card folds the two back together. In the new
+          // layout it carries the PR's glyph and number when there is one
+          // (PrStatusBar's `surfaceToggle`).
+          const toggleSurface = () => openActivePanel();
+          const surfaceToggle = <SidePanelToggle onClick={toggleSurface} />;
+          const showSurfaceToggle =
+            !isPhone && panelAvailable && !activePanelOpen;
+          const prCarriesToggle =
+            oneSummaryButton &&
+            showSurfaceToggle &&
+            hasRepoWork &&
+            !workspacePreparing &&
+            !panelOpen;
+          // Share: who is in this workspace, adding people, and the link.
+          // A labelled button on a wide header; on a narrow one and on
+          // phones it rides the ⋯ menu and opens the same sheet.
           const shareAction = (inMenu: boolean) =>
             inMenu ? (
               <Menu.Item
-                onClick={
-                  workspaceScopedMenu ? handleShareWorkspace : handleShare
-                }
-                title={
-                  workspaceScopedMenu
-                    ? "Copy a link to this workspace"
-                    : "Copy a link to this session"
-                }
+                onClick={() => {
+                  setOverflowOpen(false);
+                  setShareOpen(true);
+                }}
+                title="Add people and copy a link"
               >
-                <CopyCheck
-                  copied={copied}
-                  idle={<IconLink size={20} />}
-                  size={20}
-                  className={MENU_ICON}
-                />
-                <span className="grow">
-                  {copied
-                    ? "Copied"
-                    : workspaceScopedMenu
-                      ? "Share workspace"
-                      : "Share"}
-                </span>
+                <IconPeople size={20} className={MENU_ICON} />
+                <MenuLabel>Share…</MenuLabel>
               </Menu.Item>
             ) : (
-              <Button
-                size="md"
-                variant="ghost"
-                // 22 = the icon scale's "standard standalone" step, so it reads
-                // level with the ⋯ and side-panel glyphs beside it.
-                icon={
-                  <CopyCheck
-                    copied={copied}
-                    idle={<IconLink size={22} />}
-                    size={22}
-                  />
-                }
-                onClick={handleShare}
-                title="Copy a link to this session"
-                aria-label="Share"
-              />
+              <ShareButton {...shareProps} />
             );
           // The tab strip hides on phones, so More carries its
           // sibling-session action.
@@ -551,7 +683,7 @@ export function SessionViewerChrome({
               title="Start a new session in this workspace"
             >
               <IconPlus size={20} className={MENU_ICON} />
-              <span className="grow">New session in workspace</span>
+              <MenuLabel>New session in workspace</MenuLabel>
             </Menu.Item>
           );
           // Closed sessions of this workspace. They normally hang off the tab
@@ -565,10 +697,10 @@ export function SessionViewerChrome({
               <Menu.SubmenuRoot>
                 <Menu.SubmenuTrigger title="Closed sessions in this workspace">
                   <IconHistory size={20} className={MENU_ICON} />
-                  <span className="grow">Archived sessions</span>
-                  <IconChevronRight size={16} className="text-faint" />
+                  <MenuLabel>Archived sessions</MenuLabel>
+                  <MenuSubmenuArrow />
                 </Menu.SubmenuTrigger>
-                <Menu.Popup className="min-w-[240px] max-w-[320px]">
+                <Menu.Popup xstyle={styles.menuWide}>
                   <ArchivedSessionItems
                     sessions={archivedSessions}
                     onSelect={(s) => {
@@ -593,8 +725,8 @@ export function SessionViewerChrome({
             <Menu.SubmenuRoot>
               <Menu.SubmenuTrigger title="Copy this session's transcript">
                 <IconCopy size={20} className={MENU_ICON} />
-                <span className="grow">Copy transcript</span>
-                <IconChevronRight size={16} className="text-faint" />
+                <MenuLabel>Copy transcript</MenuLabel>
+                <MenuSubmenuArrow />
               </Menu.SubmenuTrigger>
               <Menu.Popup>
                 <Menu.Item
@@ -605,7 +737,7 @@ export function SessionViewerChrome({
                   title="Copy a trimmed transcript of this session"
                 >
                   <IconListCircles size={20} className={MENU_ICON} />
-                  <span className="grow">Concise</span>
+                  <MenuLabel>Concise</MenuLabel>
                   {copyTranscriptLabel && (
                     <Menu.Shortcut>{copyTranscriptLabel}</Menu.Shortcut>
                   )}
@@ -618,7 +750,7 @@ export function SessionViewerChrome({
                   title="Copy the complete transcript of this session"
                 >
                   <IconFile size={20} className={MENU_ICON} />
-                  <span className="grow">Full</span>
+                  <MenuLabel>Full</MenuLabel>
                 </Menu.Item>
               </Menu.Popup>
             </Menu.SubmenuRoot>
@@ -646,17 +778,14 @@ export function SessionViewerChrome({
                   setInfoPageScrolled(false);
                   setInfoPageOpen(true);
                 } else {
-                  setDesktopPanelPage("portals");
-                  setActivePanelOpen(true);
+                  openActivePanel("portals");
                 }
               }}
             >
               <IconGlobe size={20} className={MENU_ICON} />
-              <span className="grow">Portals</span>
+              <MenuLabel>Portals</MenuLabel>
               {livePortals > 0 && (
-                <span className="shrink-0 tabular-nums text-faint">
-                  {livePortals} live
-                </span>
+                <MenuShortcut>{livePortals} live</MenuShortcut>
               )}
             </Menu.Item>
           );
@@ -676,11 +805,11 @@ export function SessionViewerChrome({
                     title="Move this session into an isolated worktree"
                   >
                     <IconNewBranch size={20} className={MENU_ICON} />
-                    <span className="grow">
+                    <MenuLabel>
                       {branchActionBusy === "move"
                         ? "Moving…"
                         : "Move to branch"}
-                    </span>
+                    </MenuLabel>
                   </Menu.Item>
                   <Menu.Item
                     disabled={!connected || isBusy || branchActionBusy !== null}
@@ -692,7 +821,7 @@ export function SessionViewerChrome({
                     title="Move to a branch and create a pull request"
                   >
                     <IconPullRequest size={20} className={MENU_ICON} />
-                    <span className="grow">Create PR</span>
+                    <MenuLabel>Create PR</MenuLabel>
                   </Menu.Item>
                 </>
               ) : menuGit.branch ? (
@@ -702,7 +831,7 @@ export function SessionViewerChrome({
                   title="Ask this session to create a pull request"
                 >
                   <IconPullRequest size={20} className={MENU_ICON} />
-                  <span className="grow">Create PR</span>
+                  <MenuLabel>Create PR</MenuLabel>
                 </Menu.Item>
               ) : null
             ) : null;
@@ -727,11 +856,11 @@ export function SessionViewerChrome({
                   }
                 >
                   <IconPencil size={20} className={MENU_ICON} />
-                  <span className="grow">
+                  <MenuLabel>
                     {workspaceScopedMenu
                       ? "Rename workspace"
                       : "Rename session"}
-                  </span>
+                  </MenuLabel>
                 </Menu.Item>
               )}
             </>
@@ -749,7 +878,7 @@ export function SessionViewerChrome({
               title="Duplicate this session with its current context"
             >
               <IconCopy size={20} className={MENU_ICON} />
-              <span className="grow">Duplicate session</span>
+              <MenuLabel>Duplicate session</MenuLabel>
             </Menu.Item>
           );
           // Start something from this session. Renders nothing until the session
@@ -758,8 +887,10 @@ export function SessionViewerChrome({
             <SpinOffMenu
               session={session}
               entries={entries}
-              send={send}
-              connected={connected}
+              onPick={(flavor) => {
+                setOverflowOpen(false);
+                setSpinOff({ flavor, sessionId: session.id });
+              }}
               onOpenNewSession={navigation.openPrefilledSession}
             />
           );
@@ -781,7 +912,7 @@ export function SessionViewerChrome({
               }
             >
               <IconArchive size={20} className={MENU_ICON} />
-              <span className="grow">
+              <MenuLabel>
                 {archiving
                   ? session.archived
                     ? "Unarchiving…"
@@ -789,7 +920,7 @@ export function SessionViewerChrome({
                   : session.archived
                     ? "Unarchive session"
                     : "Archive session"}
-              </span>
+              </MenuLabel>
               {archiveShortcutLabel && (
                 <Menu.Shortcut>{archiveShortcutLabel}</Menu.Shortcut>
               )}
@@ -802,12 +933,12 @@ export function SessionViewerChrome({
               // Red at rest, not only under the cursor. This is the one row in
               // the menu that cannot be undone, and a row that looks ordinary
               // until you are already on it announces that too late.
-              className="text-red data-[highlighted]:bg-red-soft data-[highlighted]:text-red"
+              tone="danger"
               onClick={() => setShowDeleteConfirm(true)}
               title="Delete session"
             >
               <IconTrash size={20} />
-              <span className="grow">Delete session</span>
+              <MenuLabel>Delete session</MenuLabel>
             </Menu.Item>
           );
           const workspaceLifecycleActions = workspaceScopedMenu && (
@@ -815,12 +946,12 @@ export function SessionViewerChrome({
               {onArchiveWorkspace && (workspaceSessions?.length ?? 0) > 0 && (
                 <Menu.Item onClick={onArchiveWorkspace}>
                   <IconArchive size={20} className={MENU_ICON} />
-                  <span className="grow">Archive workspace</span>
+                  <MenuLabel>Archive workspace</MenuLabel>
                 </Menu.Item>
               )}
               {onDeleteWorkspace && (
                 <Menu.Item
-                  className="text-red data-[highlighted]:bg-red-soft data-[highlighted]:text-red"
+                  tone="danger"
                   onClick={() =>
                     confirm({
                       title: `Delete workspace "${workspaceName || session.title}"?`,
@@ -834,7 +965,7 @@ export function SessionViewerChrome({
                   title="Delete workspace"
                 >
                   <IconTrash size={20} />
-                  <span className="grow">Delete workspace</span>
+                  <MenuLabel>Delete workspace</MenuLabel>
                 </Menu.Item>
               )}
             </>
@@ -860,7 +991,7 @@ export function SessionViewerChrome({
                   title={session.automation}
                 >
                   <IconRobot size={20} className={MENU_ICON} />
-                  <span className="grow">Automation</span>
+                  <MenuLabel>Automation</MenuLabel>
                 </Menu.Item>
               )}
               {session.linearIssue?.url &&
@@ -874,19 +1005,22 @@ export function SessionViewerChrome({
                       />
                     }
                   >
-                    <span className="grow">
-                      {session.linearIssue.identifier}
-                    </span>
+                    <MenuLabel>{session.linearIssue.identifier}</MenuLabel>
                   </Menu.Item>
                 ) : (
-                  <a
-                    href={session.linearIssue.url}
-                    target="_blank"
-                    rel="noopener"
-                    className={cn(SESSION_LINK, SESSION_LINK_LINEAR)}
+                  <Button
+                    size="md"
+                    xstyle={styles.keepGap}
+                    render={
+                      <a
+                        href={session.linearIssue.url}
+                        target="_blank"
+                        rel="noopener"
+                      />
+                    }
                   >
                     {session.linearIssue.identifier}
-                  </a>
+                  </Button>
                 ))}
               {hasPlain &&
                 plainUrl &&
@@ -896,17 +1030,18 @@ export function SessionViewerChrome({
                       <a href={plainUrl} target="_blank" rel="noopener" />
                     }
                   >
-                    <span className="grow">Plain ↗</span>
+                    <MenuLabel>Plain ↗</MenuLabel>
                   </Menu.Item>
                 ) : (
-                  <a
-                    href={plainUrl}
-                    target="_blank"
-                    rel="noopener"
-                    className={cn(SESSION_LINK, SESSION_LINK_PLAIN)}
+                  <Button
+                    size="md"
+                    xstyle={styles.keepGap}
+                    render={
+                      <a href={plainUrl} target="_blank" rel="noopener" />
+                    }
                   >
                     Plain ↗
-                  </a>
+                  </Button>
                 ))}
               {feedRef &&
                 (inMenu ? (
@@ -915,17 +1050,18 @@ export function SessionViewerChrome({
                       <a href={feedRef.url} target="_blank" rel="noopener" />
                     }
                   >
-                    <span className="grow">{feedRefLabel} ↗</span>
+                    <MenuLabel>{feedRefLabel} ↗</MenuLabel>
                   </Menu.Item>
                 ) : (
-                  <a
-                    href={feedRef.url}
-                    target="_blank"
-                    rel="noopener"
-                    className={cn(SESSION_LINK, SESSION_LINK_PLAIN)}
+                  <Button
+                    size="md"
+                    xstyle={styles.keepGap}
+                    render={
+                      <a href={feedRef.url} target="_blank" rel="noopener" />
+                    }
                   >
                     {feedRefLabel} ↗
-                  </a>
+                  </Button>
                 ))}
             </>
           );
@@ -940,14 +1076,22 @@ export function SessionViewerChrome({
           // menu is one place rather than two.
           const overflowMenu = (
             <Menu.Root open={overflowOpen} onOpenChange={setOverflowOpen}>
-              <div className={VIEWER_OVERFLOW}>
+              <div {...stylex.props(styles.overflow)}>
                 <Menu.Trigger
                   // Rendered AS the Button primitive rather than restyled to
                   // look like one, so the box, radius, hover wash, transition
                   // and press scale are identical to the share and side-panel
                   // buttons by construction instead of by hand-matching.
                   render={
-                    infoPageOpen ? (
+                    menuInTab ? (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        icon={
+                          <IconDotsHorizontal size={20} aria-hidden="true" />
+                        }
+                      />
+                    ) : infoPageOpen || isPhone ? (
                       <TopBarAction
                         floating
                         icon={<IconDotsHorizontal size={22} />}
@@ -960,13 +1104,7 @@ export function SessionViewerChrome({
                       />
                     )
                   }
-                  className={cn(
-                    !infoPageOpen && "[corner-shape:squircle]",
-                    !infoPageOpen &&
-                      isPhone &&
-                      "size-11 min-h-11 rounded-control border-transparent text-dim shadow-none [corner-shape:squircle]",
-                    overflowOpen && "bg-hover text-fg",
-                  )}
+                  // The open wash is the Button's own (data-popup-open).
                   title="More actions"
                   aria-label="More actions"
                 />
@@ -974,21 +1112,19 @@ export function SessionViewerChrome({
                   // Desktop: opens rightward from a trigger that now sits at the
                   // left of the bar. Phones keep it flush with the right edge.
                   align={isPhone ? "end" : "start"}
-                  sideOffset={6}
-                  className="min-w-[240px] max-w-[min(300px,calc(100vw-24px))]"
+                  // From the tab, the menu hangs below the tab's foot on
+                  // the sheet rather than just under its ⋯.
+                  sideOffset={menuInTab ? 8 : 6}
+                  xstyle={styles.menuWide}
                 >
                   {/* Quick session actions use the same focus, spacing, collision,
 								    and dismissal behavior as every other app menu. Each group is
 								    conditional, so the rules between them collapse themselves
-								    rather than being predicted here (VIEWER_MENU_SEP). */}
+								    (ui/popup-styles separator) rather than being predicted here. */}
                   {placementActions}
-                  {isPhone && keepInSidebarAction(true)}
+                  {keepInSidebarAction}
                   {(compactHeader || isPhone) && shareAction(true)}
-                  <CollaboratorsSubmenu
-                    workspaceId={session.workspaceId || null}
-                    sessionId={session.id}
-                  />
-                  <Menu.Separator className={VIEWER_MENU_SEP} />
+                  <Menu.Separator />
                   {newSessionAction}
                   {/* Fork always applies to the open session, even when the
                   rest of this menu is scoped to its workspace. */}
@@ -1005,14 +1141,14 @@ export function SessionViewerChrome({
                   {moveToSandboxAction}
                   {branchAction && (
                     <>
-                      <Menu.Separator className={VIEWER_MENU_SEP} />
+                      <Menu.Separator />
                       {branchAction}
                     </>
                   )}
-                  <Menu.Separator className={VIEWER_MENU_SEP} />
+                  <Menu.Separator />
                   {isPhone && secondaryActions(true)}
                   {archivedActions}
-                  <Menu.Separator className={VIEWER_MENU_SEP} />
+                  <Menu.Separator />
                   {workspaceScopedMenu ? (
                     // The workspace-scoped menu swaps in workspace lifecycle
                     // actions, but an archived session still needs its way back:
@@ -1023,7 +1159,7 @@ export function SessionViewerChrome({
                     </>
                   ) : (
                     <>
-                      {(!isPhone || session.archived) && archiveAction}
+                      {archiveAction}
                       {deleteAction}
                     </>
                   )}
@@ -1037,8 +1173,6 @@ export function SessionViewerChrome({
               hasWorkspace={hasWorkspace}
               workspaceName={workspaceName}
               parentSession={parentSession}
-              workerSessions={workerSessions}
-              models={models}
               openSession={openSession}
               archiving={archiving}
               onArchive={() => void handleArchive()}
@@ -1047,12 +1181,22 @@ export function SessionViewerChrome({
               onCommitRename={commitRename}
               onCancelRename={() => setRenameDraft(null)}
               canRename={Boolean(onRename)}
-              menu={overflowMenu}
+              menu={
+                menuInTab && tabMenuSlot
+                  ? createPortal(
+                      // In the tab strip, not the header: its own size.
+                      <ControlScaleReset>{overflowMenu}</ControlScaleReset>,
+                      tabMenuSlot,
+                    )
+                  : reviewInNewRow
+                    ? null
+                    : overflowMenu
+              }
               menuTrailing={
-                !isPhone && showReview ? (
+                !isPhone && showReview && !reviewInNewRow ? (
                   <div
                     ref={setReviewSessionActionTarget}
-                    className="contents"
+                    {...stylex.props(styles.contents)}
                   />
                 ) : undefined
               }
@@ -1060,6 +1204,7 @@ export function SessionViewerChrome({
               openNewSession={openNewSession}
               tabStripVisible={tabStripVisible}
               workspaceSessionCount={workspaceSessions?.length}
+              workspaceSessions={workspaceSessions}
               newSiblingKeys={newSiblingKeys}
               headerRef={headerRef}
               headerActionsRef={headerActionsRef}
@@ -1068,47 +1213,27 @@ export function SessionViewerChrome({
               actions={
                 <>
                   {!isPhone && secondaryActions(false)}
-                  {!isPhone && keepInSidebarAction(false)}
-                  {/* Whoever ELSE has the session open, right before Share. Your
-					    own face used to sit here too, which meant every session
-					    you opened showed a face permanently — the one thing a
-					    presence pile must never do, since it reads as somebody
-					    standing behind you. You know you're here; this row is for
-					    the people you can't see. (The native app has always
-					    filtered its own name out — this matches it.) */}
                   {!session.desk && !isPhone && (
                     <HuddleButton target={huddleTarget(session)} />
                   )}
-                  {!isPhone && others.length > 0 && (
-                    <div
-                      className={VIEWER_PRESENCE}
-                      title={`Viewing: ${others.join(", ")}`}
-                    >
-                      {dedupeViewers(others).map((v, index, viewers) => (
-                        <UserAvatar
-                          key={v.name}
-                          name={v.name}
-                          size={24}
-                          className={VIEWER_PRESENCE_AVATAR}
-                          style={facepileAvatarStyle(
-                            index,
-                            viewers.length,
-                            "var(--bg)",
-                          )}
-                        />
-                      ))}
-                    </div>
+                  {/* The workspace's people, right before Share: whoever else
+					    has it open, then its collaborators faded while away.
+					    Never your own face. */}
+                  {!isPhone && (
+                    <WorkspacePeoplePile
+                      workspaceId={session.workspaceId || null}
+                      sessionId={session.id}
+                      viewers={others}
+                    />
                   )}
                   {/* Share rides inline when there's room, else collapses into the ⋯
 					    menu so it never crowds the title. It sits before Workspace so
 					    the Workspace toggle stays rightmost. On phones the secondary
 					    controls fold in too. */}
                   {!compactHeader && !isPhone && shareAction(false)}
-                  {/* Phones portal this menu into the action bar above the composer. */}
-                  {isPhone &&
-                    !infoPageOpen &&
-                    mobileActionMenuEl &&
-                    createPortal(overflowMenu, mobileActionMenuEl)}
+                  {/* Phones keep this menu in the top bar's right slot, as the
+					    native app does; Archive rides inside it. */}
+                  {isPhone && !infoPageOpen && overflowMenu}
                   {/* Code-workspace testing affordances dock immediately left of the
 					    side-panel toggle. The local preview launcher lives in the ⋯ menu;
 					    the globe rides here only while nothing else is showing it. The
@@ -1148,7 +1273,7 @@ export function SessionViewerChrome({
                     !workspacePreparing &&
                     !panelOpen &&
                     !showReview &&
-                    !summaryVisible && (
+                    (prCarriesToggle || !summaryVisible) && (
                       <PrStatusBar
                         sessionId={session.id}
                         repo={session.repo || undefined}
@@ -1163,6 +1288,12 @@ export function SessionViewerChrome({
                         variant="header"
                         running={isRunningLive}
                         refreshTick={gitRefreshTick}
+                        surfaceToggle={
+                          prCarriesToggle
+                            ? { pressed: false, onToggle: toggleSurface }
+                            : undefined
+                        }
+                        fallback={prCarriesToggle ? surfaceToggle : undefined}
                       />
                     )}
                   {/* The compact Workspace summary keeps the card's quiet row grammar.
@@ -1170,7 +1301,7 @@ export function SessionViewerChrome({
                   {/* The card steps down while the side panel is open and
 					    returns when it closes; the button still opens it as an
 					    overlay meanwhile. */}
-                  {!isPhone && hasRepoWork && (
+                  {!isPhone && hasRepoWork && !reviewInNewRow && (
                     <WorkspaceSummary
                       session={session}
                       anchor={headerActionsRef}
@@ -1178,8 +1309,7 @@ export function SessionViewerChrome({
                       // canvas now that the side panel contains tools only.
                       onOpenPanelTab={(tab) => {
                         if (tab === "changes") {
-                          setDesktopPanelPage("changes");
-                          setActivePanelOpen(true);
+                          openActivePanel("changes");
                         } else {
                           openReview?.();
                         }
@@ -1198,25 +1328,30 @@ export function SessionViewerChrome({
                       reviewRequestSessionId={effectiveReview?.ownerId}
                       onReviewChange={onReviewChange}
                       prReviewRequested={effectiveReview?.prReviewRequested}
+                      browser={summaryBrowser}
                       running={isRunningLive}
                       workspacePreparing={workspacePreparing}
                       send={connected ? send : undefined}
                       refreshTick={gitRefreshTick}
                       onOpenChange={setSummaryOpen}
+                      // The header's face pile shows the workspace's people.
+                      hideCollaborators
                       tabStripVisible={tabStripVisible}
+                      bannerHeight={bannerHeight}
                       reviewMode={showReview}
                       forcePopover={showReview}
                       // Too narrow for both, and the card gets out of the way
-                      // until someone asks for it from the same button.
+                      // until someone asks for it.
                       hasRoom={summaryHasRoom}
+                      // The new layout has no card button: the docked panel's
+                      // Show as card brings it back. Review keeps its button.
+                      ownTrigger={!oneSummaryButton}
                     />
                   )}
                   {/* Open, the panel's tab strip carries this toggle, so it
 					    stays in the window's top-right corner instead of moving
 					    to the main area's edge. */}
-                  {!isPhone && panelAvailable && !activePanelOpen && (
-                    <SidePanelToggle onClick={() => setActivePanelOpen(true)} />
-                  )}
+                  {showSurfaceToggle && !prCarriesToggle && surfaceToggle}
                 </>
               }
             />
@@ -1225,7 +1360,9 @@ export function SessionViewerChrome({
             isPhone && infoPageOpen
               ? createPortal(
                   <div
-                    className={INFO_PAGE}
+                    // Each section keeps its own height (`infoPageRow`) and
+                    // the page scrolls, rather than squeezing them to fit.
+                    {...stylex.props(styles.infoPage)}
                     ref={infoPageRef}
                     role="dialog"
                     aria-modal="true"
@@ -1243,13 +1380,16 @@ export function SessionViewerChrome({
 								    header scrolls away, like chat info on a phone. */}
                     <TopBar
                       as="header"
+                      xstyle={styles.infoPageRow}
                       className={infoTopbarClass(
                         infoPageScrolled || panelPage !== null,
                       )}
                     >
                       <TopBarBack
                         floating
-                        className="relative z-[1]"
+                        className={
+                          stylex.props(styles.infoBarControl).className
+                        }
                         onClick={() =>
                           panelPage
                             ? setPanelPage(null)
@@ -1275,17 +1415,26 @@ export function SessionViewerChrome({
                       </TopBarTitle>
                       {/* The same session menu moves with the person into Workspace
 									    details instead of remaining behind the full-screen page. */}
-                      <TopBarActions className="relative z-[1]">
+                      <TopBarActions
+                        className={
+                          stylex.props(styles.infoBarControl).className
+                        }
+                      >
                         {overflowMenu}
                       </TopBarActions>
                     </TopBar>
                     {panelPage === "changes" ? (
                       waitingForWorkspace ? (
-                        <WorkspaceWaiting detail="This takes a moment." />
+                        <ChangesNotStarted xstyle={styles.infoPageRow} />
                       ) : (
                         // The Changes toolbar clears this page's taller bar
                         // (52px plus the notch); file titles add its own height.
-                        <div className="[--diff-panel-top:calc(env(safe-area-inset-top,0px)+52px)]">
+                        <div
+                          {...stylex.props(
+                            styles.diffUnderInfoBar,
+                            styles.infoPageRow,
+                          )}
+                        >
                           <DiffPanel
                             sessionId={session.id}
                             isRunning={isBusy}
@@ -1314,6 +1463,7 @@ export function SessionViewerChrome({
                         activePortal={portalTarget}
                         onBack={() => setPanelPage(null)}
                         hideHeader
+                        xstyle={styles.infoPageRow}
                         onOpenPortal={(target) => {
                           setInfoPageOpen(false);
                           openPortal?.(target);
@@ -1327,19 +1477,27 @@ export function SessionViewerChrome({
                       />
                     ) : (
                       <>
-                        <div className={INFO_HERO}>
+                        <div
+                          {...stylex.props(styles.infoHero, styles.infoPageRow)}
+                        >
                           {session.desk ? (
-                            <IconDesk size={40} className="text-dim" />
+                            <IconHub size={40} {...stylex.props(styles.dim)} />
                           ) : (
                             <RepoTile
                               name={session.repo || "repository"}
                               size={40}
+                              className={
+                                stylex.props(styles.heroTile).className
+                              }
                             />
                           )}
-                          <h1 className={INFO_NAME} ref={infoHeroNameRef}>
+                          <h1
+                            {...stylex.props(styles.infoName)}
+                            ref={infoHeroNameRef}
+                          >
                             {workspaceName || session.title}
                           </h1>
-                          <div className={INFO_SUB}>
+                          <div {...stylex.props(styles.infoSub)}>
                             {!session.desk && hasRepoWork && (
                               <RepoBar
                                 sessionId={session.id}
@@ -1375,22 +1533,27 @@ export function SessionViewerChrome({
                                 variant="hero"
                               />
                             ) : models.length > 0 ? (
-                              <span className="inline-flex min-h-11 items-center px-1.5">
+                              <span {...stylex.props(styles.heroModel)}>
                                 {metadataModelLabel(effectiveModel, models)}
                               </span>
                             ) : null}
                           </div>
                         </div>
-                        <div className={INFO_CONTENT}>
+                        <div
+                          {...stylex.props(
+                            styles.infoContent,
+                            styles.infoPageRow,
+                          )}
+                        >
                           <ThreadsDetailsSection
                             session={session}
                             onOpenSession={openSession}
                             onOpenAsset={openAssetFromTranscript}
                             onLeave={() => setInfoPageOpen(false)}
                           />
-                          <div className={INFO_SUMMARY_CARD}>
+                          <div {...stylex.props(styles.infoSummaryCard)}>
                             {session.sandbox && (
-                              <div className="flex min-h-11 items-center rounded-2xl bg-panel px-5 py-2">
+                              <div {...stylex.props(styles.sandboxCard)}>
                                 <SandboxBadge
                                   sessionId={session.id}
                                   sandbox={session.sandbox}
@@ -1443,7 +1606,7 @@ export function SessionViewerChrome({
                           </div>
                           {(workflowRuns.length > 0 ||
                             subagents.length > 0) && (
-                            <div className={INFO_SECTION}>
+                            <div {...stylex.props(styles.infoSection)}>
                               <WorkflowPanel
                                 sessionId={session.id}
                                 runs={workflowRuns}
@@ -1465,7 +1628,7 @@ export function SessionViewerChrome({
                             </div>
                           )}
                           {sessionArtifacts.reports.length > 0 && (
-                            <div className={INFO_SECTION}>
+                            <div {...stylex.props(styles.infoSection)}>
                               <SessionReportsPanel
                                 reports={sessionArtifacts.reports}
                                 onOpenNewSession={
@@ -1475,7 +1638,7 @@ export function SessionViewerChrome({
                             </div>
                           )}
                           {sessionArtifacts.databases.length > 0 && (
-                            <div className={INFO_SECTION}>
+                            <div {...stylex.props(styles.infoSection)}>
                               <SessionDatabasesPanel
                                 databases={sessionArtifacts.databases}
                                 onOpen={(id) => {
@@ -1501,11 +1664,11 @@ export function SessionViewerChrome({
         })()}
       {/* Repo tile leads the mobile title pill (Slack-header style), except
 			    when an archive mark replaces it for an archived session. A Desk
-			    has no repo, and every Desk is titled just "Desk": opening a
+			    has no repo, and every Hub is titled just "Hub": opening a
 			    teammate's from the People band gave a pill with nothing in front
 			    of the name — no way to tell whose it is, and the name sitting
 			    against the pill's edge where the tile's spacing should be. Their
-			    face answers both; your own Desk gets the lamp instead of a
+			    face answers both; your own Hub gets its mark instead of a
 			    picture of yourself. */}
       {isPhone &&
         headerRepoEl &&
@@ -1513,84 +1676,34 @@ export function SessionViewerChrome({
         createPortal(
           session.archived ? (
             <span role="img" aria-label="Archived" title="Archived">
-              <IconArchive size={20} className="text-dim" />
+              <IconArchive size={20} {...stylex.props(styles.dim)} />
             </span>
           ) : session.desk ? (
             deskOwner && personKey(deskOwner) !== personKey(currentUser) ? (
               <UserAvatar
                 name={deskOwner}
                 size={18}
-                title={`${deskOwner}'s Desk`}
+                title={`${deskOwner}'s Hub`}
               />
             ) : (
               // 20, not the tile's 18: these 24-grid glyphs are clamped
               // at 20 (MIN_SIZE in icons.tsx) and only ink ~60% of
-              // their box, so the lamp still reads smaller than a face.
-              <IconDesk size={20} className="text-dim" />
+              // their box, so the mark still reads smaller than a face.
+              <IconHub size={20} {...stylex.props(styles.dim)} />
             )
           ) : (
             <RepoTile name={session.repo || "repository"} size={18} round />
           ),
           headerRepoEl,
         )}
-      {/* Compact "session bar" under the mobile top-bar title: it just *shows*
-			    the session's model (no per-item dropdowns) — tapping it (or the
-			    title above) opens the settings menu where they, and every other
-			    workspace/session setting, can be changed. */}
+      {/* The phone title is just the workspace name: the model and usage
+			    live with the composer at the bottom. The running dot rides the
+			    title row's trailing edge, so the name never shifts. */}
       {isPhone &&
-        headerModelEl &&
-        (hasWorkspace || effectiveModel || models.length > 0) &&
-        createPortal(
-          <span
-            className={`${HEADER_SESSIONBAR} session-settings-trigger`}
-            role="button"
-            tabIndex={0}
-            title="Workspace & session settings"
-            onClick={() =>
-              // The metadata line is a React portal, so its clicks bubble
-              // through this component's tree — not App's title button. Fire
-              // the same event so tapping repo/model/cost opens the info page.
-              window.dispatchEvent(
-                new Event("opensession:toggle-session-settings"),
-              )
-            }
-          >
-            {/* The engine-running status dot rides the metadata line on
-						    phones (it used to sit next to the title) so the name stays
-						    steady and the working state reads alongside model · cost. */}
-            {isRunningLive && <PulseDot size={7} />}
-            {/* Repo now leads the pill (portaled into headerRepoEl in front of
-						    the title), so the metadata line is just model · cost. The id
-						    has its own friendly fallback, so the optimistic shell can name
-						    it before this view's catalog fetch finishes. */}
-            {effectiveModel && (
-              <span className={HEADER_SESSIONBAR_MODEL}>
-                {/* Drop the "Claude " prefix — "Opus 4.8" reads fine in the
-								    thin subtitle and leaves room for the cost meter. */}
-                {metadataModelLabel(effectiveModel, models).replace(
-                  /^Claude[\s-]+/i,
-                  "",
-                )}
-              </span>
-            )}
-            {/* Cost/context stays in the phone session bar, after the model and
-						    restyled to the subtitle's size and colour. The cache rate stays
-						    off: the line
-						    is a pill capped by the screen, and "92% cached" was winning
-						    that fight against the model name — the thing you actually
-						    read to know what you are talking to. The full breakdown is
-						    one tap away in the meter's own popup. */}
-            {usage && usage.turns > 0 && (
-              <>
-                <span className={HEADER_SESSIONBAR_SEP} aria-hidden="true">
-                  ·
-                </span>
-                <UsageMeter usage={usage} className={HEADER_SESSIONBAR_USAGE} />
-              </>
-            )}
-          </span>,
-          headerModelEl,
-        )}{" "}
+        headerStatusEl &&
+        isRunningLive &&
+        createPortal(<PulseDot size={7} />, headerStatusEl)}{" "}
+      <SessionBanners session={session} onHeightChange={setBannerHeight} />
     </>
   );
 }

@@ -1,3 +1,4 @@
+import * as stylex from "@stylexjs/stylex";
 import React, { useEffect, useEffectEvent, useRef } from "react";
 import type { CommentThread, TranscriptEntry } from "../lib/types";
 import type { TranscriptIndexEntry } from "@tellahq/opensession-protocol/session";
@@ -12,6 +13,26 @@ import {
   turnScrollAnchor,
 } from "../lib/transcript-block-identity";
 import { MessageBubble } from "./MessageBubble";
+import {
+  color,
+  geometry,
+  leading,
+  media,
+  space,
+  text,
+  weight,
+} from "../ui/tokens.stylex";
+import { formatDuration, workSpan } from "../lib/time";
+import { ProgressStatusLine, ProgressStatusRow } from "./ProgressStatusRow";
+import {
+  collectProgressUpdates,
+  foldStatuses,
+  parseProgressUpdate,
+  withoutStatusLines,
+  type FoldStatus,
+  type ProgressGroup,
+  type ProgressUpdate,
+} from "../lib/progress-updates";
 import { agentMessageText } from "../lib/agent-message";
 import { NoteBubble } from "./NoteBubble";
 import { ToolSection, TurnBlock, useTurnActivityPrefs } from "./TurnBlock";
@@ -19,6 +40,7 @@ import {
   turnTouchedFiles,
   TurnFooter,
   TURN_FOOTER_LIFT,
+  ANSWER_ROW,
   type TouchedFile,
 } from "./TurnFooter";
 import {
@@ -32,15 +54,23 @@ import {
   type OptimisticTranscriptEntry,
 } from "../lib/transcript-state";
 import { collectWrittenAssets } from "../lib/open-asset";
-import { classifyEntry } from "@tellahq/opensession-protocol/notices";
-import { CheckBackBlock, ReviewLoopBlock } from "./ReviewLoopBlock";
+import {
+  automatedTriggerDetail,
+  automatedTriggerTitle,
+  classifyEntry,
+} from "@tellahq/opensession-protocol/notices";
+import {
+  CheckBackBlock,
+  ReviewLoopBlock,
+  WorkFoldBlock,
+} from "./ReviewLoopBlock";
 import type { ReviewLoopResult } from "../lib/review-loop";
 import type { ReviewSettledOutcome } from "@tellahq/opensession-protocol/notices";
 import {
   ShippedChangeComposer,
   type ShippedChangeComposerProps,
 } from "./ShippedChangeComposer";
-import { SessionContextSlot } from "./SessionContextSlot";
+import { HistoryLoadingSlot } from "./HistoryLoadingSlot";
 import {
   transcriptRangesContainPayload,
   visibleTranscriptHydrationDemand,
@@ -54,21 +84,39 @@ import {
 } from "../lib/thinking-messages-pref";
 
 type RenderBlock =
-  | { kind: "entry"; entry: TranscriptEntry; reasoning?: boolean }
-  | { kind: "turn"; items: TranscriptEntry[]; expandWhileRunning: boolean }
+  | {
+      kind: "entry";
+      entry: TranscriptEntry;
+      reasoning?: boolean;
+      /** On a status row: the check-back work it reports on, folded under it
+       *  instead of drawn as its own "Checked back" row. */
+      checkBack?: LoopBlock;
+    }
+  | {
+      kind: "turn";
+      items: TranscriptEntry[];
+      expandWhileRunning: boolean;
+    }
   | {
       kind: "footer";
       entry: TranscriptEntry;
-      durationMs: number;
+      /** How long the turn (or folded task) worked, as its fold says. */
+      durationMs: number | null;
       files: TouchedFile[];
       assets: string[];
     }
   | { kind: "note"; note: CommentThread }
   | {
       kind: "review-loop";
-      /** A review loop, or turns the agent's own waits and scheduled
-       *  check-backs started with no person in between. */
-      variant: "review" | "check-back";
+      /** A review loop, turns the agent's own waits and scheduled
+       *  check-backs started with no person in between, or a whole task that
+       *  reported with status lines and then answered (`foldReportedTasks`). */
+      variant: "review" | "check-back" | "work";
+      /** On a work fold: from the task's first work to its answer. */
+      durationMs?: number;
+      /** On a work fold an automated event started (its first block): the
+       *  event's one-line name, which the row reads instead of "Worked". */
+      trigger?: string;
       blocks: RenderBlock[];
       prNumber: number | null;
       /** Review rounds, or check-back turns. */
@@ -77,8 +125,12 @@ type RenderBlock =
       settled: ReviewSettledOutcome | null;
     };
 
+type LoopBlock = Extract<RenderBlock, { kind: "review-loop" }>;
+
 interface Props {
   entries: TranscriptEntry[];
+  /** Shared across indexed range renderers so status updates reuse one row. */
+  progressUpdates?: ReadonlyMap<string, ProgressGroup | null>;
   /** Just-sent user turns that have not landed durably yet. They participate in
    *  transcript ordering so live tools can never render above their prompt. */
   optimisticEntries?: OptimisticTranscriptEntry[];
@@ -90,6 +142,11 @@ interface Props {
   onFork?: (entryId: string) => void;
   /** Your own sent messages can be reopened in the composer when provided. */
   onEditMessage?: (entry: TranscriptEntry) => void;
+  /** Deletes one of your messages that no run has picked up yet. */
+  onDeletePendingMessage?: (entryId: string) => void;
+  /** Takes one of your messages that no run has picked up yet back into the
+   *  composer. */
+  onEditPendingMessage?: (entryId: string) => void;
   /** Starts a turn that picks the work back up after a run failed. Offered on
    *  the last block only: an older failure has already been moved past, and a
    *  Continue button on it would restart work the session went on to do. */
@@ -153,8 +210,10 @@ type ReviewBlockRole =
 function reviewBlockRole(block: RenderBlock): ReviewBlockRole {
   if (block.kind !== "entry") return { kind: "other" };
   // A background wait's content-free boundary, or a scheduled check-back:
-  // the agent started this turn itself.
-  if (block.entry.turnBoundary) return { kind: "check-back" };
+  // the agent started this turn itself. A nudge to continue only ends the
+  // turn above it: what follows is ordinary work with its own answer.
+  if (block.entry.turnBoundary)
+    return { kind: isNudgeBoundary(block) ? "other" : "check-back" };
   const entry = classifyEntry(block.entry);
   if (entry.notice?.kind === "scheduled-prompt") return { kind: "check-back" };
   if (entry.notice?.kind === "review-handoff") {
@@ -244,6 +303,17 @@ function groupReviewLoops(blocks: RenderBlock[]): RenderBlock[] {
   return grouped;
 }
 
+/** The server told the agent to continue after a turn that had ended. The
+ * boundary is structural only: it keeps that turn's answer out of the work
+ * below it and never renders. */
+function isNudgeBoundary(block: RenderBlock): boolean {
+  return (
+    block.kind === "entry" &&
+    Boolean(block.entry.turnBoundary) &&
+    block.entry.turnBoundaryKind === "nudge"
+  );
+}
+
 /** Whether the check-backs open at `from` go on: another one starts before
  * any human message, review loop or note. */
 function checkBacksContinue(blocks: RenderBlock[], from: number): boolean {
@@ -263,12 +333,17 @@ function checkBacksContinue(blocks: RenderBlock[], from: number): boolean {
  * final answer stays outside as the report; earlier answers fold in once a
  * later check-back proves them interim. Runs after review grouping, so a
  * check-back inside a review loop stays there. */
-function groupCheckBacks(blocks: RenderBlock[]): RenderBlock[] {
+function groupCheckBacks(
+  blocks: RenderBlock[],
+  progressUpdates: ReadonlyMap<string, ProgressGroup | null>,
+): RenderBlock[] {
   const grouped: RenderBlock[] = [];
   for (let i = 0; i < blocks.length; i++) {
     const first = blocks[i]!;
     if (reviewBlockRole(first).kind !== "check-back") {
-      grouped.push(first);
+      // Outside a fold a nudge boundary has done its work by splitting the
+      // turn; inside one, the fold skips it like any other boundary.
+      if (!isNudgeBoundary(first)) grouped.push(first);
       continue;
     }
     const loop: RenderBlock[] = [first];
@@ -288,9 +363,13 @@ function groupCheckBacks(blocks: RenderBlock[]): RenderBlock[] {
       loop.push(next);
       if (role === "check-back") rounds++;
     }
-    // A lone wait boundary has nothing to fold: it is structural only.
+    // A progress-only check-back needs no scheduling notice beside its row.
+    // Keep ordinary standalone notices readable when no status follows them.
     if (loop.length === 1) {
-      if (first.kind === "entry" && !first.entry.turnBoundary)
+      const next = blocks[i + 1];
+      const progress =
+        next?.kind === "entry" && progressUpdates.has(next.entry.id);
+      if (first.kind === "entry" && !first.entry.turnBoundary && !progress)
         grouped.push(first);
       continue;
     }
@@ -304,6 +383,327 @@ function groupCheckBacks(blocks: RenderBlock[]): RenderBlock[] {
     });
   }
   return grouped;
+}
+
+const styles = stylex.create({
+  triggerDetail: {
+    marginInline: "auto",
+    marginBottom: space.s8,
+    display: "flex",
+    width: "100%",
+    maxWidth: geometry.sessionColumn,
+    flexDirection: "column",
+    fontSize: text.meta,
+    fontWeight: weight.regular,
+    lineHeight: leading.box20,
+    color: color.dim,
+  },
+  triggerLink: {
+    width: "fit-content",
+    maxWidth: "100%",
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+    color: {
+      default: color.dim,
+      ":hover": { default: color.dim, [media.hover]: color.fg },
+    },
+    textDecorationLine: {
+      default: "none",
+      ":hover": { default: "none", [media.hover]: "underline" },
+    },
+  },
+  triggerText: { whiteSpace: "pre-wrap", overflowWrap: "break-word" },
+});
+
+/** What an automated event said beyond the title its folded row shows:
+ *  a failed check as a short link to its run, a report as its text. */
+function TriggerDetail({ entry }: { entry: TranscriptEntry }) {
+  const lines = automatedTriggerDetail(entry);
+  if (lines.length === 0) return null;
+  return (
+    <div {...stylex.props(styles.triggerDetail)}>
+      {lines.map((line, i) =>
+        line.url ? (
+          <a
+            key={i}
+            {...stylex.props(styles.triggerLink)}
+            href={line.url}
+            target="_blank"
+            rel="noopener"
+          >
+            {line.text}
+          </a>
+        ) : (
+          <p key={i} {...stylex.props(styles.triggerText)}>
+            {line.text}
+          </p>
+        ),
+      )}
+    </div>
+  );
+}
+
+/** An answer the agent picked back up after that only said where things
+ *  stood ("Pushed; waiting on CI."): one short plain paragraph, no list,
+ *  heading or question. Anything more is for the person to read. */
+function isInterimNote(entry: TranscriptEntry): boolean {
+  const text = entry.content.trim();
+  return (
+    text.length <= 280 && !/\n\s*\n|^\s*(?:[-*+]|\d+\.|#)\s|\?/m.test(text)
+  );
+}
+
+/** A task the agent reported on with status lines, or picked back up on its
+ * own (a wait waking it, its scheduled check-back), and then answered reads as
+ * one message: "Worked for 7m ›" above its last answer. Statuses, check-backs
+ * and short interim notes fold in; an earlier answer with more to it (a list,
+ * a question, a wrap-up) stays visible, with its own row above it. A
+ * check-back that did no work and said nothing in between gets no row: its
+ * answer just follows. Only a settled answer (its footer is down) closes a
+ * task, so a running one keeps its live row. Human messages, notes, notices
+ * and review loops are never folded in, and check-backs inside a review loop
+ * stay with that loop. */
+function foldReportedTasks(
+  blocks: RenderBlock[],
+  progress: ReadonlyMap<string, ProgressGroup | null>,
+): RenderBlock[] {
+  const folded: RenderBlock[] = [];
+  let run: RenderBlock[] = [];
+  let inReview = false;
+  const isStatus = (block: RenderBlock) =>
+    block.kind === "entry" && progress.has(block.entry.id);
+  const isCheckBack = (block: RenderBlock) =>
+    !inReview && reviewBlockRole(block).kind === "check-back";
+  const triggerOf = (block: RenderBlock | undefined) =>
+    block?.kind === "entry" ? automatedTriggerTitle(block.entry) : null;
+  // A nudge to continue is self-started too, so it never ends the task, but
+  // on its own it does not make the answer before it interim.
+  const foldable = (block: RenderBlock) =>
+    block.kind === "turn" ||
+    block.kind === "footer" ||
+    isNudgeBoundary(block) ||
+    (block.kind === "entry" &&
+      (block.entry.type === "assistant" ||
+        reviewBlockRole(block).kind === "check-back"));
+  // Whether the agent picks the task back up after `from` on its own.
+  const pickedBackUp = (from: number) => {
+    for (let j = from; j < blocks.length && foldable(blocks[j]!); j++)
+      if (isCheckBack(blocks[j]!)) return true;
+    return false;
+  };
+  for (let i = 0; i < blocks.length; i++) {
+    const block = blocks[i]!;
+    const next = blocks[i + 1];
+    const role = reviewBlockRole(block).kind;
+    // Read before this block updates it: a settle notice that closes a loop
+    // stays with that loop, one outside any loop is an event of its own.
+    const event = !inReview && triggerOf(block);
+    if (role === "handoff") inReview = true;
+    else if (role === "settled" || role === "user-message") inReview = false;
+    const answer =
+      block.kind === "entry" &&
+      block.entry.type === "assistant" &&
+      !isStatus(block) &&
+      next?.kind === "footer" &&
+      next.entry.id === block.entry.id;
+    // An automated event (a GitHub notice, a worker's report) opens a task
+    // of its own: the event, its work and any interim answers fold into one
+    // row named by the event, above the answer.
+    if (event) {
+      folded.push(...run);
+      run = [block];
+      continue;
+    }
+    const trigger =
+      triggerOf(run[0]) && run.some((inner) => inner.kind === "turn")
+        ? triggerOf(run[0])!
+        : undefined;
+    // An interim note folds into the task the agent goes on with.
+    if (answer && pickedBackUp(i + 2) && isInterimNote(block.entry)) {
+      run.push(block, next);
+      i++;
+      continue;
+    }
+    if (answer) {
+      const said = run.some(
+        (inner) =>
+          inner.kind === "turn" ||
+          (inner.kind === "entry" && inner.entry.type === "assistant"),
+      );
+      if (!trigger && !run.some(isStatus) && !(said && run.some(isCheckBack))) {
+        // Nothing to fold: plain work keeps its own turn row, and a lone
+        // wake boundary renders nothing (groupCheckBacks drops it).
+        folded.push(...run, block, next);
+        run = [];
+        i++;
+        continue;
+      }
+      const first = run.flatMap(renderBlockEntries)[0];
+      const durationMs = first
+        ? Date.parse(block.entry.timestamp) - Date.parse(first.timestamp)
+        : undefined;
+      folded.push({
+        kind: "review-loop",
+        variant: "work",
+        trigger,
+        blocks: run,
+        prNumber: null,
+        rounds: 0,
+        settled: null,
+        durationMs,
+      });
+      // The answer's row gives the same number as the fold above it.
+      folded.push(
+        block,
+        durationMs === undefined ? next : { ...next, durationMs },
+      );
+      run = [];
+      i++;
+      continue;
+    }
+    // An automated event handled with nothing left for the person gets a
+    // one-line status answer ("✓ **Merge conflicts**: Resolved"). The event
+    // and its work then fold under that status row (projectProgressBlocks),
+    // so the whole thing is one line.
+    if (
+      trigger &&
+      block.kind === "entry" &&
+      progress.get(block.entry.id) &&
+      !pickedBackUp(i + 1)
+    ) {
+      const first = run.flatMap(renderBlockEntries)[0];
+      folded.push({
+        kind: "review-loop",
+        variant: "work",
+        trigger,
+        // Interim statuses are the row's own history.
+        blocks: run.filter((inner) => !isStatus(inner)),
+        prNumber: null,
+        rounds: 0,
+        settled: null,
+        durationMs: first
+          ? Date.parse(block.entry.timestamp) - Date.parse(first.timestamp)
+          : undefined,
+      });
+      folded.push(block);
+      run = [];
+      continue;
+    }
+    if (foldable(block)) {
+      run.push(block);
+      continue;
+    }
+    folded.push(...run, block);
+    run = [];
+  }
+  folded.push(...run);
+  return folded;
+}
+
+/** A reply that opens or ends with a status line ("✓ **Header icons**:
+ * Live", a blank line, then prose, or the other way round) shows only its
+ * prose: the prose already says the
+ * outcome, and the bold, green line above it only repeated it. The footer
+ * keeps the original entry, so Copy copies the whole message. */
+// Per entry, so a rerender hands MessageBubble the same entry object and its
+// memo comparator can bail.
+const statusLinesCache = new WeakMap<TranscriptEntry, TranscriptEntry | null>();
+
+function withoutStatusLinesOf(entry: TranscriptEntry) {
+  let cached = statusLinesCache.get(entry);
+  if (cached === undefined) {
+    const rest = withoutStatusLines(entry);
+    cached = rest ? { ...entry, content: rest } : null;
+    statusLinesCache.set(entry, cached);
+  }
+  return cached;
+}
+
+function dropStatusLines(blocks: RenderBlock[]): RenderBlock[] {
+  let dropped: RenderBlock[] | null = null;
+  for (const [i, block] of blocks.entries()) {
+    if (block.kind !== "entry" || block.entry.type !== "assistant") continue;
+    const entry = withoutStatusLinesOf(block.entry);
+    if (!entry) continue;
+    dropped ??= [...blocks];
+    dropped[i] = { ...block, entry };
+  }
+  return dropped ?? blocks;
+}
+
+/** One status row per task. Status messages leave their folds; the check-back
+ * fold that holds or leads straight to the row's latest update folds under
+ * that row instead of drawing its own "Checked back" line beside it. Review
+ * loops stay intact. */
+function projectProgressBlocks(
+  blocks: RenderBlock[],
+  progress: ReadonlyMap<string, ProgressGroup | null>,
+): RenderBlock[] {
+  if (!progress.size) return blocks;
+  const isProgress = (block: RenderBlock) =>
+    block.kind === "entry" && progress.has(block.entry.id);
+  const isOwner = (block: RenderBlock) =>
+    block.kind === "entry" && Boolean(progress.get(block.entry.id));
+  const projected: RenderBlock[] = [];
+  let pending: LoopBlock | null = null;
+  const flush = () => {
+    if (pending) projected.push(pending);
+    pending = null;
+  };
+  for (const [index, block] of blocks.entries()) {
+    if (isProgress(block)) {
+      if (!isOwner(block) || block.kind !== "entry") continue;
+      projected.push(pending ? { ...block, checkBack: pending } : block);
+      pending = null;
+      continue;
+    }
+    flush();
+    // An automated event's work, answered by a status: that row's work.
+    if (
+      block.kind === "review-loop" &&
+      block.trigger &&
+      blocks[index + 1] &&
+      isOwner(blocks[index + 1]!)
+    ) {
+      pending = block;
+      continue;
+    }
+    if (block.kind !== "review-loop" || block.variant === "work") {
+      projected.push(block);
+      continue;
+    }
+    const work = block.blocks.filter((inner) => !isProgress(inner));
+    // A fold with no status inside is left exactly as it was.
+    const hasWork =
+      work.length === block.blocks.length ||
+      block.variant === "review" ||
+      work.some(
+        (inner) =>
+          inner.kind !== "entry" ||
+          (!inner.entry.turnBoundary &&
+            reviewBlockRole(inner).kind !== "check-back"),
+      );
+    const loop: LoopBlock | null = hasWork ? { ...block, blocks: work } : null;
+    const owner = block.blocks.find(isOwner);
+    if (block.variant === "check-back" && owner?.kind === "entry") {
+      projected.push({ ...owner, checkBack: loop ?? undefined });
+      continue;
+    }
+    if (block.variant === "review") {
+      if (loop) projected.push(loop);
+      if (owner) projected.push(owner);
+      continue;
+    }
+    // A check-back fold right above the row's latest update is that row's work.
+    const next = blocks
+      .slice(index + 1)
+      .find((candidate) => !isProgress(candidate) || isOwner(candidate));
+    if (loop && next && isOwner(next)) pending = loop;
+    else if (loop) projected.push(loop);
+  }
+  flush();
+  return projected;
 }
 
 function mergedNoticePrNumber(entry: TranscriptEntry): number | null {
@@ -352,6 +752,8 @@ const TOP_APPROACH_ENTRY_BUDGET = 200;
 
 function renderBlockEntries(block: RenderBlock): TranscriptEntry[] {
   if (block.kind === "turn") return block.items;
+  if (block.kind === "entry" && block.checkBack)
+    return [...renderBlockEntries(block.checkBack), block.entry];
   if (block.kind === "entry" || block.kind === "footer") return [block.entry];
   if (block.kind === "review-loop")
     return block.blocks.flatMap(renderBlockEntries);
@@ -366,9 +768,14 @@ function renderBlockKey(
   if (block.kind === "turn") return turnMountKey(block.items, turnMountScope);
   if (block.kind === "note") return `note:${block.note.id}`;
   if (block.kind === "footer") return `${block.entry.id}:footer`;
+  // A status row that took in a fold keeps the fold's key, so the row turns
+  // into the status in place instead of remounting.
+  if (block.kind === "entry" && block.checkBack)
+    return renderBlockKey(block.checkBack, index, turnMountScope);
   if (block.kind === "review-loop") {
     const first = renderBlockEntries(block)[0];
-    return `${block.variant === "review" ? "review-loop" : "check-back"}:${first?.id ?? index}`;
+    const prefix = block.variant === "review" ? "review-loop" : block.variant;
+    return `${prefix}:${first?.id ?? index}`;
   }
   return transcriptEntryMountKey(block.entry);
 }
@@ -379,11 +786,20 @@ function renderBlockAnchor(block: RenderBlock, key: string): string {
   return key;
 }
 
-function transcriptMeasureVersion(entries: TranscriptEntry[]): string[] {
-  return entries.map(
-    (entry) =>
-      `${entry.id}:${entry.changeSeq ?? ""}:${entry.content.length}:${entry.contentLength ?? ""}:${entry.images?.length ?? 0}:${entry.videos?.length ?? 0}:${entry.files?.length ?? 0}:${entry.isError ? 1 : 0}`,
-  );
+function transcriptMeasureVersion(
+  entries: TranscriptEntry[],
+  progress?: ReadonlyMap<string, ProgressGroup | null>,
+): string[] {
+  return entries.flatMap((entry) => {
+    const group = progress?.get(entry.id);
+    // Hydrating an earlier owner can hide this range's row without changing
+    // its stored payload. Measure that removal in the same commit as arrival.
+    if (group === null) return [`${entry.id}:progress-hidden`];
+    return (group?.entries ?? [entry]).map(
+      (item) =>
+        `${item.id}:${item.changeSeq ?? ""}:${item.content.length}:${item.contentLength ?? ""}:${item.images?.length ?? 0}:${item.videos?.length ?? 0}:${item.files?.length ?? 0}:${item.isError ? 1 : 0}`,
+    );
+  });
 }
 
 function renderBlockEstimate(block: RenderBlock): number {
@@ -423,15 +839,20 @@ export const TranscriptBlocks = function TranscriptBlocks(props: Props) {
       ),
     [],
   );
-  const renderedProps: Props = { ...props, entries, thinkingMessages };
+  const progressUpdates = collectProgressUpdates(
+    entries,
+    props.transcriptIndex,
+    props.notes?.map((note) => note.ts),
+  );
+  const renderedProps: Props = {
+    ...props,
+    entries,
+    thinkingMessages,
+    progressUpdates,
+  };
   return (
     <>
-      {props.sessionId && (
-        <SessionContextSlot
-          sessionId={props.sessionId}
-          historyLoading={props.historyLoading}
-        />
-      )}
+      <HistoryLoadingSlot historyLoading={props.historyLoading} />
       {props.transcriptIndex ? (
         <IndexedTranscriptBlocks {...renderedProps} />
       ) : (
@@ -446,6 +867,8 @@ const LoadedTranscriptBlocks = function LoadedTranscriptBlocks({
   live,
   onFork,
   onEditMessage,
+  onDeletePendingMessage,
+  onEditPendingMessage,
   onContinue,
   onOpenSubagent,
   owner,
@@ -465,6 +888,7 @@ const LoadedTranscriptBlocks = function LoadedTranscriptBlocks({
   onLayout,
   thinkingMessages = getThinkingMessagesPref(),
   sharedToolResults,
+  progressUpdates = new Map(),
 }: Props) {
   // Top level only (nested per-range instances pass virtualize={false} and are
   // suppressed): without an outline every block renders real content, so the
@@ -517,13 +941,22 @@ const LoadedTranscriptBlocks = function LoadedTranscriptBlocks({
     // A message sent mid-turn reaches the model between steps, so its answer
     // is followed by more work and would otherwise fold away as narration.
     // Keep that first reply beside the message it answers.
+    // Only a reply before any tool call answers the message (the prompt asks
+    // for exactly that). Text after a few steps is progress narration, and
+    // pulling it out split one run into two "Worked for" folds.
     const reply = turnAnswersSteer
       ? turn.findIndex(
-          (entry) => entry.type === "assistant" && !entry.isReasoning,
+          (entry) =>
+            entry.type === "tool_use" ||
+            (entry.type === "assistant" && !entry.isReasoning),
         )
       : -1;
     turnAnswersSteer = false;
-    if (reply >= 0 && reply < turn.length - 1) {
+    if (
+      reply >= 0 &&
+      reply < turn.length - 1 &&
+      turn[reply]!.type !== "tool_use"
+    ) {
       const before = arrangeThinkingMessages(
         turn.slice(0, reply),
         thinkingMessages,
@@ -575,13 +1008,19 @@ const LoadedTranscriptBlocks = function LoadedTranscriptBlocks({
     if (final) blocks.push({ kind: "entry", entry: final });
     // Quiet actions under the settled answer, the files the turn wrote, and
     // scratch files that have no other direct route from the transcript.
-    if (final && !(live && trailing)) {
+    if (final && !(live && trailing) && !progressUpdates.has(final.id)) {
       blocks.push({
         kind: "footer",
         entry: final,
+        // Always on the answer's row, so a run of answers the agent wrote
+        // on its own reads apart by how long each took. The fold's own
+        // number when there is one, so the two agree; foldReportedTasks
+        // widens it to the whole task when it folds one.
         durationMs:
-          new Date(final.timestamp).getTime() -
-          new Date(start.timestamp).getTime(),
+          work.length > 0
+            ? (workSpan(work, toolResults)?.ms ?? null)
+            : new Date(final.timestamp).getTime() -
+              new Date(start.timestamp).getTime(),
         files: turnTouchedFiles(turn),
         assets: collectWrittenAssets(turn),
       });
@@ -592,9 +1031,8 @@ const LoadedTranscriptBlocks = function LoadedTranscriptBlocks({
     if (entry.type === "tool_result") {
       continue; // rendered inside turn blocks via toolResults
     } else if (
-      agentMessageText(entry) !== null ||
-      entry.type === "assistant" ||
-      entry.type === "tool_use"
+      isWorkEntry(entry) ||
+      compactsMidTurn(turn, renderedEntries, index, Boolean(live))
     ) {
       turn.push(entry);
     } else {
@@ -634,7 +1072,15 @@ const LoadedTranscriptBlocks = function LoadedTranscriptBlocks({
       at++;
     }
   }
-  const groupedBlocks = groupCheckBacks(groupReviewLoops(blocks));
+  const groupedBlocks = dropStatusLines(
+    projectProgressBlocks(
+      groupCheckBacks(
+        groupReviewLoops(foldReportedTasks(blocks, progressUpdates)),
+        progressUpdates,
+      ),
+      progressUpdates,
+    ),
+  );
   const isConversationBoundary = (block: RenderBlock) =>
     block.kind === "entry" &&
     (block.entry.type === "user" || block.entry.type === "system");
@@ -647,9 +1093,16 @@ const LoadedTranscriptBlocks = function LoadedTranscriptBlocks({
         ),
       )
     : -1;
+  // Work before a settled answer (its footer) or a fold of turns the agent
+  // started itself belongs to a finished turn, even with no message between.
   const liveTurnBoundary = (
     runningWork >= 0 ? groupedBlocks.slice(0, runningWork) : groupedBlocks
-  ).findLastIndex(isConversationBoundary);
+  ).findLastIndex(
+    (block) =>
+      isConversationBoundary(block) ||
+      block.kind === "footer" ||
+      block.kind === "review-loop",
+  );
   const lastReviewLoop = groupedBlocks.findLastIndex(
     (block) => block.kind === "review-loop" && block.variant === "review",
   );
@@ -663,6 +1116,111 @@ const LoadedTranscriptBlocks = function LoadedTranscriptBlocks({
       .slice(lastReviewLoop + 1)
       .some((block) => reviewBlockRole(block).kind === "user-message");
 
+  const renderLoopChildren = (block: LoopBlock, isLive: boolean) => {
+    const statuses = loopFoldStatuses(block.blocks, progressUpdates, isLive);
+    return block.blocks.map((inner, innerIndex) => {
+      const innerKey = renderBlockKey(inner, innerIndex, turnMountScope);
+      const status =
+        inner.kind === "entry" ? statuses.get(inner.entry.id) : undefined;
+      return (
+        <React.Fragment key={innerKey}>
+          {inner.kind === "turn" ? (
+            <ReviewTurnSteps
+              items={inner.items}
+              statuses={statuses}
+              toolResults={toolResults}
+              live={Boolean(isLive && innerIndex === block.blocks.length - 1)}
+              owner={owner}
+              sessionId={sessionId}
+              onOpenSubagent={onOpenSubagent}
+            />
+          ) : inner.kind === "footer" ? (
+            <TurnFooter
+              className={TURN_FOOTER_LIFT}
+              entry={inner.entry}
+              durationMs={inner.durationMs}
+              files={inner.files}
+              assets={inner.assets}
+              onFork={onFork}
+            />
+          ) : status !== undefined ? (
+            status && <ProgressStatusLine status={status} />
+          ) : block.trigger && innerIndex === 0 && inner.kind === "entry" ? (
+            // The row already names the event; open, the fold adds only what
+            // it said beyond that, a short line each.
+            <TriggerDetail entry={inner.entry} />
+          ) : inner.kind === "entry" &&
+            !inner.entry.turnBoundary &&
+            reviewBlockRole(inner).kind !== "handoff" ? (
+            <MessageBubble
+              entry={inner.entry}
+              toolResult={
+                inner.entry.toolUseId
+                  ? toolResults.get(inner.entry.toolUseId)
+                  : undefined
+              }
+              enter={
+                optimisticEntryIds.has(inner.entry.id) ||
+                Boolean(
+                  isLive &&
+                  innerIndex === block.blocks.length - 1 &&
+                  inner.entry.type !== "user",
+                )
+              }
+              reasoning={inner.reasoning}
+              pendingDelivery={pendingDeliveryEntryIds.has(inner.entry.id)}
+              owner={owner}
+              sessionId={sessionId}
+              onEdit={
+                optimisticEntryIds.has(inner.entry.id)
+                  ? undefined
+                  : onEditMessage
+              }
+              optimistic={optimisticEntryIds.has(inner.entry.id)}
+              onDeletePending={
+                optimisticEntryIds.has(inner.entry.id)
+                  ? undefined
+                  : onDeletePendingMessage
+              }
+              onEditPending={onEditPendingMessage}
+              // Between the fold's flush tool rows an answer spaces like
+              // narration. One with its footer under it keeps the turn's
+              // margin, which the lifted footer sits in.
+              step={block.blocks[innerIndex + 1]?.kind !== "footer"}
+            />
+          ) : null}
+        </React.Fragment>
+      );
+    });
+  };
+
+  // A fold is live until a person speaks after it.
+  const isLoopLive = (i: number) =>
+    Boolean(
+      live &&
+      !groupedBlocks
+        .slice(i + 1)
+        .some(
+          (candidate) => reviewBlockRole(candidate).kind === "user-message",
+        ),
+    );
+  // A check-back fold is running only while it is the live tail: its own
+  // final answer and footer may follow, nothing else.
+  const isCheckBackTail = (i: number) =>
+    groupedBlocks
+      .slice(i + 1)
+      .every(
+        (candidate) =>
+          candidate.kind === "footer" ||
+          (candidate.kind === "entry" && candidate.entry.type === "assistant"),
+      );
+
+  // A turn's closing hairline divides its work from what follows. A footer
+  // is the turn's own summary row, not something to divide from.
+  const lastContentBlock = groupedBlocks.findLastIndex(
+    (block) => block.kind !== "footer",
+  );
+
   const virtualItems: VirtualTranscriptItem[] = groupedBlocks.map(
     (block, i) => {
       const key = renderBlockKey(block, i, turnMountScope);
@@ -670,90 +1228,30 @@ const LoadedTranscriptBlocks = function LoadedTranscriptBlocks({
       if (block.kind === "review-loop") {
         // Final assistant output deliberately sits outside the review disclosure.
         // It does not make the loop historical while that same turn is live.
-        const isLive = Boolean(
-          live &&
-          !groupedBlocks
-            .slice(i + 1)
-            .some(
-              (candidate) => reviewBlockRole(candidate).kind === "user-message",
-            ),
-        );
-        // A check-back fold is running only while it is the live tail: its
-        // own final answer and footer may follow, nothing else.
-        const checkBackIsTail = groupedBlocks
-          .slice(i + 1)
-          .every(
-            (candidate) =>
-              candidate.kind === "footer" ||
-              (candidate.kind === "entry" &&
-                candidate.entry.type === "assistant"),
-          );
-        const loopChildren = block.blocks.map((inner, innerIndex) => {
-          const innerKey = renderBlockKey(inner, innerIndex, turnMountScope);
-          return (
-            <React.Fragment key={innerKey}>
-              {inner.kind === "turn" ? (
-                <ReviewTurnSteps
-                  items={inner.items}
-                  toolResults={toolResults}
-                  live={Boolean(
-                    isLive && innerIndex === block.blocks.length - 1,
-                  )}
-                  owner={owner}
-                  sessionId={sessionId}
-                  onOpenSubagent={onOpenSubagent}
-                />
-              ) : inner.kind === "footer" ? (
-                <TurnFooter
-                  className={TURN_FOOTER_LIFT}
-                  entry={inner.entry}
-                  durationMs={inner.durationMs}
-                  files={inner.files}
-                  assets={inner.assets}
-                  onFork={onFork}
-                />
-              ) : inner.kind === "entry" &&
-                !inner.entry.turnBoundary &&
-                reviewBlockRole(inner).kind !== "handoff" ? (
-                <MessageBubble
-                  entry={inner.entry}
-                  toolResult={
-                    inner.entry.toolUseId
-                      ? toolResults.get(inner.entry.toolUseId)
-                      : undefined
-                  }
-                  enter={
-                    optimisticEntryIds.has(inner.entry.id) ||
-                    Boolean(
-                      isLive &&
-                      innerIndex === block.blocks.length - 1 &&
-                      inner.entry.type !== "user",
-                    )
-                  }
-                  reasoning={inner.reasoning}
-                  pendingDelivery={pendingDeliveryEntryIds.has(inner.entry.id)}
-                  owner={owner}
-                  sessionId={sessionId}
-                  onEdit={
-                    optimisticEntryIds.has(inner.entry.id)
-                      ? undefined
-                      : onEditMessage
-                  }
-                  optimistic={optimisticEntryIds.has(inner.entry.id)}
-                />
-              ) : null}
-            </React.Fragment>
-          );
-        });
+        const isLive = block.variant !== "work" && isLoopLive(i);
+        const checkBackIsTail = isCheckBackTail(i);
+        const loopChildren = renderLoopChildren(block, isLive);
         return {
           key,
           anchorId: renderBlockAnchor(block, key),
           entryIds: entriesInBlock.map((entry) => entry.id),
           arrivalAliases: transcriptArrivalAliases(entriesInBlock),
-          measureVersion: transcriptMeasureVersion(entriesInBlock),
+          measureVersion: transcriptMeasureVersion(
+            entriesInBlock,
+            progressUpdates,
+          ),
           estimateSize: renderBlockEstimate(block),
           content:
-            block.variant === "review" ? (
+            block.variant === "work" ? (
+              <WorkFoldBlock
+                durationMs={block.durationMs}
+                trigger={block.trigger}
+                defaultOpen={reviewLoopsOpen}
+                onOpenChange={onReviewLoopOpenChange}
+              >
+                {loopChildren}
+              </WorkFoldBlock>
+            ) : block.variant === "review" ? (
               <ReviewLoopBlock
                 prNumber={block.prNumber}
                 rounds={block.rounds}
@@ -789,49 +1287,82 @@ const LoadedTranscriptBlocks = function LoadedTranscriptBlocks({
         Boolean(live) &&
         (i === groupedBlocks.length - 1 ||
           (block.kind === "turn" && i > liveTurnBoundary));
-      const content =
-        block.kind === "turn" ? (
-          <TurnBlock
-            items={block.items}
-            toolResults={toolResults}
-            live={isLiveTail}
-            expandWhileRunning={block.expandWhileRunning}
-            onOpenSubagent={onOpenSubagent}
-            sessionId={sessionId}
-          />
-        ) : block.kind === "note" ? (
-          <NoteBubble thread={block.note} sessionId={sessionId} />
-        ) : block.kind === "footer" ? (
-          <TurnFooter
-            entry={block.entry}
-            durationMs={block.durationMs}
-            files={block.files}
-            assets={block.assets}
-            onFork={onFork}
-          />
-        ) : (
-          <MessageBubble
-            entry={block.entry}
-            toolResult={
-              block.entry.toolUseId
-                ? toolResults.get(block.entry.toolUseId)
-                : undefined
-            }
-            enter={
-              optimisticEntryIds.has(block.entry.id) ||
-              Boolean(isLiveTail && block.entry.type !== "user")
-            }
-            reasoning={block.reasoning}
-            pendingDelivery={pendingDeliveryEntryIds.has(block.entry.id)}
-            owner={owner}
-            sessionId={sessionId}
-            onEdit={
-              optimisticEntryIds.has(block.entry.id) ? undefined : onEditMessage
-            }
-            optimistic={optimisticEntryIds.has(block.entry.id)}
-            onContinue={i === groupedBlocks.length - 1 ? onContinue : undefined}
-          />
-        );
+      const progress =
+        block.kind === "entry"
+          ? progressUpdates.get(block.entry.id)
+          : undefined;
+      const checkBack = block.kind === "entry" ? block.checkBack : undefined;
+      const content = progress ? (
+        <ProgressStatusRow
+          group={progress}
+          live={
+            checkBack?.variant === "check-back" &&
+            isLoopLive(i) &&
+            isCheckBackTail(i)
+          }
+          meta={
+            checkBack?.trigger && checkBack.durationMs !== undefined
+              ? (formatDuration(checkBack.durationMs) ?? undefined)
+              : undefined
+          }
+          defaultOpen={reviewLoopsOpen}
+          onOpenChange={onReviewLoopOpenChange}
+        >
+          {checkBack &&
+            renderLoopChildren(
+              checkBack,
+              checkBack.variant === "check-back" && isLoopLive(i),
+            )}
+        </ProgressStatusRow>
+      ) : block.kind === "turn" ? (
+        <TurnBlock
+          items={block.items}
+          toolResults={toolResults}
+          live={isLiveTail}
+          expandWhileRunning={block.expandWhileRunning}
+          onOpenSubagent={onOpenSubagent}
+          sessionId={sessionId}
+          last={i === lastContentBlock}
+        />
+      ) : block.kind === "note" ? (
+        <NoteBubble thread={block.note} sessionId={sessionId} />
+      ) : block.kind === "footer" ? (
+        <TurnFooter
+          entry={block.entry}
+          durationMs={block.durationMs}
+          files={block.files}
+          assets={block.assets}
+          onFork={onFork}
+        />
+      ) : (
+        <MessageBubble
+          entry={block.entry}
+          toolResult={
+            block.entry.toolUseId
+              ? toolResults.get(block.entry.toolUseId)
+              : undefined
+          }
+          enter={
+            optimisticEntryIds.has(block.entry.id) ||
+            Boolean(isLiveTail && block.entry.type !== "user")
+          }
+          reasoning={block.reasoning}
+          pendingDelivery={pendingDeliveryEntryIds.has(block.entry.id)}
+          owner={owner}
+          sessionId={sessionId}
+          onEdit={
+            optimisticEntryIds.has(block.entry.id) ? undefined : onEditMessage
+          }
+          optimistic={optimisticEntryIds.has(block.entry.id)}
+          onDeletePending={
+            optimisticEntryIds.has(block.entry.id)
+              ? undefined
+              : onDeletePendingMessage
+          }
+          onEditPending={onEditPendingMessage}
+          onContinue={i === groupedBlocks.length - 1 ? onContinue : undefined}
+        />
+      );
       const showShareAction =
         block.kind === "entry" && shareAfterEntryIds.has(block.entry.id);
       return {
@@ -839,11 +1370,20 @@ const LoadedTranscriptBlocks = function LoadedTranscriptBlocks({
         anchorId: renderBlockAnchor(block, key),
         entryIds: entriesInBlock.map((entry) => entry.id),
         arrivalAliases: transcriptArrivalAliases(entriesInBlock),
-        measureVersion: transcriptMeasureVersion(entriesInBlock),
+        measureVersion: transcriptMeasureVersion(
+          entriesInBlock,
+          progressUpdates,
+        ),
         estimateSize: renderBlockEstimate(block),
         // A footer overlaps the answer above it, so its margin belongs to the
-        // measured wrapper rather than inside the contained row.
-        className: block.kind === "footer" ? TURN_FOOTER_LIFT : undefined,
+        // measured wrapper rather than inside the contained row. The answer's
+        // row marks itself so hovering it shows the footer's actions.
+        className:
+          block.kind === "footer"
+            ? TURN_FOOTER_LIFT
+            : groupedBlocks[i + 1]?.kind === "footer"
+              ? ANSWER_ROW
+              : undefined,
         content: (
           <>
             {content}
@@ -1131,6 +1671,7 @@ function IndexedTranscriptBlocks(props: Props) {
         ),
         measureVersion: transcriptMeasureVersion(
           item.kind === "entry" ? [item.entry] : itemEntries,
+          props.progressUpdates,
         ),
         // A transcript_range may add several payload slices to this existing
         // outline row. That is history becoming available, not a live arrival:
@@ -1209,6 +1750,41 @@ function IndexedTranscriptBlocks(props: Props) {
       }}
     />
   );
+}
+
+/** A step of the agent's own work: what a turn's fold is made of. */
+function isWorkEntry(entry: TranscriptEntry): boolean {
+  return (
+    agentMessageText(entry) !== null ||
+    entry.type === "assistant" ||
+    entry.type === "tool_use"
+  );
+}
+
+/**
+ * Whether the entry at `index` is a context compaction in the middle of a
+ * turn. The engine compacts between steps and carries on with the same work,
+ * so the notice belongs inside the fold, where it happened. Ending the turn
+ * there made one run read as two, each timed from its own half, the first
+ * with no answer under it. A compaction after the turn's answer, before the
+ * next message, still stands between turns.
+ */
+export function compactsMidTurn(
+  turn: readonly TranscriptEntry[],
+  entries: readonly TranscriptEntry[],
+  index: number,
+  live: boolean,
+): boolean {
+  if (entries[index]?.notice?.kind !== "compaction") return false;
+  const last = turn[turn.length - 1];
+  if (!last) return false;
+  for (let i = index + 1; i < entries.length; i++) {
+    const next = entries[i]!;
+    if (next.type !== "tool_result") return isWorkEntry(next);
+  }
+  // Nothing after it yet. A running turn is still working through it, unless
+  // it already ended on what may be its answer.
+  return live && (last.type !== "assistant" || Boolean(last.isReasoning));
 }
 
 /**
@@ -1315,7 +1891,22 @@ function groupIndexedReviewLoops(
       grouped.push(atom);
       continue;
     }
-    const loop: IndexedTimelineAtom[] = [atom];
+    // A check-back continues the task above it, whether a person asked for
+    // it or an automated event (a GitHub notice, a worker's report) started
+    // it: that range joins the group, so a task that ends in an answer folds
+    // its first work and its check-backs into one row (`foldReportedTasks`),
+    // as the loaded path does, instead of a fold for the last wake alone.
+    const request = grouped.at(-1);
+    const head =
+      atom.range.headRole === "check_back" &&
+      request?.kind === "range" &&
+      (request.range.headRole === "user" ||
+        request.range.headRole === "notice" ||
+        request.range.headRole === "agent_message")
+        ? grouped.pop()!
+        : null;
+    const loop: IndexedTimelineAtom[] =
+      head?.kind === "range" ? [head, atom] : [atom];
     let rounds = atom.range.reviewRounds;
     let prNumber = atom.range.reviewPrNumber;
     while (index + 1 < atoms.length) {
@@ -1336,7 +1927,7 @@ function groupIndexedReviewLoops(
       ),
       rounds,
       prNumber,
-      timestampMs: atom.timestampMs,
+      timestampMs: loop[0]!.timestampMs,
     });
   }
   return grouped;
@@ -1396,8 +1987,58 @@ function indexedItemEstimate(item: IndexedTimelineItem): number {
 
 /** Review work uses the same grouped step rows as a normal turn, without
  * introducing another outer worker disclosure inside the review loop. */
+/**
+ * Every status a loop's fold shows, by entry id. A turn's own narration
+ * counts too: the "✓ CI: All checks passed" an agent posts mid-turn closes
+ * the wait it reports on, where it used to stand as a full message bubble.
+ */
+function loopFoldStatuses(
+  blocks: RenderBlock[],
+  progressUpdates: ReadonlyMap<string, ProgressGroup | null>,
+  live: boolean,
+): Map<string, FoldStatus | null> {
+  const steps: Array<{
+    id: string;
+    at: string;
+    update: ProgressUpdate | null;
+  }> = [];
+  for (const inner of blocks) {
+    if (inner.kind === "turn") {
+      for (const entry of inner.items)
+        steps.push({
+          id: entry.id,
+          at: entry.timestamp,
+          update:
+            entry.type === "assistant" ? parseProgressUpdate(entry) : null,
+        });
+      continue;
+    }
+    const first = renderBlockEntries(inner)[0];
+    steps.push({
+      id: first?.id ?? "",
+      at: first?.timestamp ?? "",
+      update:
+        inner.kind === "entry" && progressUpdates.has(inner.entry.id)
+          ? parseProgressUpdate(inner.entry)
+          : null,
+    });
+  }
+  const byId = new Map<string, FoldStatus | null>();
+  // Most folds carry no status at all. Do not parse their timestamps.
+  if (!steps.some((step) => step.update)) return byId;
+  foldStatuses(
+    steps.map((step) => step.update),
+    (index) => Date.parse(steps[index]!.at),
+    live,
+  ).forEach((status, index) => {
+    if (status !== undefined) byId.set(steps[index]!.id, status);
+  });
+  return byId;
+}
+
 function ReviewTurnSteps({
   items,
+  statuses,
   toolResults,
   live,
   owner,
@@ -1405,6 +2046,8 @@ function ReviewTurnSteps({
   onOpenSubagent,
 }: {
   items: TranscriptEntry[];
+  /** The fold's status steps (`loopFoldStatuses`); null hides one. */
+  statuses: ReadonlyMap<string, FoldStatus | null>;
   toolResults: Map<string, TranscriptEntry>;
   live: boolean;
   owner?: string;
@@ -1417,9 +2060,14 @@ function ReviewTurnSteps({
   const sections: Array<
     | { kind: "tools"; items: TranscriptEntry[] }
     | { kind: "message"; entry: TranscriptEntry }
+    | { kind: "status"; id: string; status: FoldStatus }
   > = [];
   for (const entry of items) {
-    if (entry.type === "tool_use" && agentMessageText(entry) === null) {
+    const status = statuses.get(entry.id);
+    if (status !== undefined) {
+      // A folded update leaves no gap: the calls either side join one run.
+      if (status) sections.push({ kind: "status", id: entry.id, status });
+    } else if (entry.type === "tool_use" && agentMessageText(entry) === null) {
       const last = sections[sections.length - 1];
       if (last?.kind === "tools") last.items.push(entry);
       else sections.push({ kind: "tools", items: [entry] });
@@ -1429,7 +2077,9 @@ function ReviewTurnSteps({
   }
 
   return sections.map((section) =>
-    section.kind === "tools" ? (
+    section.kind === "status" ? (
+      <ProgressStatusLine key={section.id} status={section.status} />
+    ) : section.kind === "tools" ? (
       <ToolSection
         key={section.items[0].id}
         items={section.items}
@@ -1452,6 +2102,7 @@ function ReviewTurnSteps({
         reasoning={isLegacyReasoningHeading(section.entry.content)}
         owner={owner}
         sessionId={sessionId}
+        step
       />
     ),
   );

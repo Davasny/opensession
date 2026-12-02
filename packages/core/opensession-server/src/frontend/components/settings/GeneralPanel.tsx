@@ -12,28 +12,41 @@ import { PRODUCT_NAME } from "../../lib/brand";
 import { pngFromImageFile, pngFromImageUrl } from "../../lib/icon-image";
 import { REPO_TILE_INK, repoColor, repoIconFill } from "../../lib/repo-colors";
 import { errorMessage } from "../../lib/error-message";
-import { cn } from "../../ui/cn";
-import { OverlayAction } from "../../ui/overlay-action";
-import { Field } from "../../ui/input";
+import { Field, Input } from "../../ui/input";
 import {
   SettingCard,
-  SettingCardSkeleton,
   SettingRow,
   SettingRowControl,
   SettingRowDescription,
   SettingRowText,
   SettingRowTitle,
+  SettingsGroupLabel,
   SettingsHeader,
   SettingsHint,
   SettingsPanel,
-  settingsInputClass,
 } from "../../ui/settings";
 import { toast } from "../../ui/toast";
 import { InlineAlert } from "../../ui/state";
-import { IconArrowUpToLine, IconTrash } from "../icons";
 import { IdentityRows } from "../SetupIdentity";
-
-const NAME_INPUT_CLASS = cn(settingsInputClass, "w-[220px] max-w-full");
+import { PictureEditor } from "./PictureEditor";
+import { useSetupStatus } from "../../hooks/useSetupStatus";
+import { shouldReloadAfterGithubAuthEnabled } from "../../lib/github-app-setup";
+import { Segmented, SegmentedOption } from "../../ui/segmented";
+import { setupRequest, type SetupGithub } from "../setup-shared";
+import { SetupRestart } from "../SetupRestart";
+import { DefaultRepoRow, SharedCheckoutSetting } from "./ReposPanel";
+import * as stylex from "@stylexjs/stylex";
+import {
+  color,
+  controlHeight,
+  geometry,
+  leading,
+  media,
+  space,
+  text,
+  tint,
+} from "../../ui/tokens.stylex";
+import { settingsMedia, settingsSize } from "../../lib/settings.stylex";
 
 /**
  * The organization's name and mark.
@@ -59,7 +72,6 @@ export function OrganizationProfileSection({
   const [busy, setBusy] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [iconFailed, setIconFailed] = useState(false);
-  const fileInput = React.useRef<HTMLInputElement>(null);
   // One attempt per mount: a failed lookup must not retry on every render, and
   // a successful one must not fight the operator's own edits.
   const prefilled = React.useRef(false);
@@ -180,77 +192,34 @@ export function OrganizationProfileSection({
   ).toUpperCase();
   const showIcon = !!settings?.organizationIconUrl && !iconFailed;
   const fallbackColor = repoColor(settings?.organizationName || "organization");
+  // Until the settings arrive the card is drawn as it will be, its controls
+  // disabled: a two-row skeleton stood in for four rows whose fields wrap
+  // under their titles on a phone, so Sign-in and everything below it fell
+  // by a third of the screen when the card landed.
+  const locked = busy || !settings;
   const iconEditor = (
-    <div className="group/overlay-action relative flex shrink-0 flex-col items-center gap-1.5">
-      <button
-        type="button"
-        disabled={busy}
-        onClick={() => fileInput.current?.click()}
-        aria-label={
-          showIcon ? "Change organization icon" : "Upload organization icon"
-        }
-        className={cn(
-          "focus-ring group/upload relative flex shrink-0 items-center justify-center overflow-hidden rounded-lg text-section-title font-semibold outline outline-1 outline-divider disabled:pointer-events-none",
-          onboarding ? "size-16" : "size-14",
-        )}
-        style={
-          showIcon
-            ? undefined
-            : {
-                backgroundImage: repoIconFill(fallbackColor),
-                color: REPO_TILE_INK,
-              }
-        }
-      >
-        {showIcon ? (
-          <img
-            src={settings?.organizationIconUrl || undefined}
-            alt=""
-            className="size-full object-cover"
-            onError={() => setIconFailed(true)}
-          />
-        ) : (
-          initials
-        )}
-        <span className="pointer-events-none absolute inset-0 grid place-items-center rounded-[inherit] bg-black/50 text-white opacity-0 transition-opacity duration-150 group-hover/upload:opacity-100 group-focus-visible/upload:opacity-100">
-          <IconArrowUpToLine size={20} />
-        </span>
-      </button>
-      {settings?.organizationIconUrl && (
-        <OverlayAction
-          icon={<IconTrash className="text-red" size={20} />}
-          disabled={busy}
-          onClick={removeIcon}
-          aria-label="Remove organization icon"
-          title="Remove icon"
-          className="phone:pointer-events-auto! phone:opacity-100!"
-        />
-      )}
-      <input
-        ref={fileInput}
-        type="file"
-        disabled={busy}
-        accept="image/*"
-        className="hidden"
-        onChange={(event) => {
-          const file = event.target.files?.[0];
-          event.target.value = "";
-          if (file) void upload(file);
-        }}
-      />
-    </div>
+    <PictureEditor
+      src={showIcon ? settings?.organizationIconUrl || null : null}
+      fallback={initials}
+      fallbackStyle={{
+        backgroundImage: repoIconFill(fallbackColor),
+        color: REPO_TILE_INK,
+      }}
+      noun="organization icon"
+      removable={!!settings?.organizationIconUrl}
+      busy={locked}
+      large={onboarding}
+      onPick={(file) => void upload(file)}
+      onRemove={removeIcon}
+      onImageError={() => setIconFailed(true)}
+    />
   );
   const organizationNameInput = (
-    <input
-      className={cn(
-        NAME_INPUT_CLASS,
-        onboarding && "h-12! min-h-12! w-full! px-3.5! text-base!",
-      )}
-      // data-setup-field: FirstMile promotes this to the large field step.
-      data-setup-field="org-name"
+    <Input
+      xstyle={[styles.nameInput, onboarding && styles.nameInputWide]}
       value={draft}
       maxLength={80}
-      disabled={busy}
+      disabled={locked}
       onChange={(event) => setDraft(event.target.value)}
       onBlur={() => void commitName()}
       onKeyDown={(event) => {
@@ -266,21 +235,19 @@ export function OrganizationProfileSection({
     <>
       {loadError && !settings ? (
         <InlineAlert onRetry={() => void load()}>{loadError}</InlineAlert>
-      ) : settings ? (
+      ) : (
         <>
-          <SettingCard
-            className={
-              onboarding
-                ? "mx-auto max-w-[560px] bg-[color-mix(in_srgb,var(--popup-surface)_76%,transparent)]!"
-                : undefined
-            }
-          >
+          <SettingCard xstyle={onboarding ? styles.onboardingCard : null}>
             {onboarding ? (
-              <div className="p-6 phone:p-5">
-                <div className="flex justify-center py-4">{iconEditor}</div>
-                <div className="mx-auto mt-5 grid w-full max-w-[400px] grid-cols-1 gap-4">
+              <div {...stylex.props(styles.onboardingBody)}>
+                <div {...stylex.props(styles.onboardingIcon)}>{iconEditor}</div>
+                <div {...stylex.props(styles.onboardingFields)}>
                   <Field
-                    label={<span className="text-fg">Organization name</span>}
+                    label={
+                      <span {...stylex.props(styles.fieldLabel)}>
+                        Organization name
+                      </span>
+                    }
                   >
                     {organizationNameInput}
                   </Field>
@@ -289,15 +256,14 @@ export function OrganizationProfileSection({
               </div>
             ) : (
               <>
-                <SettingRow className="items-center">
+                <SettingRow>
                   <SettingRowText>
-                    <SettingRowTitle>Upload icon</SettingRowTitle>
+                    <SettingRowTitle>Icon</SettingRowTitle>
                     <SettingRowDescription>
-                      Also the browser tab icon and the installed web app icon
-                      on your Home Screen.
+                      Also the app and browser tab icon.
                     </SettingRowDescription>
                   </SettingRowText>
-                  <SettingRowControl className="flex flex-wrap items-center justify-end gap-2">
+                  <SettingRowControl xstyle={styles.iconControl}>
                     {iconEditor}
                   </SettingRowControl>
                 </SettingRow>
@@ -311,26 +277,167 @@ export function OrganizationProfileSection({
               </>
             )}
           </SettingCard>
-          {!onboarding && (
-            <SettingsHint>
-              Shared by everyone in this organization. Clearing the name
-              restores the product name. On iOS, remove and re-add the web app
-              from Safari’s Share menu to update its Home Screen icon.
-            </SettingsHint>
-          )}
         </>
-      ) : (
-        <SettingCardSkeleton rows={2} label="Loading organization settings" />
       )}
     </>
+  );
+}
+
+/** Who can sign in: nobody (the server is reached privately) or anyone with
+ *  GitHub. Saving may need a restart, which SetupRestart offers in place. */
+function SignInSection() {
+  const setup = useSetupStatus();
+  const { status, failed } = setup;
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const github = status?.github;
+
+  async function select(provider: string) {
+    if (!github) return;
+    const enabled = provider === "github";
+    if (saving || enabled === github.userPrAuth) return;
+    setSaving(true);
+    setError(null);
+    await setupRequest<{ github: SetupGithub; restartRequired: boolean }>(
+      "/api/setup/github",
+      { method: "PUT", json: { userPrAuth: enabled } },
+    )
+      .then((body) => {
+        toast(`GitHub sign-in ${enabled ? "on" : "off"}`);
+        setup.applyGithub(body.github, body.restartRequired === true);
+        if (
+          shouldReloadAfterGithubAuthEnabled(
+            github.userPrAuth,
+            body.github.userPrAuth,
+          )
+        )
+          window.location.reload();
+      })
+      .catch((cause) => {
+        const message = errorMessage(cause, "Could not update sign-in");
+        setError(message);
+        toast(message, { variant: "error" });
+      });
+    setSaving(false);
+  }
+
+  return (
+    <div {...stylex.props(styles.signIn)}>
+      <SettingsGroupLabel>Sign-in</SettingsGroupLabel>
+      {/* While it loads, the row as it will be with nothing pressed: the
+          one-line skeleton was shorter than the row, whose switch wraps
+          under its words on a phone. */}
+      {!github && failed ? (
+        <InlineAlert>Couldn&rsquo;t load sign-in settings.</InlineAlert>
+      ) : (
+        <SettingCard>
+          <SettingRow>
+            <SettingRowText>
+              <SettingRowTitle>Sign in with</SettingRowTitle>
+              <SettingRowDescription>
+                {error ||
+                  "With GitHub, anyone who can reach this server can join."}
+              </SettingRowDescription>
+            </SettingRowText>
+            <SettingRowControl>
+              <Segmented
+                label="Sign in with"
+                value={github ? (github.userPrAuth ? "github" : "none") : null}
+                onValueChange={(value) => void select(value)}
+              >
+                <SegmentedOption
+                  value="none"
+                  disabled={saving || !github}
+                  xstyle={styles.signInOption}
+                >
+                  None
+                </SegmentedOption>
+                <SegmentedOption
+                  value="github"
+                  disabled={saving || !github}
+                  xstyle={styles.signInOption}
+                >
+                  GitHub
+                </SegmentedOption>
+              </Segmented>
+            </SettingRowControl>
+          </SettingRow>
+        </SettingCard>
+      )}
+      <SetupRestart setup={setup} />
+    </div>
   );
 }
 
 export function GeneralPanel() {
   return (
     <SettingsPanel>
-      <SettingsHeader title="General" className="phone:hidden" />
+      <SettingsHeader title="General" {...stylex.props(styles.header)} />
       <OrganizationProfileSection />
+      <SignInSection />
+      <SettingsGroupLabel>Repositories</SettingsGroupLabel>
+      <DefaultRepoRow />
+      <SharedCheckoutSetting />
     </SettingsPanel>
   );
 }
+
+const styles = stylex.create({
+  nameInput: {
+    width: settingsSize.input,
+    maxWidth: "100%",
+  },
+  // The onboarding step's field fills its column at a flat 36px, a phone
+  // too; the step itself sets its body type (SettingsOnboarding, ui/input).
+  nameInputWide: { width: "100%", height: controlHeight.lg },
+  onboardingCard: {
+    marginInline: "auto",
+    maxWidth: geometry.card,
+    backgroundColor: tint.popup76,
+  },
+  onboardingBody: {
+    padding: {
+      default: space.s24,
+      [media.phone]: space.s20,
+    },
+  },
+  onboardingIcon: {
+    display: "flex",
+    justifyContent: "center",
+    paddingBlock: space.s16,
+  },
+  onboardingFields: {
+    marginInline: "auto",
+    marginTop: space.s20,
+    display: "grid",
+    width: "100%",
+    maxWidth: settingsSize.onboardingFields,
+    gridTemplateColumns: "repeat(1, minmax(0, 1fr))",
+    gap: space.s16,
+  },
+  fieldLabel: {
+    color: color.fg,
+  },
+  iconControl: {
+    display: "flex",
+    flexWrap: "wrap",
+    alignItems: "center",
+    justifyContent: "flex-end",
+    gap: space.s8,
+  },
+  signIn: {
+    position: "relative",
+  },
+  signInOption: {
+    minHeight: {
+      default: null,
+      [media.phone]: controlHeight.touch,
+    },
+  },
+  header: {
+    display: {
+      default: null,
+      [media.phone]: "none",
+    },
+  },
+});

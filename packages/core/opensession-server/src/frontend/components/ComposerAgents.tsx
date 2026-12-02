@@ -6,8 +6,14 @@ import {
   planDoneCount,
   type PlanItem,
 } from "@tellahq/opensession-protocol/todo-plan";
-import { composerFlapBorder } from "../lib/composer-classes";
-import { cn } from "../ui/cn";
+import * as stylex from "@stylexjs/stylex";
+import { composerFlap } from "../ui/composer-flap";
+import { section } from "../ui/section";
+import { agents as agentsGeometry } from "../lib/composer.stylex";
+import { color, motion, space, text, weight } from "../ui/tokens.stylex";
+import { Button } from "../ui/button";
+import { ListRow } from "../ui/list-row";
+import { Dot } from "../ui/status";
 import { IconChevronDown, IconChevronRight } from "./icons";
 import { PlanChecklist } from "./PlanChecklist";
 
@@ -54,16 +60,162 @@ interface GlanceAgent {
 // ends, so without this someone watching a long plan re-expands every turn.
 const OPEN_KEY = "opensession-composer-status-open";
 
-/** Section caption inside the expanded card (the workflow's name, "Plan · 2/5").
- *  text-meta rather than the stylesheet's off-scale 12px: it is secondary
- *  metadata above the list it labels. */
-const sectionName = "truncate text-meta font-semibold text-dim";
+/** Section captions inside the expanded card (the workflow's name,
+ *  "Plan · 2/5") are the app's one section label, kept to a line. */
+/** The live breath the run-status flap, the plan checklist and the workers
+ *  flap share. */
+const agentsPulse = stylex.keyframes({
+  "0%": { opacity: 1 },
+  "50%": { opacity: 0.35 },
+  "100%": { opacity: 1 },
+});
 
-/** The live dot. The keyframes stay in the stylesheet (see the report — they
- *  belong in base.css now that no class of ours carries them), and the
- *  reduced-motion blanket in base.css deliberately stops this one. */
-const liveDot =
-  "flex-none rounded-full bg-yellow animate-[composer-agents-pulse_1.4s_ease-in-out_infinite]";
+const styles = stylex.create({
+  truncate: {
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+  },
+  start: { alignSelf: "flex-start" },
+  flap: {
+    width: "100%",
+    fontSize: text.label,
+    fontWeight: weight.medium,
+    color: color.fg,
+  },
+  /** Open, the summary is a control bar under a list that scrolls: without a
+   *  rule its last clipped item runs straight into it. Same gap, rule and
+   *  padding the agents section takes from the plan above it. */
+  ruled: {
+    borderTopStyle: "solid",
+    borderTopWidth: agentsGeometry.rule,
+    borderTopColor: color.line,
+    paddingTop: space.s10,
+  },
+  /** A list row, hung past the flap's padding by its own, so the text keeps
+   *  the flap's edge and the wash reaches past it. */
+  hang: {
+    marginInline: `calc(-1 * ${space.s8})`,
+    marginBlock: `calc(-1 * ${space.s6})`,
+    width: `calc(100% + ${space.s16})`,
+    gap: space.s8,
+    fontSize: text.label,
+    fontWeight: weight.medium,
+    color: color.fg,
+  },
+  count: {
+    flex: "none",
+    fontWeight: weight.medium,
+    color: color.faint,
+    fontVariantNumeric: "tabular-nums",
+  },
+  /** flex-auto, not flex-1: with a zero basis the label would only ever take
+   *  the free space left over, so a long phase name stopped pushing the
+   *  caret and started truncating a step early. */
+  label: {
+    minWidth: 0,
+    flex: "1 1 auto",
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+  },
+  strong: { fontWeight: weight.strong },
+  quiet: { fontWeight: weight.medium, color: color.faint },
+  caret: {
+    flex: "none",
+    color: color.faint,
+    transitionProperty: "transform",
+    transitionDuration: motion.standard,
+    transitionTimingFunction: motion.ease,
+  },
+  caretUp: { transform: agentsGeometry.flip },
+  /** The live dot breathes on the plan checklist's own rhythm, and the
+   *  reduced-motion blanket in base.css deliberately stops it. */
+  live: {
+    animationName: agentsPulse,
+    animationDuration: motion.pulse,
+    animationTimingFunction: "ease-in-out",
+    animationIterationCount: "infinite",
+  },
+  stack: { display: "flex", flexDirection: "column", gap: space.s10 },
+  /** Its own scroller so a long plan doesn't push the composer down. */
+  plan: {
+    display: "flex",
+    maxHeight: agentsGeometry.planMax,
+    flexDirection: "column",
+    gap: space.s8,
+    overflowY: "auto",
+  },
+  steps: {
+    margin: 0,
+    padding: 0,
+    listStyle: "none",
+    display: "flex",
+    flexDirection: "column",
+    gap: space.s6,
+  },
+  step: { display: "flex", alignItems: "center", gap: space.s8 },
+  stepPast: { fontWeight: weight.medium, color: color.dim },
+  stepNow: { fontWeight: weight.strong, color: color.fg },
+  stepNext: { fontWeight: weight.medium, color: color.faint },
+  stepMark: {
+    display: "inline-flex",
+    width: space.s16,
+    height: space.s16,
+    flex: "none",
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: "50%",
+    borderStyle: "solid",
+    borderWidth: agentsGeometry.rule,
+    borderColor: color.line,
+    fontSize: text.meta,
+    fontWeight: weight.strong,
+  },
+  stepMarkPast: {
+    borderColor: color.transparent,
+    backgroundColor: color.greenSoft,
+    color: color.green,
+  },
+  stepMarkNow: { borderColor: color.green, color: color.green },
+  tally: {
+    display: "flex",
+    flexWrap: "wrap",
+    columnGap: space.s12,
+    rowGap: space.s4,
+    fontSize: text.meta,
+    fontWeight: weight.medium,
+  },
+  tallyItem: { display: "inline-flex", alignItems: "center", gap: space.s6 },
+  dim: { color: color.dim },
+  faint: { color: color.faint },
+  red: { color: color.red },
+  running: {
+    margin: 0,
+    padding: 0,
+    listStyle: "none",
+    display: "flex",
+    maxHeight: agentsGeometry.runningMax,
+    flexDirection: "column",
+    gap: space.s4,
+    overflowY: "auto",
+    fontSize: text.meta,
+    fontWeight: weight.medium,
+  },
+  agent: {
+    display: "flex",
+    minWidth: 0,
+    alignItems: "center",
+    gap: space.s6,
+  },
+  agentMore: { flex: "none", color: color.faint },
+  agentName: {
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+  },
+  none: { flex: "none" },
+});
 
 export function ComposerAgents({ runs, subagents, plan, onOpenPanel }: Props) {
   const [open, setOpen] = useState(
@@ -137,63 +289,55 @@ export function ComposerAgents({ runs, subagents, plan, onOpenPanel }: Props) {
   const planDone = planDoneCount(planItems);
   const planStep = currentPlanItem(planItems);
   const summary = (
-    <button
-      type="button"
-      className={cn(
-        "flex w-full items-center gap-2 text-left text-label font-medium text-fg",
-        // Open, this row is a control bar under a list that scrolls: without
-        // a rule its last clipped item runs straight into it. Same gap + rule
-        // + padding the agents section takes from the plan above it.
-        open && "border-t border-line pt-2.5",
-      )}
-      aria-expanded={open}
-      aria-label={open ? "Collapse run status" : "Show run status"}
-      onClick={toggle}
-    >
-      {!open && <span className={cn(liveDot, "size-2")} />}
-      {total === 0 && (
-        <span className="flex-none font-medium text-faint tabular-nums">
-          {planDone}/{planTotal}
+    <div {...stylex.props(open && styles.ruled)}>
+      <ListRow
+        align="center"
+        xstyle={styles.hang}
+        aria-expanded={open}
+        aria-label={open ? "Collapse run status" : "Show run status"}
+        onClick={toggle}
+      >
+        {!open && <Dot tone="yellow" xstyle={styles.live} />}
+        {total === 0 && (
+          <span {...stylex.props(styles.count)}>
+            {planDone}/{planTotal}
+          </span>
+        )}
+        <span {...stylex.props(styles.label)}>
+          {total > 0 ? (
+            <>
+              <strong {...stylex.props(styles.strong)}>
+                {runningCount} running
+              </strong>
+              {total > runningCount ? (
+                <span {...stylex.props(styles.quiet)}>
+                  {" "}
+                  · {done}/{total} done
+                </span>
+              ) : null}
+              {planTotal > 0 ? (
+                <span {...stylex.props(styles.quiet)}>
+                  {" "}
+                  · Plan {planDone}/{planTotal}
+                </span>
+              ) : !open && phase ? (
+                <span {...stylex.props(styles.quiet)}> · {phase}</span>
+              ) : null}
+            </>
+          ) : (
+            <strong {...stylex.props(styles.strong)}>
+              {!open && planStep ? planStep : "Plan"}
+            </strong>
+          )}
         </span>
-      )}
-      {/* flex-auto, not flex-1: with a zero basis the label would only ever
-			    take the free space left over, so a long phase name stopped pushing
-			    the caret and started truncating a step early. */}
-      <span className="min-w-0 flex-auto truncate">
-        {total > 0 ? (
-          <>
-            <strong className="font-semibold">{runningCount} running</strong>
-            {total > runningCount ? (
-              <span className="font-medium text-faint">
-                {" "}
-                · {done}/{total} done
-              </span>
-            ) : null}
-            {planTotal > 0 ? (
-              <span className="font-medium text-faint">
-                {" "}
-                · Plan {planDone}/{planTotal}
-              </span>
-            ) : !open && phase ? (
-              <span className="font-medium text-faint"> · {phase}</span>
-            ) : null}
-          </>
-        ) : (
-          <strong className="font-semibold">
-            {!open && planStep ? planStep : "Plan"}
-          </strong>
-        )}
-      </span>
-      {/* Points the way the card moves, not at the content: closed it opens
+        {/* Points the way the card moves, not at the content: closed it opens
 			    upward, open it folds back down into this row. */}
-      <IconChevronDown
-        size={16}
-        className={cn(
-          "flex-none text-faint transition-transform duration-[var(--dur)]",
-          !open && "rotate-180",
-        )}
-      />
-    </button>
+        <IconChevronDown
+          size={20}
+          {...stylex.props(styles.caret, !open && styles.caretUp)}
+        />
+      </ListRow>
+    </div>
   );
 
   return (
@@ -209,22 +353,18 @@ export function ComposerAgents({ runs, subagents, plan, onOpenPanel }: Props) {
     // Rendered last it sits the same distance above the composer in both
     // states: open and close are the same click, in the same place.
     <div
-      className={cn(
-        "relative -mb-3.5 flex w-full flex-col gap-2.5 rounded-t-[var(--composer-radius)] border-x border-t bg-[color-mix(in_srgb,var(--bg-panel)_80%,var(--composer-surface))] px-3.5 pt-2.5 pb-[22px] text-label font-medium text-fg",
-        composerFlapBorder,
-      )}
+      {...stylex.props(composerFlap.flap, styles.flap)}
       data-open={open ? "" : undefined}
     >
       {open && (
-        <div className="flex flex-col gap-2.5">
+        <div {...stylex.props(styles.stack)}>
           {planTotal > 0 && (
-            // Its own scroller so a long plan doesn't push the composer down.
-            <div className="flex max-h-[168px] flex-col gap-[7px] overflow-y-auto">
+            <div {...stylex.props(styles.plan)}>
               {/* The pill right below already reads "Plan · 2/5"; the title
 							    only earns its line when there's an agents section under
 							    it to be told apart from. */}
               {total > 0 && (
-                <div className={sectionName}>
+                <div {...stylex.props(section.label, styles.truncate)}>
                   Plan · {planDone}/{planTotal}
                 </div>
               )}
@@ -235,13 +375,8 @@ export function ComposerAgents({ runs, subagents, plan, onOpenPanel }: Props) {
           {total > 0 && (
             // Agent half of the card. Carries a rule when the plan sits above
             // it — without one the two sections read as a single list.
-            <div
-              className={cn(
-                "flex flex-col gap-2.5",
-                planTotal > 0 && "border-t border-line pt-2.5",
-              )}
-            >
-              <div className={sectionName}>
+            <div {...stylex.props(styles.stack, planTotal > 0 && styles.ruled)}>
+              <div {...stylex.props(section.label, styles.truncate)}>
                 {single
                   ? single.name
                   : runs.length > 0
@@ -252,25 +387,25 @@ export function ComposerAgents({ runs, subagents, plan, onOpenPanel }: Props) {
               {/* Phase stepper: current step green, past steps checked + dim,
 							    future faint. */}
               {steps.length > 1 && (
-                <ol className="m-0 flex list-none flex-col gap-1.5 p-0">
+                <ol {...stylex.props(styles.steps)}>
                   {steps.map((s, i) => (
                     <li
                       key={s}
-                      className={cn(
-                        "flex items-center gap-2",
-                        i < curIdx && "font-medium text-dim",
-                        i === curIdx && "font-semibold text-fg",
-                        i > curIdx && "font-medium text-faint",
+                      {...stylex.props(
+                        styles.step,
+                        i < curIdx
+                          ? styles.stepPast
+                          : i === curIdx
+                            ? styles.stepNow
+                            : styles.stepNext,
                       )}
                     >
                       <span
-                        className={cn(
-                          "inline-flex size-4 flex-none items-center justify-center rounded-full text-[10px] font-semibold",
+                        {...stylex.props(
+                          styles.stepMark,
                           i < curIdx
-                            ? "border border-transparent bg-green-soft text-green"
-                            : i === curIdx
-                              ? "border border-green text-green"
-                              : "border border-line",
+                            ? styles.stepMarkPast
+                            : i === curIdx && styles.stepMarkNow,
                         )}
                       >
                         {i < curIdx ? "✓" : i + 1}
@@ -281,39 +416,36 @@ export function ComposerAgents({ runs, subagents, plan, onOpenPanel }: Props) {
                 </ol>
               )}
 
-              <div className="flex flex-wrap gap-x-3 gap-y-1 text-meta font-medium">
-                <span className="inline-flex items-center gap-[5px]">
-                  <i className={cn(liveDot, "size-2")} />
+              <div {...stylex.props(styles.tally)}>
+                <span {...stylex.props(styles.tallyItem)}>
+                  <Dot tone="yellow" xstyle={styles.live} />
                   {runningCount} running
                 </span>
                 {done > 0 && (
-                  <span className="inline-flex items-center gap-[5px] text-dim">
+                  <span {...stylex.props(styles.tallyItem, styles.dim)}>
                     {done}/{total} done
                   </span>
                 )}
                 {pending > 0 && (
-                  <span className="inline-flex items-center gap-[5px] text-faint">
+                  <span {...stylex.props(styles.tallyItem, styles.faint)}>
                     {pending} queued
                   </span>
                 )}
                 {error > 0 && (
-                  <span className="inline-flex items-center gap-[5px] text-red">
+                  <span {...stylex.props(styles.tallyItem, styles.red)}>
                     {error} failed
                   </span>
                 )}
               </div>
 
               {running.length > 0 && (
-                <ul className="m-0 flex max-h-[108px] list-none flex-col gap-[5px] overflow-y-auto p-0 text-meta font-medium">
+                <ul {...stylex.props(styles.running)}>
                   {running.slice(0, 4).map((a) => (
-                    <li
-                      key={a.key}
-                      className="flex min-w-0 items-center gap-[7px]"
-                    >
-                      <i className={cn(liveDot, "size-1.5")} />
-                      <span className="truncate">{a.label}</span>
+                    <li key={a.key} {...stylex.props(styles.agent)}>
+                      <Dot tone="yellow" size="sm" xstyle={styles.live} />
+                      <span {...stylex.props(styles.agentName)}>{a.label}</span>
                       {a.phase && single?.phases?.length !== 1 ? (
-                        <span className="flex-none text-faint">
+                        <span {...stylex.props(styles.agentMore)}>
                           {" "}
                           · {a.phase}
                         </span>
@@ -321,21 +453,24 @@ export function ComposerAgents({ runs, subagents, plan, onOpenPanel }: Props) {
                     </li>
                   ))}
                   {running.length > 4 && (
-                    <li className="flex min-w-0 flex-none items-center gap-[7px] text-faint">
+                    <li
+                      {...stylex.props(styles.agent, styles.none, styles.faint)}
+                    >
                       +{running.length - 4} more
                     </li>
                   )}
                 </ul>
               )}
 
-              <button
-                type="button"
-                className="inline-flex items-center gap-0.5 self-start rounded-full border border-line bg-[var(--bg-hover)] py-[5px] pr-2.5 pl-3 text-meta font-semibold text-fg active:bg-pressed"
+              <Button
+                variant="soft"
+                size="sm"
+                trailing={<IconChevronRight size={20} />}
+                xstyle={styles.start}
                 onClick={onOpenPanel}
               >
                 Open full panel
-                <IconChevronRight size={15} />
-              </button>
+              </Button>
             </div>
           )}
         </div>

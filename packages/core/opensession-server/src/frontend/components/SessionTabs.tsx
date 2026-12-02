@@ -1,16 +1,31 @@
-import React, { useEffect, useRef, useState } from "react";
+import * as stylex from "@stylexjs/stylex";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { workspaceBranchList } from "../lib/pr-workspace";
 import { useWorkspaceRecord } from "../lib/workspace-records";
-import { useShortcutLabel } from "../hooks/useShortcutBindings";
+import {
+  useShortcutKeys,
+  useShortcutLabel,
+} from "../hooks/useShortcutBindings";
+import { Button } from "../ui/button";
+import { Tooltip } from "../ui/tooltip";
 import { Reorder, useReducedMotion } from "motion/react";
 import type { UnifiedSession } from "../lib/types";
 import { TAB_COLORS, colorHex } from "../lib/tab-colors";
-import { Menu, ContextMenu, MENU_ICON } from "../ui/menu";
+import {
+  Menu,
+  ContextMenu,
+  MENU_ICON,
+  MenuLabel,
+  MenuSubmenuArrow,
+} from "../ui/menu";
+import { Input } from "../ui/input";
+import { Dot, StatusDot } from "../ui/status";
 import { sessionPath, absoluteLink, copyToClipboard } from "../lib/share-link";
 import { copySessionTranscript } from "../lib/transcript-copy";
 import {
-  IconChevronRight,
+  IconCollapse,
   IconCopy,
+  IconExpand,
   IconFile,
   IconHistory,
   IconLink,
@@ -24,43 +39,32 @@ import {
 } from "./icons";
 import { ArchivedSessionItems } from "./ArchivedSessionItems";
 import { DeleteSessionDialog } from "./DeleteSessionDialog";
+import { useAncestorFlag } from "../hooks/useAncestorFlag";
 import { useIsPhone } from "../hooks/useIsPhone";
 import { UserAvatar } from "./UserAvatar";
 import {
-  PANEL_TAB_DOT,
-  TAB_ACTIONS,
-  TAB_DROP_SLOT,
-  TAB_FACE,
-  TAB_FACES,
-  TAB_FACES_MORE,
-  TAB_GROUP,
-  TAB_HISTORY,
-  TAB_ITEM,
-  TAB_ITEM_DRAGGING,
-  TAB_NEW,
-  TAB_RENAME,
-  TAB_SCROLL,
-  TAB_STRIP,
-  TAB_SWATCH,
-  TAB_SWATCH_NONE,
-  TAB_SWATCH_ON,
-  TAB_TITLE,
-  TAB_VICON,
-  tabClass,
-  tabCloseClass,
-  tabDotClass,
+  tabCloseSlot,
+  tabStyles as t,
+  type TabWidth,
 } from "../lib/session-tab-classes";
-import { cn } from "../ui/cn";
+import { tabStripMarker } from "../lib/shell.stylex";
+import { SessionTab } from "./session-tabs/SessionTab";
 import {
   animateEmptyTabClose,
   animateEmptyTabOpen,
+  prepareEmptyTabOpen,
+  settleTabSlide,
+  TAB_SLIDE_LAYOUT,
 } from "./session-tabs/empty-tab-morph";
+import { duration } from "../ui/motion";
 import { useTabReorder } from "./session-tabs/useTabReorder";
 import { SessionDraftIndicator } from "./session-tabs/SessionDraftIndicator";
 import { shouldShowTabStrip } from "../lib/split-tabs";
 import { movesToPanel } from "../lib/workspace-pane-tabs";
 import { sessionNeverRan } from "../lib/landing-session";
+import { offsetWithin } from "../lib/offset-within";
 import type { SessionTabsProps, ViewTab } from "../lib/session-tabs-types";
+import { registerTabMenuSlot } from "../lib/tab-menu-slot";
 
 interface SessionTabStyle extends React.CSSProperties {
   "--tab-color"?: string;
@@ -98,6 +102,10 @@ function ReorderTabItem({
   nextActive,
   draggable,
   dragging,
+  sliding,
+  attached,
+  lead,
+  tabColor,
   onPointerDown,
   onDragStart,
   onDragEnd,
@@ -108,6 +116,14 @@ function ReorderTabItem({
   nextActive: boolean;
   draggable: boolean;
   dragging: boolean;
+  /** A tab is opening or closing, and this one slides with it. */
+  sliding: boolean;
+  attached?: boolean;
+  /** An attached strip's first tab, and whether it stands on a split's
+   *  divider (`trailing`) or on the panel's left edge (`leading`). */
+  lead?: "leading" | "trailing" | null;
+  /** The tab's swatch, which an attached tab's flares take their fill from. */
+  tabColor?: string | null;
   onPointerDown: (key: string, event: React.PointerEvent) => void;
   onDragStart: (key: string) => void;
   onDragEnd: (key: string) => void;
@@ -120,26 +136,47 @@ function ReorderTabItem({
       value={tabKey}
       data-tab-key={tabKey}
       data-next-active={nextActive ? "" : undefined}
+      style={attached && tabColor ? flareStyle(tabColor) : undefined}
       dragListener={draggable}
       onPointerDown={(event) => onPointerDown(tabKey, event)}
       onDragStart={() => onDragStart(tabKey)}
       onDragEnd={() => onDragEnd(tabKey)}
       whileDrag={{ scale: 1.02, zIndex: 3 }}
+      transition={sliding ? TAB_SLIDE_LAYOUT : undefined}
       onClickCapture={onClickCapture}
-      className={dragging ? `${TAB_ITEM} ${TAB_ITEM_DRAGGING}` : TAB_ITEM}
+      // `session-tab-reorder`: the phone strip and DETAIL_PANE count tabs by it.
+      className={`session-tab-reorder ${
+        stylex.props(
+          attached
+            ? [
+                t.itemAttached,
+                !!tabColor && t.itemAttachedColored,
+                lead === "leading" && t.itemAttachedLead,
+                lead === "trailing" && t.itemAttachedLeadTrailing,
+                dragging && t.itemAttachedDragging,
+              ]
+            : [t.item, dragging && t.itemDragging],
+        ).className ?? ""
+      }`}
     >
       {children}
     </Reorder.Item>
   );
 }
 
+function flareStyle(tabColor: string): SessionTabStyle {
+  return { "--tab-color": tabColor };
+}
+
 /** Apply the edge fade only when the title is genuinely clipped. Keeping this
  * as a DOM attribute avoids rerendering the full tab strip for presentation. */
 function TabTitle({
   children,
+  inlineControls,
   onDoubleClick,
 }: {
   children: React.ReactNode;
+  inlineControls?: boolean;
   onDoubleClick?: React.MouseEventHandler<HTMLSpanElement>;
 }) {
   const ref = useRef<HTMLSpanElement>(null);
@@ -158,10 +195,24 @@ function TabTitle({
   }, [children]);
 
   return (
-    <span ref={ref} className={TAB_TITLE} onDoubleClick={onDoubleClick}>
+    <span
+      ref={ref}
+      {...stylex.props(t.title, !inlineControls && t.titleUnderClose)}
+      onDoubleClick={onDoubleClick}
+    >
       {children}
     </span>
   );
+}
+
+/** Where the session viewer portals its ⋯ menu (lib/tab-menu-slot). */
+function TabMenuSlot({ sessionId }: { sessionId: string }) {
+  const [el, setEl] = useState<HTMLSpanElement | null>(null);
+  useEffect(() => {
+    if (!el) return;
+    return registerTabMenuSlot(sessionId, el);
+  }, [sessionId, el]);
+  return <span ref={setEl} {...stylex.props(t.contents)} />;
 }
 
 export function SessionTabs({
@@ -183,10 +234,13 @@ export function SessionTabs({
   );
   const {
     inSplit,
+    attached,
     showHistory = true,
     morphingSessionId,
     morphOrigin,
     moveAcrossSide,
+    trailing,
+    focusPane,
   } = layout;
   const {
     selectSession: onSelect,
@@ -208,6 +262,7 @@ export function SessionTabs({
   } = actions;
   const copyTranscriptLabel = useShortcutLabel("session-copy-transcript");
   const closeLabel = useShortcutLabel("session-close");
+  const focusPaneKeys = useShortcutKeys("pane-focus");
   const reducedMotion = useReducedMotion();
   const [editKey, setEditKey] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
@@ -218,12 +273,33 @@ export function SessionTabs({
   // desktop they stay pinned after the last tab. Icons run a touch bigger on
   // touch for an easier hit.
   const isPhone = useIsPhone();
-  const ctrlIconSize = isPhone ? 23 : 20;
+  const ctrlIconSize = isPhone ? 24 : 20;
+  // After every commit, before paint: a tab that just opened or closed has
+  // moved the tabs after it and the +, which slide from where they were
+  // (empty-tab-morph).
+  useLayoutEffect(() => settleTabSlide());
+  // Meanwhile the tabs skip their own layout animation, which would move
+  // them again on another curve. Only for the slide: a drag still uses it.
+  const [tabsSliding, setTabsSliding] = useState(false);
+  useEffect(() => {
+    if (!tabsSliding) return;
+    const timer = setTimeout(
+      () => setTabsSliding(false),
+      duration.large * 1000,
+    );
+    return () => clearTimeout(timer);
+  }, [tabsSliding]);
 
   // A lone unsplit tab has nowhere to move. Split bars remain draggable so their
   // final tab can cross into the other column.
   const tabDragEnabled =
     !isPhone && (inSplit || tabs.length + viewTabs.length > 1);
+  const sessionTabWidth: TabWidth | undefined =
+    !attached || isPhone
+      ? undefined
+      : !inSplit && tabs.length + viewTabs.length === 1
+        ? "solo"
+        : "shared";
   const {
     draftOrder,
     dropSlot,
@@ -280,27 +356,53 @@ export function SessionTabs({
   // centered) so its neighbours stay as context. Keyed on the selection only:
   // re-running as sibling tabs come and go would yank the strip back while
   // someone is scrolled away reading it.
+  //
+  // The target is absolute and measured in layout terms. Clicking a tab that
+  // is cut off at an edge focuses it, and the browser scrolls it in by itself
+  // first; a smooth scroll relative to that offset landed short. Reorder's
+  // layout animation then slides the tabs back from where they were, so a
+  // tab's on-screen rect is not where it sits either. The open tab also grows
+  // once its ⋯ menu mounts, so it is revealed again as its size settles.
   const scrollRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const box = scrollRef.current;
-    if (!box || !activeTopId) return;
+    const group = groupRef.current;
+    if (!box || !group || !activeTopId) return;
     const tab = box.querySelector<HTMLElement>('[aria-selected="true"]');
     if (!tab) return;
-    const view = box.getBoundingClientRect();
-    const rect = tab.getBoundingClientRect();
-    // Clear the edge fade so the tab doesn't come to rest under it.
-    const pad = 28;
-    const shortLeft = rect.left - (view.left + pad);
-    const shortRight = rect.right - (view.right - pad);
-    const by = shortLeft < 0 ? shortLeft : shortRight > 0 ? shortRight : 0;
-    if (!by) return;
-    box.scrollBy({
-      left: by,
-      behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches
-        ? "auto"
-        : "smooth",
-    });
-  }, [activeTopId]);
+    const reveal = () => {
+      // Clear the edge fade so the tab doesn't come to rest under it.
+      const pad = 28;
+      const start =
+        group.getBoundingClientRect().left -
+        box.getBoundingClientRect().left -
+        box.clientLeft +
+        box.scrollLeft +
+        offsetWithin(tab, group);
+      const end = start + tab.offsetWidth;
+      const left =
+        start - pad < box.scrollLeft
+          ? start - pad
+          : end + pad > box.scrollLeft + box.clientWidth
+            ? end + pad - box.clientWidth
+            : null;
+      if (left === null) return;
+      box.scrollTo({
+        left: Math.max(0, Math.min(left, box.scrollWidth - box.clientWidth)),
+        behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches
+          ? "auto"
+          : "smooth",
+      });
+    };
+    reveal();
+    const observer = new ResizeObserver(reveal);
+    observer.observe(tab);
+    const settled = window.setTimeout(() => observer.disconnect(), 1000);
+    return () => {
+      observer.disconnect();
+      window.clearTimeout(settled);
+    };
+  }, [activeTopId, groupRef]);
 
   // Flag whether the strip actually has anywhere to scroll, which gates its
   // edge fades. Those are driven by a CSS scroll timeline, and a timeline that
@@ -351,13 +453,28 @@ export function SessionTabs({
   // One tab of either kind → no strip. The pane header already names a lone
   // Chat, Review or other view, and carries the + that the hidden strip would
   // have owned. A session plus Review remains a real two-way choice.
-  if (!shouldShowTabStrip(tabs.length + viewTabs.length, inSplit)) return null;
+  const [stripEl, setStripEl] = useState<HTMLDivElement | null>(null);
+  const shown = shouldShowTabStrip(
+    tabs.length + viewTabs.length,
+    inSplit,
+    false,
+    attached,
+  );
+  // The strip under the top bar flags the app and its pane, so the top bar's
+  // divider and the phone header's scroll edge can stand down for it.
+  const docked = shown && !attached;
+  useAncestorFlag(stripEl, ".app", "data-session-tabs", docked);
+  useAncestorFlag(stripEl, ".detail-pane", "data-session-tabs", docked);
+  if (!shown) return null;
 
   function closeEmptySession(
     button: HTMLButtonElement,
     session: UnifiedSession,
   ) {
-    if (!reducedMotion && !isPhone) animateEmptyTabClose(button);
+    if (!reducedMotion && !isPhone) {
+      setTabsSliding(true);
+      animateEmptyTabClose(button);
+    }
     onClose(session);
   }
 
@@ -375,9 +492,14 @@ export function SessionTabs({
     <ContextMenu.Root>
       <ContextMenu.Trigger
         render={
-          <button
-            type="button"
-            className={cn(TAB_NEW, "relative z-[1]")}
+          <Button
+            variant="ghost"
+            size="sm"
+            icon={<IconPlus size={ctrlIconSize} />}
+            // What the strip's edge fade keys on while the + is pointed at.
+            data-tab-new=""
+            xstyle={[t.controlPlace, attached && t.controlAttached]}
+            {...stylex.props(t.control)}
             aria-label="New session in this workspace"
             title="New session. Shares this workspace's worktree (right-click for options)"
             onClick={(event) => {
@@ -385,6 +507,10 @@ export function SessionTabs({
               const rect = animate
                 ? event.currentTarget.getBoundingClientRect()
                 : null;
+              if (animate) {
+                setTabsSliding(true);
+                prepareEmptyTabOpen(event.currentTarget);
+              }
               onNewSession(
                 "share",
                 rect
@@ -399,10 +525,8 @@ export function SessionTabs({
             }}
           />
         }
-      >
-        <IconPlus size={ctrlIconSize} />
-      </ContextMenu.Trigger>
-      <ContextMenu.Popup className="min-w-[250px]">
+      />
+      <ContextMenu.Popup xstyle={t.menuWide}>
         <ContextMenu.Item onClick={() => onNewSession("share")}>
           New session · share worktree
         </ContextMenu.Item>
@@ -418,13 +542,35 @@ export function SessionTabs({
               key={`${ref.repo}:${ref.branch}`}
               onClick={() => onNewSessionOnBranch(ref)}
             >
-              <span className="min-w-0 truncate">
-                New session · on {ref.branch}
-              </span>
+              <MenuLabel>New session · on {ref.branch}</MenuLabel>
             </ContextMenu.Item>
           ))}
       </ContextMenu.Popup>
     </ContextMenu.Root>
+  );
+
+  // Focus pane: this column takes the whole pane, and the same control (or
+  // ⌘⇧↵) brings the other one back.
+  const focusPaneLabel = focusPane?.zoomed ? "Show both panes" : "Focus pane";
+  const focusPaneButton = focusPane && !isPhone && (
+    <Tooltip label={focusPaneLabel} shortcut={focusPaneKeys ?? undefined}>
+      <Button
+        variant="ghost"
+        size="sm"
+        icon={
+          focusPane.zoomed ? (
+            <IconCollapse size={20} />
+          ) : (
+            <IconExpand size={20} />
+          )
+        }
+        aria-label={focusPaneLabel}
+        aria-pressed={focusPane.zoomed}
+        xstyle={[t.controlPlace, t.controlFixed, attached && t.controlAttached]}
+        {...stylex.props(t.control)}
+        onClick={focusPane.toggle}
+      />
+    </Tooltip>
   );
 
   // History: every archived (closed) session of this workspace, in one list.
@@ -432,18 +578,21 @@ export function SessionTabs({
   // the ⟲ restores it into the strip for good.
   const historyMenu = hasHistory && (
     <Menu.Root>
-      <Menu.Trigger
-        className={TAB_HISTORY}
-        aria-label="Archived sessions"
-        title="Archived sessions"
-      >
-        <IconHistory size={ctrlIconSize} />
-      </Menu.Trigger>
-      <Menu.Popup
-        align="end"
-        sideOffset={4}
-        className="min-w-[240px] max-w-[320px]"
-      >
+      {/* `data-tab-history`: it moves with the + (empty-tab-morph). */}
+      <span data-tab-history="" {...stylex.props(t.historySlot)}>
+        <Menu.Trigger
+          render={
+            <Button
+              variant="ghost"
+              size="sm"
+              icon={<IconHistory size={ctrlIconSize} />}
+              aria-label="Archived sessions"
+              title="Archived sessions"
+            />
+          }
+        />
+      </span>
+      <Menu.Popup align="end" sideOffset={4} xstyle={t.menuWide}>
         <ArchivedSessionItems
           sessions={archived}
           onSelect={onSelect}
@@ -455,26 +604,37 @@ export function SessionTabs({
 
   return (
     <div
-      className={cn(TAB_STRIP, !inSplit && "desktop:-mt-[11px]")}
+      ref={setStripEl}
+      {...stylex.props(
+        tabStripMarker,
+        attached ? t.stripAttached : [t.strip, !inSplit && t.stripClimb],
+      )}
       role="tablist"
+      // What the drag hit tests look for (TAB_STRIP_SELECTOR).
+      data-tab-strip=""
+      data-trailing-strip={trailing ? "" : undefined}
     >
       <div
-        className={TAB_SCROLL}
-        data-split={inSplit ? "" : undefined}
+        {...stylex.props(
+          t.scroll,
+          inSplit && t.scrollSplit,
+          attached && t.scrollAttached,
+          attached && !trailing && t.scrollAttachedLead,
+        )}
         ref={scrollRef}
       >
         <Reorder.Group
           as="div"
           axis="x"
           ref={groupRef}
-          className={TAB_GROUP}
+          {...stylex.props(t.group, attached && t.groupAttached)}
           values={orderedKeys}
           onReorder={handleReorder}
         >
           {/* First child so the tabs sliding over it paint on top. */}
           {dropSlot && (
             <div
-              className={TAB_DROP_SLOT}
+              {...stylex.props(t.dropSlot)}
               style={{
                 left: dropSlot.left,
                 width: dropSlot.width,
@@ -488,6 +648,8 @@ export function SessionTabs({
             // surface supplies both of its own edges.
             const nextActive =
               orderedMembers[memberIndex + 1]?.id === activeTopId;
+            const lead =
+              memberIndex === 0 ? (trailing ? "trailing" : "leading") : null;
             // A view pane (Review, Assets, …): the same draggable item as a
             // session, minus the rename/color/transcript menu it has no use for.
             if (member.kind === "view") {
@@ -499,6 +661,9 @@ export function SessionTabs({
                   nextActive={nextActive}
                   draggable={tabDragEnabled && editKey !== key}
                   dragging={dropSlot?.key === key}
+                  sliding={tabsSliding}
+                  attached={attached}
+                  lead={lead}
                   onPointerDown={handleItemPointerDown}
                   onDragStart={handleItemDragStart}
                   onDragEnd={handleItemDragEnd}
@@ -509,47 +674,45 @@ export function SessionTabs({
                   >
                     <ContextMenu.Trigger
                       render={
-                        <div
-                          role="tab"
-                          aria-selected={v.active}
-                          className={`session-tab-view group/tab ${tabClass({ active: v.active, waiting: false, colored: false })}`}
+                        <SessionTab
+                          view
+                          active={v.active}
+                          waiting={false}
+                          colored={false}
+                          attached={attached}
                           onClick={() => onSelectView(v.id)}
                           title={v.label}
                         />
                       }
                     >
-                      {v.dotClass && (
-                        <span className={`${PANEL_TAB_DOT} ${v.dotClass}`} />
-                      )}
+                      {v.dotTone && <Dot tone={v.dotTone} size="sm" />}
                       {v.icon && (
-                        <span className={TAB_VICON} aria-hidden="true">
+                        <span {...stylex.props(t.viewIcon)} aria-hidden="true">
                           {v.icon}
                         </span>
                       )}
                       <TabTitle>{v.label}</TabTitle>
                       {v.closable !== false && (
-                        <button
-                          type="button"
-                          className={tabCloseClass(isPhone)}
-                          aria-label={`Close ${v.label}`}
-                          title={`Close ${v.label}`}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onCloseView(v.id);
-                          }}
-                        >
-                          <IconX size={16} dense aria-hidden="true" />
-                        </button>
+                        <span {...stylex.props(tabCloseSlot(isPhone))}>
+                          <Button
+                            variant="ghost"
+                            size="xs"
+                            icon={<IconX size={16} dense aria-hidden="true" />}
+                            aria-label={`Close ${v.label}`}
+                            title={`Close ${v.label}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onCloseView(v.id);
+                            }}
+                          />
+                        </span>
                       )}
                     </ContextMenu.Trigger>
                     {onMoveToPanel && (
-                      <ContextMenu.Popup
-                        className="min-w-[220px]"
-                        finalFocus={false}
-                      >
+                      <ContextMenu.Popup finalFocus={false}>
                         <ContextMenu.Item onClick={() => onMoveToPanel(v.id)}>
                           <IconSidebarRight size={20} className={MENU_ICON} />
-                          <span className="grow">Move to side panel</span>
+                          <MenuLabel>Move to side panel</MenuLabel>
                         </ContextMenu.Item>
                       </ContextMenu.Popup>
                     )}
@@ -566,11 +729,15 @@ export function SessionTabs({
               session.source === "opensession" && sessionNeverRan(session);
             const openingEmpty = key === morphingSessionId && !!morphOrigin;
             const emptyVisual = empty || openingEmpty;
+            // The new layout's open tab carries the session's ⋯ menu before
+            // its close, both in flow and always shown.
+            const menuInTab = !!attached && !isPhone && key === activeId;
 
             const titleContent =
               editKey === key ? (
-                <input
-                  className={TAB_RENAME}
+                <Input
+                  size="inline"
+                  xstyle={t.rename}
                   value={draft}
                   autoFocus
                   onChange={(e) => setDraft(e.target.value)}
@@ -585,6 +752,7 @@ export function SessionTabs({
                 />
               ) : (
                 <TabTitle
+                  inlineControls={menuInTab}
                   onDoubleClick={(e) => {
                     e.stopPropagation();
                     setDraft(session.title);
@@ -594,6 +762,29 @@ export function SessionTabs({
                   {session.title}
                 </TabTitle>
               );
+            const closeControl = (
+              <Button
+                variant="ghost"
+                size="xs"
+                icon={<IconX size={16} dense aria-hidden="true" />}
+                aria-label="Close session"
+                title="Close session"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (empty) closeEmptySession(e.currentTarget, session);
+                  else onClose(session);
+                }}
+              />
+            );
+            // The open tab's close sits in flow beside its ⋯; every other
+            // tab's rides the slot over the title's end.
+            const closeButton = menuInTab ? (
+              closeControl
+            ) : (
+              <span {...stylex.props(tabCloseSlot(isPhone, emptyVisual))}>
+                {closeControl}
+              </span>
+            );
             const style: SessionTabStyle = {};
             if (hex) style["--tab-color"] = hex;
             if (emptyVisual) {
@@ -607,6 +798,10 @@ export function SessionTabs({
                 nextActive={nextActive}
                 draggable={tabDragEnabled && editKey !== key}
                 dragging={dropSlot?.key === key}
+                sliding={tabsSliding}
+                attached={attached}
+                lead={lead}
+                tabColor={hex}
                 onPointerDown={handleItemPointerDown}
                 onDragStart={handleItemDragStart}
                 onDragEnd={handleItemDragEnd}
@@ -615,22 +810,17 @@ export function SessionTabs({
                 <ContextMenu.Root>
                   <ContextMenu.Trigger
                     render={
-                      <div
+                      <SessionTab
                         ref={(node) => {
-                          if (!openingEmpty || !node || !morphOrigin) return;
-                          animateEmptyTabOpen(node, morphOrigin);
+                          if (!openingEmpty || !node) return;
+                          animateEmptyTabOpen(node);
                         }}
-                        role="tab"
-                        aria-selected={key === activeId}
-                        className={cn(
-                          "group/tab",
-                          tabClass({
-                            active: key === activeId,
-                            waiting,
-                            colored: !!hex,
-                          }),
-                          emptyVisual && "desktop:pr-7",
-                        )}
+                        active={key === activeId}
+                        waiting={waiting}
+                        colored={!!hex}
+                        attached={attached}
+                        closeRoom={emptyVisual && !menuInTab}
+                        width={sessionTabWidth}
                         style={style}
                         onClick={() => onSelect(session)}
                         title={session.title}
@@ -638,22 +828,11 @@ export function SessionTabs({
                     }
                   >
                     {waiting ? (
-                      <span className={tabDotClass(true)} />
+                      <StatusDot state="waiting" />
                     ) : (
-                      session.isRunning && (
-                        <span className={tabDotClass(false)} />
-                      )
+                      session.isRunning && <StatusDot state="running" />
                     )}
-                    {emptyVisual ? (
-                      <span
-                        className="inline-flex min-w-0"
-                        data-empty-tab-title=""
-                      >
-                        {titleContent}
-                      </span>
-                    ) : (
-                      titleContent
-                    )}
+                    {titleContent}
                     {/* Who else is in this tab. The sidebar's workspace row shows
 							    the same faces for the whole strip, which says a teammate
 							    is in here somewhere; on the tab it says where. Shown on
@@ -667,7 +846,7 @@ export function SessionTabs({
                       const label = `${here.join(", ")} ${here.length > 1 ? "are" : "is"} here`;
                       return (
                         <span
-                          className={TAB_FACES}
+                          {...stylex.props(t.faces)}
                           aria-label={label}
                           title={label}
                         >
@@ -676,11 +855,14 @@ export function SessionTabs({
                               key={viewer}
                               name={viewer}
                               size={14}
-                              className={TAB_FACE}
+                              xstyle={t.face}
                             />
                           ))}
                           {rest > 0 && (
-                            <span className={TAB_FACES_MORE} aria-hidden="true">
+                            <span
+                              {...stylex.props(t.facesMore)}
+                              aria-hidden="true"
+                            >
                               +{rest}
                             </span>
                           )}
@@ -692,38 +874,19 @@ export function SessionTabs({
                     {key !== activeId && (
                       <SessionDraftIndicator sessionId={key} />
                     )}
-                    <button
-                      type="button"
-                      className={tabCloseClass(isPhone)}
-                      style={
-                        emptyVisual && !isPhone
-                          ? { opacity: 1, pointerEvents: "auto" }
-                          : undefined
-                      }
-                      aria-label="Close session"
-                      title="Close session"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        if (empty) closeEmptySession(e.currentTarget, session);
-                        else onClose(session);
-                      }}
-                    >
-                      {emptyVisual ? (
-                        <span className="inline-flex" data-empty-tab-glyph="">
-                          <IconX size={16} dense aria-hidden="true" />
-                        </span>
-                      ) : (
-                        <IconX size={16} dense aria-hidden="true" />
-                      )}
-                    </button>
+                    {menuInTab ? (
+                      <span {...stylex.props(t.inlineControls)}>
+                        <TabMenuSlot sessionId={key} />
+                        {closeButton}
+                      </span>
+                    ) : (
+                      closeButton
+                    )}
                   </ContextMenu.Trigger>
                   {/* finalFocus=false: "Rename session" mounts the inline rename
 							    input (autoFocus) — the closing menu must not steal focus
 							    back to the tab. */}
-                  <ContextMenu.Popup
-                    className="min-w-[250px]"
-                    finalFocus={false}
-                  >
+                  <ContextMenu.Popup xstyle={t.menuWide} finalFocus={false}>
                     <ContextMenu.Item
                       onClick={() => {
                         setDraft(session.title);
@@ -731,7 +894,7 @@ export function SessionTabs({
                       }}
                     >
                       <IconPencil size={20} className={MENU_ICON} />
-                      <span className="grow">Rename session</span>
+                      <MenuLabel>Rename session</MenuLabel>
                     </ContextMenu.Item>
                     {/* The cross-bar drag, spelled out: a bar down to its last
 								    tab has no room to show a drag, and this is also the
@@ -743,17 +906,15 @@ export function SessionTabs({
                         ) : (
                           <IconSidebarRight size={20} className={MENU_ICON} />
                         )}
-                        <span className="grow">
-                          Move to {moveAcrossSide} side
-                        </span>
+                        <MenuLabel>Move to {moveAcrossSide} side</MenuLabel>
                       </ContextMenu.Item>
                     )}
                     <ContextMenu.Separator />
                     <ContextMenu.SubmenuRoot>
                       <ContextMenu.SubmenuTrigger>
                         <IconCopy size={20} className={MENU_ICON} />
-                        <span className="grow">Copy transcript</span>
-                        <IconChevronRight size={16} className="text-faint" />
+                        <MenuLabel>Copy transcript</MenuLabel>
+                        <MenuSubmenuArrow />
                       </ContextMenu.SubmenuTrigger>
                       <Menu.Popup>
                         <Menu.Item
@@ -766,7 +927,7 @@ export function SessionTabs({
                           }
                         >
                           <IconListCircles size={20} className={MENU_ICON} />
-                          <span className="grow">Concise</span>
+                          <MenuLabel>Concise</MenuLabel>
                           {key === activeId && copyTranscriptLabel && (
                             <Menu.Shortcut>{copyTranscriptLabel}</Menu.Shortcut>
                           )}
@@ -777,7 +938,7 @@ export function SessionTabs({
                           }
                         >
                           <IconFile size={20} className={MENU_ICON} />
-                          <span className="grow">Full</span>
+                          <MenuLabel>Full</MenuLabel>
                         </Menu.Item>
                       </Menu.Popup>
                     </ContextMenu.SubmenuRoot>
@@ -790,29 +951,36 @@ export function SessionTabs({
                       }
                     >
                       <IconLink size={20} className={MENU_ICON} />
-                      <span className="grow">Copy link</span>
+                      <MenuLabel>Copy link</MenuLabel>
                     </ContextMenu.Item>
                     <ContextMenu.Separator />
                     {/* Tab color. A swatch click bubbles to the Item, which
 								    closes the menu — the Item itself does nothing. */}
-                    <ContextMenu.Item className="data-[highlighted]:bg-transparent">
+                    <ContextMenu.Item xstyle={t.swatchRow}>
                       {TAB_COLORS.map((c) => (
-                        <button
+                        <Button
                           key={c.key}
-                          type="button"
-                          className={cn(
-                            TAB_SWATCH,
-                            colors[key] === c.key && TAB_SWATCH_ON,
-                          )}
-                          style={{ background: c.hex }}
+                          variant="ghost"
+                          size="sm"
+                          icon={
+                            <span
+                              {...stylex.props(t.swatch)}
+                              style={{ background: c.hex }}
+                            />
+                          }
+                          aria-pressed={colors[key] === c.key}
                           aria-label={c.label}
                           title={c.label}
                           onClick={() => onSetColor(key, c.key)}
                         />
                       ))}
-                      <button
-                        type="button"
-                        className={cn(TAB_SWATCH, TAB_SWATCH_NONE)}
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        icon={
+                          <span {...stylex.props(t.swatch, t.swatchNone)} />
+                        }
+                        aria-pressed={!colors[key]}
                         aria-label="No color"
                         title="No color"
                         onClick={() => onSetColor(key, null)}
@@ -821,7 +989,7 @@ export function SessionTabs({
                     <ContextMenu.Separator />
                     <ContextMenu.Item onClick={() => onClose(session)}>
                       <IconX size={20} className={MENU_ICON} />
-                      <span className="grow">Close tab</span>
+                      <MenuLabel>Close tab</MenuLabel>
                       {key === activeId && closeLabel && (
                         <ContextMenu.Shortcut>
                           {closeLabel}
@@ -830,11 +998,11 @@ export function SessionTabs({
                     </ContextMenu.Item>
                     {onDelete && (
                       <ContextMenu.Item
-                        className="text-red data-[highlighted]:bg-red-soft data-[highlighted]:text-red"
+                        tone="danger"
                         onClick={() => setDeleteTarget(session)}
                       >
                         <IconTrash size={20} />
-                        <span className="grow">Delete session</span>
+                        <MenuLabel>Delete session</MenuLabel>
                       </ContextMenu.Item>
                     )}
                   </ContextMenu.Popup>
@@ -851,7 +1019,14 @@ export function SessionTabs({
       {/* Desktop: the "+" sits OUTSIDE the scroll so it's pinned and always
 				    visible — never scrolled off when the tabs overflow a narrow pane. */}
       {!isPhone && newTabButton}
-      {!isPhone && <div className={TAB_ACTIONS}>{historyMenu}</div>}
+      {focusPaneButton}
+      {!isPhone && (
+        // Attached, history follows the + instead of sitting at the far end
+        // of a row it now shares with the header's own controls.
+        <div {...stylex.props(t.actions, attached && t.actionsAttached)}>
+          {historyMenu}
+        </div>
+      )}
       {deleteTarget && (
         <DeleteSessionDialog
           open

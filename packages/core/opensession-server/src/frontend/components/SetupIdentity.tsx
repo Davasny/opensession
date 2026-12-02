@@ -1,26 +1,36 @@
+import * as stylex from "@stylexjs/stylex";
 import React, { useEffect, useState } from "react";
 import {
   fetchInstanceIdentity,
+  removeAgentIcon,
   saveInstanceIdentity,
+  uploadAgentIcon,
   type InstanceIdentityDto,
 } from "../lib/api";
-import { AGENT_NAME, PRODUCT_NAME } from "../lib/brand";
+import { AGENT_NAME, DEFAULT_AGENT_ICON_URL, PRODUCT_NAME } from "../lib/brand";
+import { pngFromImageFile } from "../lib/icon-image";
+import { PictureEditor } from "./settings/PictureEditor";
 import { errorMessage } from "../lib/error-message";
-import { cn } from "../ui/cn";
-import { Field } from "../ui/input";
+import { Field, Input } from "../ui/input";
 import {
   SettingRow,
+  SettingRowControl,
   SettingRowDescription,
   SettingRowText,
   SettingRowTitle,
-  settingsInputClass,
 } from "../ui/settings";
 import { toast } from "../ui/toast";
+import {
+  color,
+  geometry,
+  leading,
+  space,
+  text,
+  weight,
+} from "../ui/tokens.stylex";
 
 // What this instance and its agent are called. These rows sit inside the
 // organization card, so Setup and Workspace > General both show one section.
-
-const IDENTITY_INPUT_CLASS = cn(settingsInputClass, "w-[140px] max-w-full");
 
 /** One identity field: saves on blur or Enter, reverts on Escape or failure. */
 function IdentityInput({
@@ -28,13 +38,14 @@ function IdentityInput({
   value,
   placeholder,
   onSave,
-  className,
+  wide = false,
 }: {
   label: string;
   value: string;
   placeholder: string;
   onSave: (next: string) => Promise<void>;
-  className?: string;
+  /** Fill the field's column (onboarding) rather than the settings width. */
+  wide?: boolean;
 }) {
   const [draft, setDraft] = useState(value);
   const [saving, setSaving] = useState(false);
@@ -56,12 +67,10 @@ function IdentityInput({
     }
     setSaving(false);
   };
-  return (
-    <input
-      className={cn(IDENTITY_INPUT_CLASS, className)}
-      // data-setup-field: FirstMile's onboarding wrapper widens these fields
-      // past their settings-page width; settings ignores the attribute.
-      data-setup-field="identity"
+  const input = (
+    <Input
+      // Onboarding's large full-width field, over the step's own 36px.
+      xstyle={wide ? styles.inputLarge : undefined}
       value={draft}
       disabled={saving}
       onChange={(e) => setDraft(e.target.value)}
@@ -74,6 +83,10 @@ function IdentityInput({
       aria-label={label}
     />
   );
+  // The settings width is a box around the field rather than a class on it:
+  // the field's own width is 100%, and two StyleX widths on one element
+  // would be settled by stylesheet order.
+  return wide ? input : <div {...stylex.props(styles.input)}>{input}</div>;
 }
 
 /** The instance's own names, as rows. They live inside the organization card
@@ -121,20 +134,35 @@ export function IdentityRows({
     }
   };
 
+  const [pictureBusy, setPictureBusy] = useState(false);
+  const changePicture = async (
+    work: () => Promise<InstanceIdentityDto>,
+    message: string,
+  ) => {
+    if (pictureBusy) return;
+    setPictureBusy(true);
+    try {
+      setIdentity(await work());
+      toast(message, { variant: "success" });
+    } catch (error) {
+      toast(errorMessage(error, "Couldn’t save the agent picture"), {
+        variant: "error",
+      });
+    }
+    setPictureBusy(false);
+  };
+
   if (compact) {
     return (
-      <Field label={<span className="text-fg">Agent name</span>}>
+      <Field label={<span {...stylex.props(styles.label)}>Agent name</span>}>
         <IdentityInput
           label="Agent name"
           value={identity?.personaName ?? AGENT_NAME}
           placeholder="Assistant"
           onSave={(next) => save({ personaName: next })}
-          className="h-12! min-h-12! w-full! px-3.5! text-base!"
+          wide
         />
-        <span
-          data-onboarding-caption=""
-          className="text-supporting font-normal text-dim"
-        >
+        <span {...stylex.props(styles.caption, styles.captionOnboarding)}>
           Shown in prompts, Slack messages, and the app.
         </span>
       </Field>
@@ -157,6 +185,31 @@ export function IdentityRows({
           onSave={(next) => save({ personaName: next })}
         />
       </SettingRow>
+      <SettingRow className={rowClassName}>
+        <SettingRowText>
+          <SettingRowTitle>Agent picture</SettingRowTitle>
+          <SettingRowDescription>
+            Shown on the agent’s pull requests and reviews.
+          </SettingRowDescription>
+        </SettingRowText>
+        <SettingRowControl>
+          <PictureEditor
+            src={identity?.agentIconUrl || DEFAULT_AGENT_ICON_URL}
+            noun="agent picture"
+            removable={!!identity?.agentIconUrl}
+            busy={pictureBusy || !identity}
+            onPick={(file) =>
+              void changePicture(
+                async () => uploadAgentIcon(await pngFromImageFile(file)),
+                "Agent picture updated.",
+              )
+            }
+            onRemove={() =>
+              void changePicture(removeAgentIcon, "Agent picture removed.")
+            }
+          />
+        </SettingRowControl>
+      </SettingRow>
       {showProductName && (
         <SettingRow className={rowClassName}>
           <SettingRowText>
@@ -176,3 +229,23 @@ export function IdentityRows({
     </>
   );
 }
+
+const styles = stylex.create({
+  /** The width every name field in a settings row takes (the organization
+   *  name beside these is the same), so their edges line up down the card. */
+  input: { width: geometry.popupMinWidth, maxWidth: "100%" },
+  inputLarge: {
+    height: space.s48,
+    minHeight: space.s48,
+    width: "100%",
+    paddingInline: space.s14,
+  },
+  label: { color: color.fg },
+  caption: {
+    fontSize: text.label,
+    fontWeight: weight.regular,
+    color: color.dim,
+  },
+  // Compact is first run's step, where the caption opens up.
+  captionOnboarding: { lineHeight: leading.body },
+});

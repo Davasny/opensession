@@ -1,98 +1,41 @@
 import { use } from "react";
-import { PR_WEBHOOK_FALLBACK_POLL_MS } from "../lib/poll";
 import { NavigationContext } from "../hooks/useNavigation";
 import { isApple } from "../lib/platform";
-import { useSessionPrResource } from "../hooks/useApiResources";
-import type { PrCheck, UnifiedSession } from "../lib/types";
-import { worstPrRef } from "../lib/pr-refs";
-import { sessionPrPresentation } from "../lib/session-prs";
-import { previewOpenable, stagingHref } from "../lib/preview-url";
-import { WS_SUMMARY_ICON } from "../lib/workspace-summary-classes";
-import { cn } from "../ui/cn";
+import type { UnifiedSession } from "../lib/types";
+import { useStagingDeploy } from "../hooks/useStagingDeploy";
+import { stagingHref } from "../lib/preview-url";
+import * as stylex from "@stylexjs/stylex";
+import { markStyles } from "../lib/pr-tone-classes";
+import { focusStyles } from "../ui/focus-styles";
+import {
+  color,
+  controlHeight,
+  corner,
+  motion,
+  radius,
+  space,
+  stroke,
+} from "../ui/tokens.stylex";
 import { Tooltip } from "../ui/tooltip";
+import { Button, type ButtonLayoutStyles } from "../ui/button";
+import { GlyphShimmer } from "../ui/glyph-shimmer";
+import { SpinnerHalo } from "../ui/spinner";
 import { toast } from "../ui/toast";
 import { CopyCheck, useCopy } from "../ui/copy";
-import { ContextMenu, MENU_ICON } from "../ui/menu";
-import { IconArrowUpRight, IconCheck, IconCopy, IconGlobe } from "./icons";
-import { checkClass, isDeployment } from "../lib/pr-status-derive";
-import { useSessionPendingCreation } from "../hooks/useSessionPendingCreation";
+import { ContextMenu, MENU_ICON, MenuLabel } from "../ui/menu";
+import {
+  IconArrowUpRight,
+  IconCheck,
+  IconCopy,
+  IconGlobe,
+  type IconSize,
+} from "./icons";
 import { useShortcutLabel } from "../hooks/useShortcutBindings";
-import { SUMMARY_MARK_HOVER } from "./PrRefStagingMark";
+import { useLinksInBrowserTab } from "../lib/links-in-browser-tab";
 
 // The open-preview chord's handler lives in SessionViewer: this component
 // mounts once per layout variant, so a listener here would register several
 // times. All that happens here is advertising whatever it is bound to.
-
-/* The pill in the workspace panel. Sized to the Merge button it sits beside
-   (13px/600, 5px 11px, 7px corner) so the two read as one row. The base carries
-   geometry only — each state below brings its own border and ink, so nothing
-   has two competing colour utilities on it.
-
-   Same three-state colouring as the header globe, because it reports the same
-   thing: green once the deploy is up and the link actually works, amber while
-   one is in flight. */
-const LINK_BASE =
-  "inline-flex items-center gap-[5px] whitespace-nowrap rounded-md border px-[11px] py-[5px] text-label font-semibold no-underline";
-const LINK_READY = "border-green/45 text-green hover:bg-green-soft";
-/* A deploy is in flight. A rebuild still opens the previous deploy, so it stays
-   a live link; a first build is not testable yet, so LINK_BUILDING below
-   swallows the click (see onClick) on top of this. */
-const LINK_DEPLOYING = "border-yellow/45 text-yellow hover:bg-yellow/12";
-const LINK_BUILDING = `${LINK_DEPLOYING} cursor-default opacity-55`;
-/* Nothing to link to yet: quiet, and no hover wash to imply it opens. */
-const LINK_PENDING = "border-line text-dim cursor-default";
-
-/* The header globe rides in the session header's icon cluster, so it takes the
-   same 32px square box as the share / ⋯ / panel buttons. Its state colouring
-   (dim → amber → green) is its own — that's what the control communicates. */
-const ICON_BASE =
-  "inline-flex size-8 items-center justify-center rounded-control border border-transparent bg-transparent no-underline";
-const ICON_READY = "cursor-pointer text-green hover:bg-green-soft";
-/* Amber while a deploy is in flight. Building swallows the click (see onClick),
-   so it gets no pointer; rebuilding still opens the previous deploy. */
-const ICON_BUILDING =
-  "cursor-default text-yellow opacity-72 hover:bg-yellow/13 hover:opacity-100";
-const ICON_REBUILDING =
-  "cursor-pointer text-yellow opacity-72 hover:bg-yellow/13 hover:opacity-100";
-const ICON_PENDING = "cursor-default text-dim";
-
-/* The summary card's preview mark. It leads the PR band's status row, at the
-   far end from Merge, Push or Pull. It sat beside that action for a while so
-   the place to test the work stayed with the action it informs, but a 28px
-   target next to the one button that is hard to undo is a fat-finger trap. Its
-   old place at the head of the row keeps the two apart.
-
-   A 28px square rather than the card's 20px rail, which every other leading
-   mark takes. Those marks are decoration on a row whose whole width is the
-   target; this one IS the target, and 20px is too little to aim at.
-
-   The mark stays bare at rest so it belongs to the tinted status band rather
-   than reading as a disabled grey control. Its own ink supplies the hover and
-   press washes, which makes the band darken under the pointer. */
-const SUMMARY_MARK =
-  "grid size-7 shrink-0 place-items-center rounded-md no-underline focus-ring " +
-  "transition-[background-color,scale] duration-150 ease-out";
-/* The mark's 20px glyph sits inside a 28px target, so its visible edge already
-   sits 4px inside the box. Push the box another 4px off the headline to land a
-   14px gap between the globe and the words: at the row's bare 6px the glyph
-   reads as the headline's own icon, not as a separate link. */
-const SUMMARY_MARK_PAIR = "mr-1";
-
-/* Spinning ring around the globe while the preview environment builds.
-   border-t-current picks up the amber/green icon tone; the ring sits just
-   outside the thin globe circle so it reads as a halo, not a second outline.
-   The bar variant's globe is only 15px, so its ring shrinks to hug it. */
-const RING_BASE =
-  "pointer-events-none absolute top-1/2 left-1/2 rounded-full border border-transparent border-t-current opacity-90 animate-[preview-spin_0.7s_linear_infinite]";
-/* base.css freezes every animation under prefers-reduced-motion and then hands
-   the progress spinners their duration back — this is one of them (a stopped
-   spinner makes a live deploy look hung), so it restates it for itself now that
-   it no longer carries the class base.css lists. */
-const RING_MOTION =
-  "motion-reduce:[animation-duration:0.7s]! motion-reduce:[animation-iteration-count:infinite]!";
-// The 22px ring haloes the 17/25px glyphs; the bar's 15px globe gets a 16px one.
-const RING_LG = "size-[22px] -mt-[11px] -ml-[11px]";
-const RING_SM = "size-4 -mt-2 -ml-2";
 
 /**
  * Header link to the PR's preview environment (a per-branch deploy, e.g. a
@@ -112,16 +55,18 @@ const RING_SM = "size-4 -mt-2 -ml-2";
  */
 export function StagingLink({
   session,
-  variant = "bar",
+  variant,
   refreshTick,
+  xstyle,
 }: {
   session: UnifiedSession;
-  /** "bar" = the labelled Preview environment link; "header" = a compact
-   *  state-colored icon; "action" = a cell in the mobile workspace grid;
-   *  "summary" = a row in the header's workspace summary card. */
-  variant?: "bar" | "header" | "action" | "summary";
+  /** "header" = a compact state-colored icon; "summary" = a mark in the
+   *  header's workspace summary card. */
+  variant: "header" | "summary";
   /** Bumped when GitHub reports PR/check/deployment activity for this session. */
   refreshTick?: number;
+  /** Placement of the header globe in its row (the PR strip's nudge). */
+  xstyle?: ButtonLayoutStyles;
 }) {
   const { copied, copy } = useCopy();
   // Read up here with the other hooks, not beside the tooltip it feeds. Every
@@ -131,36 +76,16 @@ export function StagingLink({
   const openChord = useShortcutLabel("open-preview");
   // Optional so the link still renders (as a plain external link) outside
   // the app shell, e.g. in isolated component tests.
-  const navigation = use(NavigationContext);
+  // With "Open links in the Browser tab" off, there is no in-app tab to
+  // open: every click is the anchor's own and lands in the browser.
+  const shell = use(NavigationContext);
+  const navigation = useLinksInBrowserTab() ? shell : null;
 
-  // A merged/closed PR's alias no longer points at this change. The link is a
-  // pre-merge testing affordance. Repos without deployment metadata simply
-  // return no staging URL. PR refs are shared across a workspace, so a tab
-  // without a PR of its own deliberately targets one of the workspace's refs.
-  const presentation = sessionPrPresentation(session.prs);
-  const target = presentation.primary ?? worstPrRef(presentation.additional);
-  const relevant = target
-    ? (target.state ??
-        (target.source === "primary" ? session.prState : undefined)) === "OPEN"
-    : !!session.prUrl && session.prState === "OPEN";
-  const pendingCreation = useSessionPendingCreation();
-  const prResource = useSessionPrResource(
-    session.id,
-    target?.repo || session.repo || undefined,
-    target?.branch,
-    {
-      enabled: relevant && !pendingCreation,
-      refreshInterval: PR_WEBHOOK_FALLBACK_POLL_MS,
-      revision: refreshTick,
-    },
-  );
-  const staging = prResource.data?.staging ?? null;
-  // A Vercel preview deploy is queued/running but butler hasn't posted the URL
-  // comment yet. That is enough to show a loading placeholder, not enough to link.
-  const deployPending = !!prResource.data?.checks?.some(
-    (c: PrCheck) =>
-      isDeployment(c) && checkClass(c.status, c.conclusion) === "check-pending",
-  );
+  // The link is the place to try the change: the PR's preview while it is
+  // open, and after the merge until production carries it, then the
+  // production site. Repos without deployment metadata return no staging URL.
+  const { relevant, staging, deployPending, building, rebuilding } =
+    useStagingDeploy(session, refreshTick);
 
   if (!relevant) return null;
 
@@ -169,12 +94,11 @@ export function StagingLink({
   // (backend-only PR, no deploy) render nothing.
   if (!staging) {
     if (!deployPending) return null;
-    const shimmerGlobe = (size: number) => (
-      <span
-        className="relative inline-flex items-center justify-center animate-[staging-shimmer_1.4s_ease-in-out_infinite]"
-        aria-hidden="true"
-      >
-        <IconGlobe size={size} />
+    const shimmerGlobe = (size: IconSize) => (
+      <span aria-hidden="true">
+        <GlyphShimmer>
+          <IconGlobe size={size} />
+        </GlyphShimmer>
       </span>
     );
     if (variant === "header") {
@@ -184,64 +108,41 @@ export function StagingLink({
           side="bottom"
           multiline
         >
-          {/* `staging-icon` is a hook, not styling: PrStatusBar's strip nudges
-					    this globe flush-left through `.pr-bar > .staging-icon`. */}
+          {/* `data-staging-icon` is a hook, not styling: PrStatusBar's strip
+					    nudges this globe flush-left through it. */}
           <span
-            className={`staging-icon ${ICON_BASE} ${ICON_PENDING}`}
+            data-staging-icon
+            {...stylex.props(styles.pending, xstyle)}
             aria-disabled="true"
           >
-            {shimmerGlobe(25)}
-          </span>
-        </Tooltip>
-      );
-    }
-    if (variant === "action") {
-      return (
-        <span
-          className="flex min-w-0 items-center gap-2 rounded-md px-2.5 py-2 text-left text-supporting font-semibold text-faint"
-          title="Preview environment starting… the link appears once it's up"
-        >
-          <span className="inline-flex size-5 shrink-0 items-center justify-center">
-            {shimmerGlobe(17)}
-          </span>
-          <span className="min-w-0 flex-1 truncate">Preview environment</span>
-        </span>
-      );
-    }
-    if (variant === "summary") {
-      return (
-        <Tooltip
-          label="Preview environment starting… the link appears once it's up"
-          side="bottom"
-          multiline
-        >
-          <span
-            // PrStatusBar uses this marker to add breathing room only when
-            // the preview mark is absent.
-            data-summary-preview
-            // Nothing to open yet, so the mark drops its pointer and its
-            // plate rather than offering a target that does nothing.
-            className={cn(
-              SUMMARY_MARK,
-              SUMMARY_MARK_PAIR,
-              WS_SUMMARY_ICON,
-              "cursor-default",
-            )}
-            aria-label="Preview environment starting"
-          >
-            {shimmerGlobe(20)}
+            {shimmerGlobe(24)}
           </span>
         </Tooltip>
       );
     }
     return (
-      <span
-        className={`${LINK_BASE} ${LINK_PENDING}`}
-        title="Preview environment starting… the link appears once it's up"
+      <Tooltip
+        label="Preview environment starting… the link appears once it's up"
+        side="bottom"
+        multiline
       >
-        {shimmerGlobe(15)}
-        Preview environment
-      </span>
+        <span
+          // PrStatusBar uses this marker to add breathing room only when
+          // the preview mark is absent.
+          data-summary-preview
+          // Nothing to open yet, so the mark drops its pointer and its
+          // plate rather than offering a target that does nothing.
+          {...stylex.props(
+            styles.summary,
+            focusStyles.ring,
+            styles.faint,
+            markStyles.inert,
+          )}
+          aria-label="Preview environment starting"
+        >
+          {shimmerGlobe(20)}
+        </span>
+      </Tooltip>
     );
   }
 
@@ -250,14 +151,9 @@ export function StagingLink({
   // staging.status alone leaves the globe green while a rebuild is in flight.
   // The branch alias keeps serving the last Ready deploy until the new one
   // lands, so a rebuild only means "possibly one push behind", never a dead
-  // link — keep it clickable, spin the globe, and say so in the tooltip.
-  // The deploy bot can also flip its own row back to Building on a push; the
-  // server's probe still sees the previous deploy serving (`live`), so that is
-  // a rebuild too. Only a first deploy with nothing behind the alias yet gets a
-  // dead (swallowed) click: before that the alias 404s.
-  const openable = previewOpenable(staging);
-  const building = !openable;
-  const rebuilding = openable && (deployPending || staging.status !== "Ready");
+  // link: keep it clickable, spin the globe, and say so in the tooltip. Only a
+  // first deploy with nothing behind the alias yet gets a dead (swallowed)
+  // click: before that the alias 404s. useStagingDeploy decides which.
   // Deep-link to the agent-flagged route (set_preview_path) so the button
   // opens the feature under test, not the app root.
   const href = stagingHref(staging, session.previewPath);
@@ -265,7 +161,8 @@ export function StagingLink({
   // A plain click opens the preview in the workspace's in-app Preview tab, so
   // testing the change stays next to the session. ⌘/Ctrl-click, shift-click
   // and middle-click keep the anchor's native meaning and open it in the
-  // browser. Copying lives in the right-click menu below.
+  // browser. With "Open links in the Browser tab" off, `navigation` is null and
+  // every click is the anchor's own. Copying lives in the right-click menu.
   const onClick = (e: React.MouseEvent) => {
     // Before the first deploy goes Ready the alias 404s, so swallow a plain
     // click — but never silently (an unexplained dead link reads as a bug).
@@ -302,27 +199,16 @@ export function StagingLink({
   // behind a transient keypress — and a macOS screenshot chord holds ⌘, so no
   // capture ever showed the real state.
   const spinning = building || rebuilding;
-  const restingIcon = (size: number) => <IconGlobe size={size} />;
-  const globe = (size: number, ring: string) =>
+  const production = !!staging.production;
+  const label = production ? "Production" : "Preview environment";
+  const restingIcon = (size: IconSize) => <IconGlobe size={size} />;
+  const globe = (size: IconSize) =>
     copied ? (
       <CopyCheck copied size={size} idle={restingIcon(size)} />
     ) : (
-      <span className="relative inline-flex items-center justify-center">
-        {spinning && (
-          <span
-            className={`${RING_BASE} ${RING_MOTION} ${ring}`}
-            aria-hidden="true"
-          />
-        )}
-        {restingIcon(size)}
-      </span>
+      <SpinnerHalo spinning={spinning}>{restingIcon(size)}</SpinnerHalo>
     );
 
-  const iconState = building
-    ? ICON_BUILDING
-    : rebuilding
-      ? ICON_REBUILDING
-      : ICON_READY;
   /* The parenthetical is built from whatever hints this surface actually has:
 	   the phone grid cell has no right-click, so it passes none and must not end
 	   up with a dangling "( )". */
@@ -334,6 +220,9 @@ export function StagingLink({
       return `Preview environment ${staging.status.toLowerCase()}…${copyHint ? ` ${copyHint}` : ""}`;
     if (rebuilding)
       return `Redeploying for the latest push. Opens the previous deploy until it lands${aside}`;
+    if (production) return `Deployed. Open it in production${aside}`;
+    if (staging.awaitingProduction)
+      return `Merged, not in production yet. Opens the preview environment until it is${aside}`;
     return `Open the preview environment to test this PR${aside}`;
   };
 
@@ -343,14 +232,17 @@ export function StagingLink({
    * menu, the same gesture the PR chip beside it already answers to, instead of
    * a modifier that only the tooltip could ever have told you about.
    */
-  const withCopyMenu = (trigger: React.ReactNode) => (
+  const withCopyMenu = (anchor: React.ReactElement) => (
     <ContextMenu.Root>
-      {/* An inline-flex box, not `contents`: the popup positions from the
-			    cursor but Base UI still measures the trigger, and a box-less element
-			    measures as a zero rect at the origin. */}
-      <ContextMenu.Trigger render={<span className="inline-flex shrink-0" />}>
-        {trigger}
-      </ContextMenu.Trigger>
+      {/* The anchor is the trigger, so the popup measures a real box. The
+			    tooltip wraps the trigger and forwards its props to the same anchor. */}
+      <Tooltip
+        label={tooltip("right-click to copy the link")}
+        side="bottom"
+        multiline
+      >
+        <ContextMenu.Trigger render={anchor} />
+      </Tooltip>
       <ContextMenu.Popup>
         <ContextMenu.Item
           render={
@@ -358,109 +250,67 @@ export function StagingLink({
               href={href}
               target="_blank"
               rel="noopener"
-              className="no-underline"
+              {...stylex.props(styles.plainLink)}
             />
           }
         >
           <IconArrowUpRight size={20} className={MENU_ICON} />
-          <span className="grow">Open in browser</span>
+          <MenuLabel>Open in browser</MenuLabel>
         </ContextMenu.Item>
         {/* Keeps the popup open so the checkmark lands where it was clicked,
 				    matching the PR menu's copy rows. */}
         <ContextMenu.Item closeOnClick={false} onClick={() => copy(href)}>
           {copied ? (
-            <IconCheck size={20} className="text-green" />
+            <IconCheck size={20} {...stylex.props(styles.green)} />
           ) : (
             <IconCopy size={20} className={MENU_ICON} />
           )}
-          <span className="grow">{copied ? "Copied" : "Copy link"}</span>
+          <MenuLabel>{copied ? "Copied" : "Copy link"}</MenuLabel>
         </ContextMenu.Item>
       </ContextMenu.Popup>
     </ContextMenu.Root>
   );
 
   if (variant === "header") {
+    // A ghost icon Button like its neighbours in the header; the globe
+    // carries the deploy's state in its own ink: green once the preview is
+    // up, amber while a deploy is in flight. It is a link, so it renders as
+    // the anchor and keeps middle-click and the browser's own menu.
     return withCopyMenu(
-      <Tooltip
-        label={tooltip("right-click to copy the link")}
-        side="bottom"
-        multiline
-      >
-        <a
-          href={href}
-          target="_blank"
-          rel="noopener"
-          onClick={onClick}
-          aria-disabled={building || undefined}
-          // `staging-icon` is a hook, not styling: PrStatusBar's strip nudges
-          // this globe flush-left through `.pr-bar > .staging-icon`.
-          className={`staging-icon ${ICON_BASE} ${iconState}`}
-        >
-          {/* The globe glyph only fills ~60% of its box (thin circle in a 24
-					    viewBox), so it still needs a hair more than the play/sidebar
-					    icons to read at the same weight in the top bar. */}
-          {globe(25, RING_LG)}
-        </a>
-      </Tooltip>,
+      <Button
+        variant="ghost"
+        aria-label={label}
+        // A hook, not styling: PrStatusBar's strip nudges this globe
+        // flush-left through it.
+        data-staging-icon
+        xstyle={xstyle}
+        // The globe glyph only fills ~60% of its box (thin circle in a 24
+        // viewBox), so it still needs a hair more than the play/sidebar
+        // icons to read at the same weight in the top bar.
+        icon={
+          <span
+            {...stylex.props(
+              styles.inline,
+              spinning ? styles.yellow : styles.green,
+            )}
+          >
+            {globe(24)}
+          </span>
+        }
+        render={
+          <a
+            href={href}
+            target="_blank"
+            rel="noopener"
+            onClick={onClick}
+            aria-disabled={building || undefined}
+          />
+        }
+      />,
     );
   }
-  if (variant === "action") {
-    return (
-      <a
-        href={href}
-        target="_blank"
-        rel="noopener"
-        onClick={onClick}
-        aria-disabled={building || undefined}
-        className={`flex min-w-0 items-center gap-2 rounded-md px-2.5 py-2 text-left text-supporting font-semibold no-underline outline-none transition-colors hover:bg-hover focus-visible:bg-hover ${building ? "cursor-default text-faint" : "text-fg"}`}
-        /* A phone grid cell: no right-click, so no copy to advertise. */
-        title={`${tooltip("")} · ${href}`}
-      >
-        <span className="inline-flex size-5 shrink-0 items-center justify-center text-faint">
-          {globe(17, RING_LG)}
-        </span>
-        <span className="min-w-0 flex-1 truncate">Preview environment</span>
-      </a>
-    );
-  }
-  if (variant === "summary") {
-    return withCopyMenu(
-      // The band is at the top of a floating card, so the tip hangs below it
-      // rather than over the header the card came from.
-      <Tooltip
-        label={tooltip("right-click to copy the link")}
-        side="bottom"
-        multiline
-      >
-        <a
-          href={href}
-          target="_blank"
-          rel="noopener"
-          onClick={onClick}
-          aria-disabled={building || undefined}
-          data-summary-preview
-          // The label the mark used to carry is now the tooltip's first line,
-          // and the deploy's own state rides in there with it: an icon cannot
-          // say "Redeploying" and the band has no room for a word that is only
-          // true for a minute at a time.
-          aria-label="Preview environment"
-          className={cn(
-            SUMMARY_MARK,
-            SUMMARY_MARK_PAIR,
-            // Same three-state colouring as the header globe, because it is
-            // the same control moved into the card: green once the preview is
-            // up and testable, amber while a deploy is in flight. "Up" is the
-            // state you act on here, so it is not the state that goes quiet.
-            spinning ? "text-yellow" : "text-green",
-            building ? "cursor-default" : SUMMARY_MARK_HOVER,
-          )}
-        >
-          {globe(20, RING_LG)}
-        </a>
-      </Tooltip>,
-    );
-  }
-
+  // The band is at the top of a floating card, so the tip hangs below it
+  // rather than over the header the card came from.
   return withCopyMenu(
     <a
       href={href}
@@ -468,12 +318,73 @@ export function StagingLink({
       rel="noopener"
       onClick={onClick}
       aria-disabled={building || undefined}
-      className={`${LINK_BASE} ${building ? LINK_BUILDING : rebuilding ? LINK_DEPLOYING : LINK_READY}`}
-      title={`${tooltip("right-click to copy the link")} · ${href}`}
+      data-summary-preview
+      // The label the mark used to carry is now the tooltip's first line,
+      // and the deploy's own state rides in there with it: an icon cannot
+      // say "Redeploying" and the band has no room for a word that is only
+      // true for a minute at a time.
+      aria-label={label}
+      {...stylex.props(
+        styles.summary,
+        focusStyles.ring,
+        // Same three-state colouring as the header globe, because it is
+        // the same control moved into the card: green once the preview is
+        // up and testable, amber while a deploy is in flight. "Up" is the
+        // state you act on here, so it is not the state that goes quiet.
+        spinning ? styles.yellow : styles.green,
+        building ? markStyles.inert : markStyles.live,
+      )}
     >
-      {globe(15, RING_SM)}
-      Preview environment
-      <IconArrowUpRight size={15} className="-ml-px opacity-80" />
+      {globe(20)}
     </a>,
   );
 }
+
+const styles = stylex.create({
+  /* The header globe's placeholder while a deploy is on its way: the same
+     32px square as the Button the live link becomes, with nothing to press
+     yet. */
+  pending: {
+    display: "inline-flex",
+    width: controlHeight.md,
+    height: controlHeight.md,
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: radius.control,
+    ["cornerShape"]: corner.squircle,
+    borderStyle: "solid",
+    borderWidth: stroke.hairline,
+    borderColor: color.transparent,
+    backgroundColor: color.transparent,
+    textDecorationLine: "none",
+    cursor: "default",
+    color: color.dim,
+  },
+  /* The summary card's preview mark. It leads the PR band's status row, at
+     the far end from Merge, Push or Pull, so a 28px target never sits beside
+     the one button that is hard to undo. It IS the target, so it is bigger
+     than the card's 20px rail marks. It stays bare at rest so it belongs to
+     the tinted band; its own ink supplies the hover and press washes.
+
+     The 20px glyph sits inside the box, so the box takes another 4px off the
+     headline to land a 14px gap between the globe and the words. */
+  summary: {
+    display: "grid",
+    width: controlHeight.sm,
+    height: controlHeight.sm,
+    flexShrink: 0,
+    placeItems: "center",
+    borderRadius: radius.md,
+    ["cornerShape"]: corner.squircle,
+    textDecorationLine: "none",
+    transitionProperty: "background-color, scale",
+    transitionDuration: motion.micro,
+    transitionTimingFunction: motion.ease,
+    marginRight: space.s4,
+  },
+  inline: { display: "inline-flex" },
+  plainLink: { textDecorationLine: "none" },
+  faint: { color: color.faint },
+  green: { color: color.green },
+  yellow: { color: color.yellow },
+});

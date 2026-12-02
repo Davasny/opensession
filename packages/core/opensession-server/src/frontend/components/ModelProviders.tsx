@@ -1,8 +1,9 @@
 import { BASE_PATH } from "../lib/base";
 import React, { useCallback, useEffect, useState } from "react";
+import { useRememberedHeight } from "../hooks/useRememberedHeight";
 import { toast } from "../ui/toast";
 import { Button } from "../ui/button";
-import { EmptyState, InlineAlert, LoadingState } from "../ui/state";
+import { InlineAlert, LoadingState } from "../ui/state";
 import {
   SettingCard,
   SettingRow,
@@ -17,15 +18,137 @@ import {
   SettingsFormTitle,
   SettingsGroupLabel,
   SettingsHint,
-  rowMenuTriggerClasses,
-  settingsInputClass,
+  RowMenuButton,
 } from "../ui/settings";
+import { Input, Textarea } from "../ui/input";
 import { Menu } from "../ui/menu";
 import { Checkbox } from "../ui/checkbox";
 import { IconTile } from "./BrandTile";
-import { IconDotsHorizontal, IconPlus, IconSearch, IconTrash } from "./icons";
+import { IconRefresh, IconSearch, IconTrash } from "./icons";
 import { errorMessage } from "../lib/error-message";
 import { modelProviderSettingsPayload } from "../lib/model-provider-settings";
+import * as stylex from "@stylexjs/stylex";
+import { SELECTABLE } from "../ui/dialog-styles";
+import { sx } from "../ui/sx";
+import {
+  color,
+  corner,
+  font,
+  media,
+  radius,
+  space,
+  stroke,
+  text,
+  weight,
+} from "../ui/tokens.stylex";
+
+/** Overrides of a settings primitive's own value are stated per width: a
+ *  media rule outranks the primitive's plain one, which would otherwise win
+ *  the tie on value order. */
+const styles = stylex.create({
+  /** A provider row: the brand tile sits closer to its text. */
+  row: {
+    columnGap: {
+      default: space.s12,
+      [media.phone]: space.s12,
+      [media.desktop]: space.s12,
+    },
+  },
+  /** Top-aligned. Stated per width: a media rule outranks the settings
+   *  row's own centring, which would otherwise tie with it. */
+  rowTop: {
+    alignItems: {
+      default: "flex-start",
+      [media.phone]: "flex-start",
+      [media.desktop]: "flex-start",
+    },
+  },
+  link: { color: color.link, textDecorationLine: "underline" },
+  form: {
+    display: "flex",
+    flexDirection: "column",
+    gap: space.s12,
+    paddingInline: space.s20,
+    paddingBlock: space.s16,
+  },
+  formHead: { display: "flex", alignItems: "flex-start", columnGap: space.s12 },
+  singleColumn: {
+    gridTemplateColumns: {
+      default: "repeat(1, minmax(0, 1fr))",
+      [media.phone]: "repeat(1, minmax(0, 1fr))",
+      [media.desktop]: "repeat(1, minmax(0, 1fr))",
+    },
+  },
+  flushField: {
+    marginBottom: { default: 0, [media.phone]: 0, [media.desktop]: 0 },
+  },
+  /** The key in meta type at both widths, phone included. */
+  keyField: {
+    fontFamily: font.mono,
+    fontSize: {
+      default: text.meta,
+      [media.phone]: text.meta,
+      [media.desktop]: text.meta,
+    },
+  },
+  providerId: {
+    marginLeft: space.s6,
+    fontSize: text.meta,
+    fontWeight: weight.regular,
+    color: color.faint,
+  },
+  truncate: {
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+  },
+  models: {
+    marginTop: space.s6,
+    display: "flex",
+    flexWrap: "wrap",
+    gap: space.s4,
+  },
+  model: {
+    borderRadius: radius.sm,
+    backgroundColor: color.active,
+    paddingInline: space.s6,
+    paddingBlock: stroke.hairline,
+    fontSize: text.meta,
+    fontWeight: weight.regular,
+    color: color.dim,
+    ["cornerShape"]: corner.squircle,
+  },
+  noModels: {
+    marginTop: space.s4,
+    fontSize: text.label,
+    fontWeight: weight.regular,
+    color: color.faint,
+  },
+  /** Pulled up under the form title. The top margin is stated per width so
+   *  it outranks the description's own. */
+  formIntro: {
+    marginTop: {
+      default: `calc(-1 * ${space.s8})`,
+      [media.phone]: `calc(-1 * ${space.s8})`,
+      [media.desktop]: `calc(-1 * ${space.s8})`,
+    },
+    marginBottom: space.s12,
+  },
+  options: {
+    display: "flex",
+    flexDirection: "column",
+    justifyContent: "flex-end",
+    gap: space.s8,
+    paddingBottom: space.s6,
+  },
+  option: {
+    display: "flex",
+    cursor: "pointer",
+    alignItems: "center",
+    gap: space.s8,
+    fontSize: text.label,
+  },
+});
 
 // Settings → Model providers: third-party Pi providers (xai, openrouter,
 // groq, …) — API key + optional baseURL, stored server-side (0600, returned
@@ -41,14 +164,31 @@ interface ProviderInfo {
    *  slug Pi already knows. */
   api?: string;
   name?: string;
+  /** Google Vertex AI: the project set in Settings, the one it bills (that
+   *  project, else the service account's own), and the location. */
+  project?: string;
+  billedProject?: string;
+  location?: string;
   discoverModels?: boolean;
   discoveredAt?: string;
   catalogFile?: string;
+  /** The server can list this provider's models (base URL, or Gemini). */
+  canDiscover?: boolean;
   /** Rows in the operator catalog (inline, file, or discovered). */
   catalogModels: number;
   /** Full picker ids (pi/<provider>/<model>) registered for it. */
   models: string[];
 }
+
+/** Pi's slug for the Gemini API (a Google AI Studio key). */
+const GEMINI_PROVIDER_ID = "google";
+const GEMINI_KEY_URL = "https://aistudio.google.com/apikey";
+const GEMINI_BILLING_URL = "https://aistudio.google.com/billing";
+
+/** Pi's slug for Vertex AI (a Google Cloud service account or API key). */
+const VERTEX_PROVIDER_ID = "google-vertex";
+const VERTEX_KEY_URL =
+  "https://cloud.google.com/iam/docs/keys-create-delete#creating";
 
 /** Common pi provider slugs, offered as datalist suggestions. */
 const COMMON_PROVIDER_IDS = [
@@ -132,20 +272,29 @@ export function ModelProvidersPanel() {
     });
   }
 
+  // The card loads at the height it had last time, so the hint and the
+  // groups under it do not drop when the provider rows arrive.
+  const { ref: keysRef, reserved: keysReserved } = useRememberedHeight(
+    "settings-api-keys",
+    !!providers,
+  );
+  const gemini = providers?.find((p) => p.id === GEMINI_PROVIDER_ID);
+  const vertex = providers?.find((p) => p.id === VERTEX_PROVIDER_ID);
+  const ownProviders =
+    providers?.filter(
+      (p) => p.id !== GEMINI_PROVIDER_ID && p.id !== VERTEX_PROVIDER_ID,
+    ) ?? [];
+
   return (
     <>
       <SettingsGroupLabel
         actions={
-          <Button
-            size="sm"
-            icon={<IconPlus size={16} />}
-            onClick={() => setShowAdd(true)}
-          >
+          <Button size="sm" onClick={() => setShowAdd(true)}>
             Add provider
           </Button>
         }
       >
-        Your own providers
+        API keys
       </SettingsGroupLabel>
 
       {showAdd && (
@@ -158,95 +307,525 @@ export function ModelProvidersPanel() {
         />
       )}
 
-      <SettingCard>
+      <SettingCard
+        ref={keysRef}
+        style={
+          !providers && keysReserved ? { minHeight: keysReserved } : undefined
+        }
+      >
         {!providers ? (
           <LoadingState placement="row">Loading providers…</LoadingState>
-        ) : providers.length === 0 ? (
-          <EmptyState placement="row">
-            No providers yet. Add one to run sessions on models beyond the
-            Anthropic/OpenAI subscriptions.
-          </EmptyState>
         ) : (
-          providers.map((p) => (
-            <SettingRow key={p.id} className="items-start gap-x-3">
-              <IconTile name={p.id} size={28} />
-              <SettingRowText>
-                <SettingRowTitle>
-                  {p.name || p.id}
-                  {p.name && (
-                    <span className="ml-1.5 text-meta text-faint">{p.id}</span>
-                  )}
-                </SettingRowTitle>
-                <SettingRowDescription className="truncate">
-                  {p.apiKeyMasked || "no API key stored"}
-                  {p.baseURL && ` · ${p.baseURL}`}
-                  {p.api && " · OpenAI-compatible"}
-                  {p.catalogModels > 0 &&
-                    ` · ${p.catalogModels} catalog ${
-                      p.catalogModels === 1 ? "row" : "rows"
-                    }`}
-                  {p.discoverModels && " · discovery on"}
-                </SettingRowDescription>
-                {p.models.length > 0 ? (
-                  <div className="mt-1.5 flex flex-wrap gap-1">
-                    {p.models.map((m) => (
-                      <span
-                        key={m}
-                        className="rounded-sm bg-active px-1.5 py-px text-meta text-dim"
-                        title={m}
-                      >
-                        {m.split("/").slice(2).join("/")}
-                      </span>
-                    ))}
-                  </div>
-                ) : (
-                  <div className="mt-1 text-supporting text-faint">
-                    No picker models, so its models are type-in only (pi/{p.id}
-                    /&lt;model&gt;).
-                  </div>
-                )}
-              </SettingRowText>
-              <SettingRowControl>
-                <Menu.Root>
-                  <Menu.Trigger
-                    className={rowMenuTriggerClasses}
-                    aria-label={`Manage ${p.id}`}
-                  >
-                    <IconDotsHorizontal size={18} />
-                  </Menu.Trigger>
-                  <Menu.Popup align="end" sideOffset={4}>
-                    {p.baseURL && (
-                      <Menu.Item onClick={() => handleDiscover(p)}>
-                        <IconSearch size={16} />
-                        Discover models
-                      </Menu.Item>
-                    )}
-                    <Menu.Item
-                      onClick={() => handleRemove(p)}
-                      className="text-red data-[highlighted]:bg-red-soft"
-                    >
-                      <IconTrash size={16} />
-                      Remove provider
-                    </Menu.Item>
-                  </Menu.Popup>
-                </Menu.Root>
-              </SettingRowControl>
-            </SettingRow>
-          ))
+          <>
+            <GeminiKeyRow
+              provider={gemini}
+              onSaved={load}
+              onDiscover={handleDiscover}
+              onRemove={handleRemove}
+            />
+            <VertexRow
+              provider={vertex}
+              onSaved={load}
+              onRemove={handleRemove}
+            />
+            {ownProviders.map((p) => (
+              <ProviderRow
+                key={p.id}
+                provider={p}
+                onDiscover={handleDiscover}
+                onRemove={handleRemove}
+              />
+            ))}
+          </>
         )}
       </SettingCard>
-
       <SettingsHint>
-        Any provider the Pi engine supports (xAI, OpenRouter, Groq, Mistral, …)
-        with your API key, or any OpenAI-compatible gateway with its base URL.
-        Keys are stored on the server (0600) and only ever shown masked. Changes
-        apply to new session runs immediately, and saved models appear in the
-        picker without a restart. To update a provider, add it again with the
-        same id. The key, base URL and model list are replaced. Discover models
-        reads the gateway's model list into the picker. Per-model limits and
-        pricing come from a catalog in model-providers.json.
+        Keys stay on this server. Add provider takes any OpenAI-compatible
+        gateway.
       </SettingsHint>
     </>
+  );
+}
+
+/** A provider not set up yet: one row with a button that opens its form in
+ *  place, rather than the form standing open on the page. */
+function SetUpRow({
+  tile,
+  title,
+  desc,
+  onSetUp,
+}: {
+  tile: string;
+  title: string;
+  desc: React.ReactNode;
+  onSetUp: () => void;
+}) {
+  return (
+    <SettingRow className={stylex.props(styles.row).className}>
+      <IconTile name={tile} size={28} />
+      <SettingRowText>
+        <SettingRowTitle>{title}</SettingRowTitle>
+        <SettingRowDescription>{desc}</SettingRowDescription>
+      </SettingRowText>
+      <SettingRowControl>
+        <Button size="sm" onClick={onSetUp}>
+          Set up
+        </Button>
+      </SettingRowControl>
+    </SettingRow>
+  );
+}
+
+/** Gemini through a Google AI Studio key: the supported way to run Gemini in
+ * a third-party agent. A Google AI Pro or Ultra plan pays for it through
+ * monthly developer credits. Saving lists the key's models. */
+function GeminiKeyRow({
+  provider,
+  onSaved,
+  onDiscover,
+  onRemove,
+}: {
+  provider: ProviderInfo | undefined;
+  onSaved: () => void;
+  onDiscover: (p: ProviderInfo) => void;
+  onRemove: (p: ProviderInfo) => void;
+}) {
+  const [editing, setEditing] = useState(false);
+  if (editing)
+    return (
+      <GeminiKeyForm
+        replacing={!!provider}
+        onCancel={() => setEditing(false)}
+        onSaved={() => {
+          setEditing(false);
+          onSaved();
+        }}
+      />
+    );
+  if (!provider)
+    return (
+      <SetUpRow
+        tile="gemini"
+        title="Gemini"
+        desc={
+          <>
+            Google AI Pro and Ultra include{" "}
+            <a
+              href={GEMINI_BILLING_URL}
+              target="_blank"
+              rel="noreferrer"
+              {...stylex.props(styles.link)}
+            >
+              monthly credits
+            </a>
+            .
+          </>
+        }
+        onSetUp={() => setEditing(true)}
+      />
+    );
+  return (
+    <ProviderRow
+      provider={provider}
+      title="Gemini"
+      tile="gemini"
+      onDiscover={onDiscover}
+      onRemove={onRemove}
+      menuItems={
+        <Menu.Item onClick={() => setEditing(true)}>
+          <IconRefresh size={20} />
+          Replace key
+        </Menu.Item>
+      }
+    />
+  );
+}
+
+function GeminiKeyForm({
+  replacing,
+  onCancel,
+  onSaved,
+}: {
+  replacing: boolean;
+  onCancel?: () => void;
+  onSaved: () => void;
+}) {
+  const [apiKey, setApiKey] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function handleSave() {
+    setSaving(true);
+    setError(null);
+    await (async () => {
+      const res = await fetch(
+        `${BASE_PATH}/api/settings/model-providers/${GEMINI_PROVIDER_ID}`,
+        {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            apiKey: apiKey.replace(/\s+/g, ""),
+            discoverModels: true,
+          }),
+        },
+      );
+      const body = await res.json();
+      if (!res.ok) throw new Error(body.error || `Failed: ${res.status}`);
+      if (body.discoveryError) {
+        toast(`Gemini key saved. ${body.discoveryError}`, { variant: "error" });
+      } else if (body.discovery) {
+        toast(
+          `Gemini key saved, ${body.discovery.models.length} models available`,
+        );
+      } else toast("Gemini key saved");
+      setSaving(false);
+      onSaved();
+    })().catch(async (error) => {
+      setError(errorMessage(error, "Failed to save the Gemini key"));
+      setSaving(false);
+    });
+  }
+
+  return (
+    <form
+      {...stylex.props(styles.form)}
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (apiKey.trim() && !saving) void handleSave();
+      }}
+    >
+      <div {...stylex.props(styles.formHead)}>
+        <IconTile name="gemini" size={28} />
+        <SettingRowText>
+          <SettingRowTitle>
+            {replacing ? "Replace Gemini API key" : "Gemini API key"}
+          </SettingRowTitle>
+          <SettingRowDescription>
+            Create a key in{" "}
+            <a
+              href={GEMINI_KEY_URL}
+              target="_blank"
+              rel="noreferrer"
+              {...stylex.props(styles.link)}
+            >
+              Google AI Studio
+            </a>{" "}
+            and paste it here.
+          </SettingRowDescription>
+        </SettingRowText>
+      </div>
+      <SettingsFormRow className={stylex.props(styles.singleColumn).className}>
+        <SettingsField className={stylex.props(styles.flushField).className}>
+          API key
+          <Input
+            type="password"
+            autoComplete="off"
+            value={apiKey}
+            onChange={(e) => setApiKey(e.target.value)}
+            placeholder="AIza…"
+          />
+        </SettingsField>
+      </SettingsFormRow>
+      {error && <InlineAlert>{error}</InlineAlert>}
+      <SettingsFormActions>
+        {onCancel && (
+          <Button variant="ghost" onClick={onCancel} disabled={saving}>
+            Cancel
+          </Button>
+        )}
+        <Button
+          variant="primary"
+          type="submit"
+          disabled={saving || !apiKey.trim()}
+        >
+          {saving ? "Saving…" : "Save key"}
+        </Button>
+      </SettingsFormActions>
+    </form>
+  );
+}
+
+/** Vertex AI runs Gemini on a Google Cloud project: a service account key
+ * (or a Vertex API key) bills that project's Vertex quota and terms. */
+function VertexRow({
+  provider,
+  onSaved,
+  onRemove,
+}: {
+  provider: ProviderInfo | undefined;
+  onSaved: () => void;
+  onRemove: (p: ProviderInfo) => void;
+}) {
+  const [editing, setEditing] = useState(false);
+  if (editing)
+    return (
+      <VertexForm
+        provider={provider}
+        onCancel={() => setEditing(false)}
+        onSaved={() => {
+          setEditing(false);
+          onSaved();
+        }}
+      />
+    );
+  if (!provider)
+    return (
+      <SetUpRow
+        tile="gemini"
+        title="Vertex AI"
+        desc="Gemini on your Google Cloud project."
+        onSetUp={() => setEditing(true)}
+      />
+    );
+  return (
+    <ProviderRow
+      provider={provider}
+      title="Vertex AI"
+      tile="gemini"
+      details={[provider.billedProject, provider.location]
+        .filter(Boolean)
+        .join(" · ")}
+      onRemove={onRemove}
+      menuItems={
+        <Menu.Item onClick={() => setEditing(true)}>
+          <IconRefresh size={20} />
+          Edit
+        </Menu.Item>
+      }
+    />
+  );
+}
+
+/** What the Vertex form sends to the provider settings route. */
+interface VertexSettingsPayload {
+  project: string;
+  location: string;
+  apiKey?: string;
+  models?: string[];
+}
+
+function VertexForm({
+  provider,
+  onCancel,
+  onSaved,
+}: {
+  provider: ProviderInfo | undefined;
+  onCancel?: () => void;
+  onSaved: () => void;
+}) {
+  const [credential, setCredential] = useState("");
+  const [project, setProject] = useState(provider?.project ?? "");
+  const [location, setLocation] = useState(provider?.location ?? "global");
+  const [models, setModels] = useState(
+    provider?.models.map((m) => m.split("/").slice(2).join("/")).join(", ") ??
+      "",
+  );
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const canSave = !saving && (!!provider || !!credential.trim());
+
+  async function handleSave() {
+    setSaving(true);
+    setError(null);
+    await (async () => {
+      const modelIds = models
+        .split(/[\s,]+/)
+        .map((m) => m.trim())
+        .filter(Boolean);
+      const payload: VertexSettingsPayload = {
+        project: project.trim(),
+        location: location.trim(),
+      };
+      // An edit without a new key keeps the stored one.
+      if (credential.trim()) payload.apiKey = credential;
+      if (modelIds.length) payload.models = modelIds;
+      const res = await fetch(
+        `${BASE_PATH}/api/settings/model-providers/${VERTEX_PROVIDER_ID}`,
+        {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        },
+      );
+      const body = await res.json();
+      if (!res.ok) throw new Error(body.error || `Failed: ${res.status}`);
+      toast("Vertex AI saved");
+      setSaving(false);
+      onSaved();
+    })().catch(async (error) => {
+      setError(errorMessage(error, "Failed to save Vertex AI"));
+      setSaving(false);
+    });
+  }
+
+  return (
+    <form
+      {...stylex.props(styles.form)}
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (canSave) void handleSave();
+      }}
+    >
+      <div {...stylex.props(styles.formHead)}>
+        <IconTile name="gemini" size={28} />
+        <SettingRowText>
+          <SettingRowTitle>
+            {provider ? "Edit Vertex AI" : "Vertex AI"}
+          </SettingRowTitle>
+          <SettingRowDescription>
+            Paste a{" "}
+            <a
+              href={VERTEX_KEY_URL}
+              target="_blank"
+              rel="noreferrer"
+              {...stylex.props(styles.link)}
+            >
+              service account key
+            </a>{" "}
+            with the Vertex AI User role, or a Vertex API key.
+          </SettingRowDescription>
+        </SettingRowText>
+      </div>
+      <SettingsFormRow className={stylex.props(styles.singleColumn).className}>
+        <SettingsField className={stylex.props(styles.flushField).className}>
+          {provider
+            ? "Replace key (optional)"
+            : "Service account key or API key"}
+          <Textarea
+            xstyle={styles.keyField}
+            rows={4}
+            spellCheck={false}
+            autoComplete="off"
+            value={credential}
+            onChange={(e) => setCredential(e.target.value)}
+            placeholder='{"type": "service_account", …}'
+          />
+        </SettingsField>
+      </SettingsFormRow>
+      <SettingsFormRow>
+        <SettingsField className={stylex.props(styles.flushField).className}>
+          Project
+          <Input
+            value={project}
+            onChange={(e) => setProject(e.target.value)}
+            placeholder={provider?.billedProject ?? "From the key file"}
+          />
+        </SettingsField>
+        <SettingsField className={stylex.props(styles.flushField).className}>
+          Location
+          <Input
+            value={location}
+            onChange={(e) => setLocation(e.target.value)}
+            placeholder="global"
+          />
+        </SettingsField>
+      </SettingsFormRow>
+      <SettingsFormRow className={stylex.props(styles.singleColumn).className}>
+        <SettingsField className={stylex.props(styles.flushField).className}>
+          Picker models
+          <Input
+            value={models}
+            onChange={(e) => setModels(e.target.value)}
+            placeholder="gemini-3.8-flash, gemini-3.1-pro-preview"
+          />
+        </SettingsField>
+      </SettingsFormRow>
+      {error && <InlineAlert>{error}</InlineAlert>}
+      <SettingsFormActions>
+        {onCancel && (
+          <Button variant="ghost" onClick={onCancel} disabled={saving}>
+            Cancel
+          </Button>
+        )}
+        <Button variant="primary" type="submit" disabled={!canSave}>
+          {saving ? "Saving…" : "Save"}
+        </Button>
+      </SettingsFormActions>
+    </form>
+  );
+}
+
+function ProviderRow({
+  provider: p,
+  title,
+  tile,
+  details,
+  menuItems,
+  onDiscover,
+  onRemove,
+}: {
+  provider: ProviderInfo;
+  /** Extra summary text after the masked key. */
+  details?: string;
+  /** Replaces the id-based title (the Gemini row names the product). */
+  title?: string;
+  /** Brand tile name, when it differs from the provider id. */
+  tile?: string;
+  /** Extra menu items ahead of Discover and Remove. */
+  menuItems?: React.ReactNode;
+  onDiscover?: (p: ProviderInfo) => void;
+  onRemove: (p: ProviderInfo) => void;
+}) {
+  return (
+    <SettingRow className={stylex.props(styles.row, styles.rowTop).className}>
+      <IconTile name={tile || p.id} size={28} />
+      <SettingRowText>
+        <SettingRowTitle>
+          {title || p.name || p.id}
+          {(title || p.name) && (
+            <span {...stylex.props(styles.providerId)}>{p.id}</span>
+          )}
+        </SettingRowTitle>
+        <SettingRowDescription
+          className={stylex.props(styles.truncate).className}
+        >
+          {p.apiKeyMasked || "no API key stored"}
+          {details && ` · ${details}`}
+          {p.baseURL && ` · ${p.baseURL}`}
+          {p.api && " · OpenAI-compatible"}
+          {p.catalogModels > 0 &&
+            ` · ${p.catalogModels} catalog ${
+              p.catalogModels === 1 ? "row" : "rows"
+            }`}
+          {p.discoverModels && " · discovery on"}
+        </SettingRowDescription>
+        {p.models.length > 0 ? (
+          <div {...stylex.props(styles.models)}>
+            {p.models.map((m) => (
+              <span key={m} {...stylex.props(styles.model)} title={m}>
+                {m.split("/").slice(2).join("/")}
+              </span>
+            ))}
+          </div>
+        ) : (
+          <div {...sx(styles.noModels, SELECTABLE)}>
+            No picker models, so its models are type-in only (pi/{p.id}
+            /&lt;model&gt;).
+          </div>
+        )}
+      </SettingRowText>
+      <SettingRowControl>
+        <Menu.Root>
+          <Menu.Trigger
+            aria-label={`Manage ${p.id}`}
+            render={<RowMenuButton />}
+          />
+          <Menu.Popup align="end" sideOffset={4}>
+            {menuItems}
+            {p.canDiscover && onDiscover && (
+              <Menu.Item onClick={() => onDiscover(p)}>
+                <IconSearch size={20} />
+                Discover models
+              </Menu.Item>
+            )}
+            <Menu.Item onClick={() => onRemove(p)} tone="danger">
+              <IconTrash size={20} />
+              Remove provider
+            </Menu.Item>
+          </Menu.Popup>
+        </Menu.Root>
+      </SettingRowControl>
+    </SettingRow>
   );
 }
 
@@ -317,7 +896,9 @@ function AddProviderForm({
   return (
     <SettingsForm>
       <SettingsFormTitle>Add provider</SettingsFormTitle>
-      <SettingRowDescription className="-mt-2 mb-3">
+      <SettingRowDescription
+        className={stylex.props(styles.formIntro).className}
+      >
         Use pi's slug for a known provider (xai, openrouter, groq, …), or any id
         with a base URL for an OpenAI-compatible gateway. Models are registered
         in the picker as <code>pi/&lt;provider&gt;/&lt;model&gt;</code>. List
@@ -327,8 +908,7 @@ function AddProviderForm({
       <SettingsFormRow>
         <SettingsField>
           Provider id
-          <input
-            className={settingsInputClass}
+          <Input
             value={id}
             onChange={(e) => setId(e.target.value)}
             placeholder="xai"
@@ -342,8 +922,7 @@ function AddProviderForm({
         </SettingsField>
         <SettingsField>
           API key
-          <input
-            className={settingsInputClass}
+          <Input
             type="password"
             value={apiKey}
             onChange={(e) => setApiKey(e.target.value)}
@@ -354,8 +933,7 @@ function AddProviderForm({
       <SettingsFormRow>
         <SettingsField>
           Base URL (optional)
-          <input
-            className={settingsInputClass}
+          <Input
             value={baseURL}
             onChange={(e) => setBaseURL(e.target.value)}
             placeholder="https://api.x.ai/v1"
@@ -363,8 +941,7 @@ function AddProviderForm({
         </SettingsField>
         <SettingsField>
           Model ids (optional, comma or space separated)
-          <input
-            className={settingsInputClass}
+          <Input
             value={models}
             onChange={(e) => setModels(e.target.value)}
             placeholder={
@@ -377,22 +954,21 @@ function AddProviderForm({
       <SettingsFormRow>
         <SettingsField>
           Display name (optional)
-          <input
-            className={settingsInputClass}
+          <Input
             value={name}
             onChange={(e) => setName(e.target.value)}
             placeholder="My gateway"
           />
         </SettingsField>
-        <div className="flex flex-col justify-end gap-2 pb-1.5">
-          <label className="flex cursor-pointer items-center gap-2 text-label">
+        <div {...stylex.props(styles.options)}>
+          <label {...stylex.props(styles.option)}>
             <Checkbox
               checked={custom}
               onCheckedChange={(v) => setCustom(v === true)}
             />
             OpenAI-compatible gateway (id not known to pi)
           </label>
-          <label className="flex cursor-pointer items-center gap-2 text-label">
+          <label {...stylex.props(styles.option)}>
             <Checkbox
               checked={discover}
               onCheckedChange={(v) => setDiscover(v === true)}
@@ -408,7 +984,7 @@ function AddProviderForm({
       {error && <InlineAlert>{error}</InlineAlert>}
 
       <SettingsFormActions>
-        <Button variant="soft" onClick={onClose} disabled={saving}>
+        <Button variant="ghost" onClick={onClose} disabled={saving}>
           Cancel
         </Button>
         <Button

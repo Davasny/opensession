@@ -1,11 +1,15 @@
+import * as stylex from "@stylexjs/stylex";
 import React from "react";
 import { z } from "zod";
 import { DEFAULT_REPO_ID } from "./brand";
+import type { Place } from "./new-layout-place";
 import type { Group } from "./sidebar-types";
 import type { FeedItem, UnifiedSession } from "./types";
 import { sessionRepoOr } from "./session-repo";
 import { onRepoCountChanged, repoCount } from "./repo-count";
 import { RepoTile } from "../components/RepoTile";
+import { classString } from "../ui/sx";
+import { color } from "../ui/tokens.stylex";
 
 // Per-person group dots share the repo-tile swatch palette (RepoTile.tsx) —
 // the same deterministic hash keeps each teammate's color stable.
@@ -15,11 +19,43 @@ import { RepoTile } from "../components/RepoTile";
 // with Normal on blue so the queue reads at a glance; `dot` colors the row
 // circle of tickets that have no linked session (a session's live status
 // still wins the dot).
+// `tone` is the ink as a StyleX style; `cls` is the same style as a class
+// string, for a call site that hands it to an icon's `className`.
+const priorityInk = stylex.create({
+  red: { color: color.red },
+  yellow: { color: color.yellow },
+  blue: { color: color.blue },
+  faint: { color: color.faint },
+});
 export const SUPPORT_PRIORITY_GROUPS = [
-  { p: 0, label: "Urgent", cls: "text-red", dot: "var(--red)" },
-  { p: 1, label: "High", cls: "text-yellow", dot: "var(--yellow)" },
-  { p: 2, label: "Normal", cls: "text-blue", dot: "var(--blue)" },
-  { p: 3, label: "Low", cls: "text-faint", dot: "var(--text-faint)" },
+  {
+    p: 0,
+    label: "Urgent",
+    tone: priorityInk.red,
+    cls: classString(priorityInk.red),
+    dot: "var(--red)",
+  },
+  {
+    p: 1,
+    label: "High",
+    tone: priorityInk.yellow,
+    cls: classString(priorityInk.yellow),
+    dot: "var(--yellow)",
+  },
+  {
+    p: 2,
+    label: "Normal",
+    tone: priorityInk.blue,
+    cls: classString(priorityInk.blue),
+    dot: "var(--blue)",
+  },
+  {
+    p: 3,
+    label: "Low",
+    tone: priorityInk.faint,
+    cls: classString(priorityInk.faint),
+    dot: "var(--text-faint)",
+  },
 ] as const;
 export const SUPPORT_PRIORITY_DOT: Record<number, string> = Object.fromEntries(
   SUPPORT_PRIORITY_GROUPS.map((g) => [g.p, g.dot]),
@@ -101,8 +137,8 @@ export function readExpanded(): Set<string> {
 
 // ── Grouping / filtering controls (the filter popover) ─────────────────────
 // Two independent answers shape the list. "Group by" chooses the row sections:
-// Inbox (Active / Snoozed), Activity (In progress / Needs action / Recent /
-// Yesterday / Earlier), or Status (Needs input / In progress / …). "Group by
+// Inbox (Active / Snoozed), Activity (Merged / In progress / Needs action /
+// Recent / Yesterday / Earlier), or Status (Needs input / In progress / …). "Group by
 // project" then decides whether those sections are global or repeated inside
 // each project. Repo and Person only narrow the same inventory.
 export type GroupBy = "inbox" | "activity" | "status";
@@ -145,6 +181,20 @@ export function defaultGroupBy(): GroupBy {
 export function defaultByProject(): boolean {
   const count = repoCount();
   return count === null || count > 1;
+}
+
+/**
+ * The lens a list shows. The new layout's Sessions place is always your own
+ * list, so a teammate picked elsewhere (the People page, a facepile, an
+ * @mention) stays stored for those surfaces but does not scope it.
+ */
+export function filterForPlace(
+  filter: FilterState,
+  place: Place | undefined,
+): FilterState {
+  return place === "sessions" && filter.person !== "me"
+    ? { ...filter, person: "me" }
+    : filter;
 }
 
 export interface FilterState {

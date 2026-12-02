@@ -106,7 +106,11 @@ struct TranscriptRow: View {
                     onFork: onForkMessage
                 )
             } else if entry.isAssistant, entry.isReasoning == true {
-                ReasoningSummaryRow(entry: entry, isActive: isActiveReasoning)
+                ReasoningStepRow(
+                    entry: entry,
+                    isActive: isActiveReasoning,
+                    state: expansionState("reasoning-\(entry.id)", false)
+                )
             } else if entry.isAssistant {
                 AssistantMessage(
                     entry: entry,
@@ -183,11 +187,41 @@ struct TranscriptRow: View {
             )
         case .note(let thread):
             TimelineThreadCard(thread: thread, sessionId: sessionId, context: comments)
+        case .progress(let group, let work):
+            // Folded like the check-back work it may hold: Steps · Open opens
+            // it, and a row with only earlier updates stays closed.
+            ProgressStatusRow(
+                group: group,
+                work: work,
+                sessionId: sessionId,
+                worktreeDir: worktreeDir,
+                state: expansionState(
+                    "progress-\(block.id)",
+                    work != nil && (Self.loopsOpenForScreenshot || activity.work == .open)
+                ),
+                expansionState: expansionState,
+                activity: activity
+            )
         }
     }
 }
 
 // MARK: - Messages
+
+/// Your bubble's outline: a pill while the text fits on one line, the usual
+/// rounded rectangle once it wraps, because a pill around a paragraph reads as
+/// a lozenge. The shape gets its own frame, so no measuring is needed; the web
+/// measures instead (lib/single-line-bubble.ts).
+struct MessageBubbleShape: Shape {
+    var singleLineHeight: CGFloat
+
+    func path(in rect: CGRect) -> Path {
+        if rect.height <= singleLineHeight {
+            return Capsule(style: .circular).path(in: rect)
+        }
+        return RoundedRectangle(cornerRadius: 18, style: .continuous).path(in: rect)
+    }
+}
 
 /// A person's message. No name label — the right alignment already says who
 /// wrote it — unless someone ELSE wrote this turn, in which case the label is
@@ -270,7 +304,7 @@ struct UserBubble: View {
                 // web trims them the same way.
                 let bubbleText = entry.text.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !bubbleText.isEmpty {
-                    let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    let shape = MessageBubbleShape(singleLineHeight: singleLineHeight)
                     Text(bubbleText)
                         .font(.body)
                         .padding(.horizontal, 14)
@@ -279,11 +313,12 @@ struct UserBubble: View {
                         .userMessagePanelCompat(
                             in: shape,
                             // A teammate's routed-back reply gets its own
-                            // surface, like the web's: a neutral grey bubble
-                            // would read as the driver's own words.
+                            // surface, like the web's. Your own words wear the
+                            // accent so they are easy to find; a teammate's
+                            // plain turn stays on the neutral grey.
                             tint: attribution?.viaSlack == true
                                 ? OS1VisualStyle.humanReply.opacity(0.12)
-                                : nil
+                                : attribution == nil ? OS1VisualStyle.userBubble : nil
                         )
                         .overlay {
                             if needsHairline {
@@ -335,7 +370,6 @@ struct UserBubble: View {
                 if let item = outboxItem, let outbox {
                     OutboxMessageStatus(
                         item: item,
-                        isSending: outbox.sendingId == item.id,
                         onEdit: onEditUnsent.map { edit in { edit(item) } },
                         onRetry: item.failed ? { outbox.retry(id: item.id) } : nil,
                         onDelete: { onDeleteUnsent?(item) }
@@ -343,6 +377,9 @@ struct UserBubble: View {
                 }
             }
             .frame(maxWidth: userMessageMaxWidth, alignment: .trailing)
+            // An unsent message reads as not there yet, as on the web: the
+            // whole message fades instead of saying "Sending…".
+            .opacity(outboxItem != nil ? 0.7 : 1)
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
     }
@@ -362,6 +399,18 @@ struct UserBubble: View {
     /// too small to carry the shape alone: dark puts the bubble a few points
     /// over a near-black page, and on the Mac it is the LIFTED surface, about
     /// 6/255 off the window background in light.
+    /// The tallest a one-line bubble gets: the body line with half a line
+    /// of slack for an emoji, plus the 10pt padding above and below.
+    private var singleLineHeight: CGFloat {
+        #if os(macOS)
+        let font = NSFont.preferredFont(forTextStyle: .body, options: [:])
+        let line = font.ascender - font.descender + font.leading
+        #else
+        let line = UIFont.preferredFont(forTextStyle: .body).lineHeight
+        #endif
+        return line * 1.5 + 20
+    }
+
     private var needsHairline: Bool {
         #if os(macOS)
         true
@@ -371,142 +420,160 @@ struct UserBubble: View {
     }
 }
 
-/// Delivery state stays attached to the message it describes. A send can be
-/// retried for minutes or refused outright, and neither should turn the chat
-/// blank after the composer has already cleared.
+/// The quiet row under a message that has not gone out yet: only edit and
+/// delete, drawn like the icons under a sent bubble, the same as the web's
+/// `PendingMessageActions`. Waiting and sending say nothing; the faded bubble
+/// already does. Only a send the server refused says why, and offers a retry,
+/// because that one will not go out on its own.
 private struct OutboxMessageStatus: View {
     let item: Outbox.Item
-    let isSending: Bool
     var onEdit: (() -> Void)?
     var onRetry: (() -> Void)?
     let onDelete: () -> Void
 
-    private var isError: Bool { item.failed || item.attempts > 0 }
-
-    private var label: String {
-        if item.failed {
-            return item.lastError.map { "Couldn’t send: \($0)" } ?? "Couldn’t send"
-        }
-        if item.attempts > 0 {
-            return item.lastError.map { "Couldn’t send. Retrying: \($0)" }
-                ?? "Couldn’t send. Retrying…"
-        }
-        return isSending ? "Sending…" : "Waiting to send…"
-    }
-
     var body: some View {
-        VStack(alignment: .trailing, spacing: 0) {
-            Label(label, systemImage: isError ? "exclamationmark.circle.fill" : "arrow.up.circle")
-                .font(.caption)
-                .foregroundStyle(isError ? OS1VisualStyle.redInk : OS1VisualStyle.textFaint)
-                .multilineTextAlignment(.trailing)
-                .lineLimit(3)
-            HStack(spacing: 16) {
+        VStack(alignment: .trailing, spacing: 2) {
+            if item.failed {
+                Text(item.lastError.map { "Couldn’t send: \($0)" } ?? "Couldn’t send")
+                    .font(.caption)
+                    .foregroundStyle(OS1VisualStyle.redInk)
+                    .multilineTextAlignment(.trailing)
+                    .lineLimit(3)
+            }
+            HStack(spacing: 2) {
                 if let onRetry {
-                    Button("Retry", action: onRetry)
-                        .foregroundStyle(OS1VisualStyle.redInk)
+                    Button(action: onRetry) { BubbleActionIcon(name: "arrow.clockwise") }
+                        .accessibilityLabel("Retry sending")
                 }
                 if let onEdit {
-                    Button("Edit", action: onEdit)
+                    Button(action: onEdit) { BubbleActionIcon(name: "pencil") }
+                        .accessibilityLabel("Edit unsent message")
                 }
-                Button("Delete", role: .destructive, action: onDelete)
+                Button(action: onDelete) { BubbleActionIcon(name: "trash") }
+                    .accessibilityLabel("Delete unsent message")
             }
-            .font(.caption.weight(.medium))
-            .foregroundStyle(OS1VisualStyle.textDim)
             .buttonStyle(.plain)
-            .frame(minHeight: 40)
+            .padding(.top, -2)
         }
     }
 }
 
-/// Provider reasoning is visible activity, not an answer. A generated bold
-/// heading is normalized to regular-weight quiet text; any body keeps markdown
-/// structure at the same dimmed hierarchy.
-struct ReasoningSummaryRow: View {
-    let entry: TranscriptEntry
+/// One thinking step, drawn like a tool row: a lightbulb, "Thinking" and one
+/// line of what it was about. Opening it shows the full trace, and the one
+/// line goes, since the trace right below starts with it. Adjacent reasoning
+/// entries join one step instead of a ladder of near-identical traces.
+/// Mirrors the web's `ReasoningStep`.
+struct ReasoningStepRow: View {
+    let entries: [TranscriptEntry]
+    /// The thought the live turn is still on: its label shimmers.
     var isActive = false
+    let state: TurnFoldState
 
-    private var display: ReasoningSummaryDisplay {
-        ReasoningSummaryDisplay(entry.text)
+    init(entries: [TranscriptEntry], isActive: Bool = false, state: TurnFoldState) {
+        self.entries = entries
+        self.isActive = isActive
+        self.state = state
+    }
+
+    init(entry: TranscriptEntry, isActive: Bool = false, state: TurnFoldState) {
+        self.init(entries: [entry], isActive: isActive, state: state)
+    }
+
+    private var displays: [ReasoningSummaryDisplay] {
+        entries.map { ReasoningSummaryDisplay($0.text) }
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            if let title = display.activityTitle(isActive: isActive) {
+        let displays = displays
+        let excerpt = ThinkingStep.excerpt(displays)
+        let hasBody = displays.contains { !$0.body.isEmpty }
+        let open = hasBody && state.expanded
+        VStack(alignment: .leading, spacing: 4) {
+            if hasBody {
+                Button {
+                    withAnimation(.snappy(duration: 0.2, extraBounce: 0)) {
+                        state.toggle()
+                    }
+                } label: {
+                    row(excerpt: open ? "" : excerpt, open: open)
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint(open ? "Hide the reasoning" : "Show the reasoning")
+            } else {
+                row(excerpt: excerpt, open: false)
+            }
+
+            if open {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(Array(displays.enumerated()), id: \.offset) { _, display in
+                        if !display.body.isEmpty {
+                            MarkdownBody(display.body, dimmed: true)
+                        }
+                    }
+                }
+                .textSelection(.enabled)
+                // Under the label, not the glyph, as a tool call's body sits.
+                .padding(.leading, ToolRowMetrics.textInset)
+                .padding(.trailing, 16)
+                .padding(.bottom, 6)
+                .transition(.opacity)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        #if os(macOS)
+        .contextMenu {
+            Button {
+                copyToPasteboard(entries.map(\.text).joined(separator: "\n\n"))
+            } label: {
+                Label("Copy reasoning", systemImage: "document.on.document")
+            }
+            if let last = entries.last {
+                TimestampLabel(date: last.timestampDate)
+            }
+        }
+        #endif
+    }
+
+    private func row(excerpt: String, open: Bool) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: ToolRowMetrics.iconSpacing) {
+            // The glyph turns into the disclosure chevron when open, as a
+            // tool row's does.
+            ToolRowIcon(symbol: open ? "chevron.down" : "lightbulb")
+            Group {
                 if isActive {
-                    ActiveReasoningTitle(title: title)
+                    ShimmerText("Thinking")
                 } else {
-                    Text(title)
-                        .font(.body)
+                    Text("Thinking")
                         .foregroundStyle(OS1VisualStyle.textDim)
                 }
             }
-            if !display.body.isEmpty {
-                MarkdownBody(display.body, dimmed: true)
+            .font(.subheadline)
+            .lineLimit(1)
+            .fixedSize()
+            if !excerpt.isEmpty {
+                Text(excerpt)
+                    .font(.footnote)
+                    .foregroundStyle(OS1VisualStyle.textFaint)
+                    .lineLimit(1)
             }
+            Spacer(minLength: 0)
         }
-        .padding(.vertical, 2)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .textSelection(.enabled)
-        #if os(macOS)
-        // On iOS the long press selects text instead (see AssistantMessage).
-        .contextMenu {
-            Button {
-                copyToPasteboard(entry.text)
-            } label: {
-                Label("Copy reasoning summary", systemImage: "doc.on.doc")
-            }
-            TimestampLabel(date: entry.timestampDate)
-        }
-        #endif
-        .accessibilityLabel(isActive ? "Active reasoning" : "Reasoning summary")
-        .accessibilityValue(entry.text)
+        .toolRowFrame()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(isActive ? "Thinking, in progress" : "Thinking")
+        .accessibilityValue(excerpt)
     }
 }
 
-/// A small isolated animation subtree. Its timeline redraws only this title,
-/// never the transcript row or lazy stack around it. Reduce Motion does not
-/// instantiate a timeline and uses the brighter, static endpoint instead.
+/// The title of reasoning still in progress, swept by the shared shimmer.
 private struct ActiveReasoningTitle: View {
     let title: String
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
     var body: some View {
-        Group {
-            if reduceMotion {
-                label.foregroundStyle(OS1VisualStyle.text)
-            } else {
-                TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { context in
-                    let cycle = context.date.timeIntervalSinceReferenceDate
-                        .truncatingRemainder(dividingBy: 1.8) / 1.8
-                    label
-                        .foregroundStyle(OS1VisualStyle.textDim)
-                        .overlay {
-                            label
-                                .foregroundStyle(OS1VisualStyle.text)
-                                .mask {
-                                    GeometryReader { geometry in
-                                        let width = max(36, geometry.size.width * 0.42)
-                                        LinearGradient(
-                                            colors: [.clear, .black, .clear],
-                                            startPoint: .leading,
-                                            endPoint: .trailing
-                                        )
-                                        .frame(width: width)
-                                        .offset(x: (geometry.size.width + width) * cycle - width)
-                                    }
-                                }
-                        }
-                }
-            }
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(title)
-    }
-
-    private var label: some View {
-        Text(title).font(.body)
+        ShimmerText(title)
+            .font(.body)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(title)
     }
 }
 
@@ -678,19 +745,25 @@ private struct UserBubbleActions: View {
                     copied = false
                 }
             } label: {
-                icon(copied ? "checkmark" : "doc.on.doc", tint: copied ? OS1VisualStyle.greenInk : nil)
+                BubbleActionIcon(name: copied ? "checkmark" : "doc.on.doc", tint: copied ? OS1VisualStyle.greenInk : nil)
             }
             .accessibilityLabel(copied ? "Copied" : "Copy message")
             if let onEdit {
-                Button(action: onEdit) { icon("pencil", tint: nil) }
+                Button(action: onEdit) { BubbleActionIcon(name: "pencil") }
                     .accessibilityLabel("Edit and send again")
             }
         }
         .buttonStyle(.plain)
         .padding(.top, -2)
     }
+}
 
-    private func icon(_ name: String, tint: Color?) -> some View {
+/// One glyph in the quiet row under a person's bubble.
+private struct BubbleActionIcon: View {
+    let name: String
+    var tint: Color?
+
+    var body: some View {
         Image(systemName: name)
             .font(.system(size: 13, weight: .medium))
             .foregroundStyle(tint ?? OS1VisualStyle.textFaint)
@@ -796,12 +869,11 @@ struct NoticeRow: View {
                     // The title is one line and stays one line. The body
                     // below is where the detail lives, which is what kept a
                     // folded notice from printing its whole text twice.
+                    // The title is the toggle, as on the web: a "show" label
+                    // beside it only added noise to a line most people never
+                    // open. The accessibility value still says which it is.
                     Text(notice.title)
                         .lineLimit(notice.isCollapsible && !state.expanded ? 2 : nil)
-                    if notice.isCollapsible {
-                        Text(state.expanded ? "hide" : "show")
-                            .foregroundStyle(OS1VisualStyle.link)
-                    }
                 }
                 .font(.footnote)
                 .foregroundStyle(tone.color)
@@ -920,12 +992,16 @@ struct StreamingBubble: View {
     }
 }
 
-/// The live run, at the end of the transcript: an amber pulse and the
-/// ticking clock, sitting directly under the last message so it reads as
-/// something that message is still doing. It used to ride the composer, which
-/// put the state on the field you type in rather than on the work.
+/// The live run, at the end of the transcript: an amber pulse and the run's
+/// elapsed time, counted from its first second, sitting directly under the
+/// last message so it reads as something that message is still doing. A
+/// tool, a thought or a reply already shows itself above, so the row adds no
+/// words; the phase is still announced to VoiceOver, which cannot see the
+/// dot. Mirrors the web's `BusyWorking`.
 struct RunStatusFooter: View {
     let since: Date?
+    /// The transcript ends on an open thought (`ThinkingStep`).
+    var isThinking = false
 
     var body: some View {
         HStack(spacing: 6) {
@@ -933,27 +1009,22 @@ struct RunStatusFooter: View {
             // the sessions list's in-progress lane, the tab strip's running
             // pill — so the transcript says "running" in the same voice.
             PulsingDot(color: OS1VisualStyle.yellowInk, size: 6)
-            // The web's BusyWorking copy: "Working", then after ten seconds
-            // "Still working · 24s". It only claims what is known, that the
-            // run is active. Ticks once a second, inside this node only.
-            TimelineView(.periodic(from: .now, by: 1)) { context in
-                let elapsed = since.map { context.date.timeIntervalSince($0) } ?? 0
-                HStack(spacing: 4) {
-                    Text(elapsed < 10 ? "Working" : "Still working")
-                        .foregroundStyle(OS1VisualStyle.textDim)
-                    if elapsed >= 10, let label = TranscriptFormat.duration(elapsed) {
-                        Text(verbatim: "· \(label)")
-                            .monospacedDigit()
-                            .foregroundStyle(OS1VisualStyle.textFaint)
-                            .accessibilityHidden(true)
-                    }
+            // Ticks on the run's own second boundaries, inside this node
+            // only, so the count never skips.
+            if let since {
+                TimelineView(.periodic(from: since, by: 1)) { context in
+                    Text(verbatim: LiveElapsed.label(context.date.timeIntervalSince(since)))
+                        .monospacedDigit()
+                        .foregroundStyle(OS1VisualStyle.textFaint)
                 }
+                .font(.footnote)
+                // The elapsed value is not read out every second.
+                .accessibilityHidden(true)
             }
-            .font(.footnote.weight(.medium))
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("Working")
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(isThinking ? "Thinking" : "Working")
     }
 }
 

@@ -93,15 +93,14 @@ import {
 import {
   IconPaperclip,
   IconArrowUp,
-  IconChevronDown,
   IconChevronRight,
   IconChecklist,
   IconCrosshair,
   IconDelegate,
   IconGlobe,
   IconConnections,
-  IconDotsHorizontal,
   IconEye,
+  IconPullRequest,
   IconReturn,
   IconBox,
   IconMessage,
@@ -132,48 +131,39 @@ import { displayName } from "../brand-logos";
 import { IconTile } from "./BrandTile";
 import { Tooltip } from "../ui/tooltip";
 import { Modal, useEnterOnMount } from "../ui/modal";
-import { useShortcutKeys } from "../hooks/useShortcutBindings";
+import { useShortcutLabel } from "../hooks/useShortcutBindings";
 import { matchesShortcut } from "../lib/shortcuts";
 import { foregroundFileComposerOwns, hasDraggedFiles } from "../lib/file-drag";
 import { FullPageFileDropOverlay } from "./FullPageFileDropOverlay";
 import { NewSessionPrPicker } from "./NewSessionPrPicker";
 import { askSurface } from "../lib/tinted-surface";
 import { toast } from "../ui/toast";
-import { cn } from "../ui/cn";
+import { pickFiles } from "../lib/file-picker";
+import { SendButton } from "../ui/send-button";
 import { PhoneTopBar, PhoneTopBarAction } from "../ui/top-bar";
-import { paletteIconBtnOn } from "../lib/palette-classes";
+import { PaletteIconButton } from "../ui/palette-icon-button";
+import { Button } from "../ui/button";
+import { InlineAlert } from "../ui/state";
+import { RowCheck } from "./composer/RowCheck";
+import * as stylex from "@stylexjs/stylex";
 import {
-  ASK_BTN_ON,
-  ASK_SURFACE,
-  CHEVRON,
-  CREATE_ACTIONS,
-  CREATE_CARET,
-  CREATE_KBD,
-  CREATE_LABELS,
-  CREATE_MAIN,
-  CREATE_MAIN_SPLIT,
-  CREATE_MAIN_WHOLE,
-  CREATE_MENU,
-  CREATE_MENU_ITEM,
-  CREATE_SPLIT,
-  CYCLE_SHORTCUT,
-  EDGE_DIVIDER,
-  ERROR,
-  FOOTER,
-  FOOTER_ICON_BTN,
-  FOOTER_LEFT,
-  FOOTER_RIGHT,
-  HEADER,
-  INLINE_CARD,
-  MOBILE_PICKER,
-  MOBILE_TRIGGER,
-  MODEL_PILL,
+  color,
+  leading,
+  media,
+  space,
+  text,
+  weight,
+} from "../ui/tokens.stylex";
+import { a11y } from "../ui/visually-hidden";
+import {
   MULTI_MODIFIER,
-  PHONE_SEND,
-  TRIGGER_STRONG,
-  type CreateAction,
+  newSessionStyles as ns,
   type CreateStatus,
 } from "../lib/new-session-classes";
+import { composerBoxStyles } from "../lib/composer-classes";
+import { useKeyboardOpen } from "../lib/composer-keyboard";
+import { newSession as nsGeometry, picker } from "../lib/composer.stylex";
+import { paletteStyles } from "../lib/palette-classes";
 import {
   consumePendingDraftParks,
   draftParkInFlight,
@@ -189,6 +179,86 @@ import {
   type Worktree,
 } from "../lib/new-session-state";
 
+const styles = stylex.create({
+  /** The footer's labelled controls keep their size; the model pill gives. */
+  footerFixed: { flexShrink: 0 },
+  /** Create holds its size; on a phone's inline card it spans the row
+   *  under the other controls. */
+  create: {
+    flexShrink: 0,
+    order: { default: null, [media.phone]: 2 },
+    marginTop: { default: null, [media.phone]: space.s2 },
+    width: { default: null, [media.phone]: "100%" },
+  },
+  /* The "+" menu's rows. Base UI items own their row look (ui/menu); a row
+     that wants a wider gap between its halves says so on its leading half,
+     4px past the item's own 8px. */
+  menu: { minWidth: picker.menuWide, maxWidth: picker.maxWidth },
+  submenu: { maxWidth: picker.maxWidth },
+  between: { justifyContent: "space-between" },
+  selected: { backgroundColor: color.hover },
+  lead: {
+    display: "flex",
+    minWidth: 0,
+    alignItems: "center",
+    gap: space.s8,
+    marginInlineEnd: space.s4,
+  },
+  leadFixed: { flex: "none" },
+  leadWide: { gap: space.s10 },
+  value: {
+    display: "flex",
+    minWidth: 0,
+    alignItems: "center",
+    gap: space.s4,
+    color: color.dim,
+  },
+  valueFixed: { flex: "none" },
+  truncate: {
+    minWidth: 0,
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+  },
+  grow: { flex: "1 1 0%" },
+  glyph: { flexShrink: 0, color: color.dim },
+  glyphFaint: { flexShrink: 0, color: color.faint },
+  faint: { color: color.faint },
+  stack: {
+    display: "flex",
+    minWidth: 0,
+    flexDirection: "column",
+    gap: space.s2,
+  },
+  note: {
+    whiteSpace: "normal",
+    fontSize: text.label,
+    fontWeight: weight.regular,
+    lineHeight: leading.snug,
+    color: color.faint,
+  },
+  goal: {
+    minWidth: 0,
+    maxWidth: nsGeometry.goalReadout,
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+    color: color.dim,
+  },
+  servicesHint: {
+    maxWidth: nsGeometry.servicesHint,
+    paddingInline: space.s8,
+    paddingBottom: space.s4,
+    fontSize: text.label,
+    fontWeight: weight.regular,
+    lineHeight: leading.snug,
+    color: color.faint,
+  },
+});
+
+/** One StyleX class string, for a primitive that takes `className`. */
+const cx = (...s: stylex.StyleXStyles[]) => stylex.props(...s).className;
+
 export type { NewSessionCreateDraft } from "../lib/new-session-state";
 
 type NewSessionCreateMessage = Extract<
@@ -199,7 +269,7 @@ type NewSessionCreateMessage = Extract<
 };
 
 interface AskSurfaceStyle extends React.CSSProperties {
-  "--palette-ask-bg": string;
+  "--composer-wash": string;
 }
 
 export function NewSession({
@@ -542,16 +612,8 @@ export function NewSession({
     const account = accounts.find((item) => item.id === accountId);
     if (accountId && account?.provider !== accountProvider) setAccountId("");
   }, [accountProvider, accountId, accounts]);
-  // What a create does with the view behind the palette. Chosen from the
-  // Create split-button's dropdown; the primary button reflects the choice.
-  const [chosenCreateAction, setCreateAction] = useState<CreateAction>("open");
-  // Inline there is no view behind the card: "background" would leave you on an
-  // empty page and "more" is what the card already does, so a create opens the
-  // session it just made. The caret that picks between them is hidden too.
-  const createAction: CreateAction = inline ? "open" : chosenCreateAction;
-  const [createMenuOpen, setCreateMenuOpen] = useState(false);
-  const createSplitRef = useRef<HTMLDivElement>(null);
   const isPhone = useIsPhone();
+  const keyboardOpen = useKeyboardOpen();
   /** The palette as a phone sheet: close and send ride in the top bar, and the
    *  footer keeps only the tools. The inline card has no bar of its own to put
    *  them in, so it keeps the footer's Create at every width. */
@@ -566,7 +628,7 @@ export function NewSession({
     [],
   );
   const sendKey = effectiveSendKey(storedSendKey);
-  const attachKeys = useShortcutKeys("composer-attach");
+  const attachChord = useShortcutLabel("composer-attach");
 
   // One choice: This machine or a Sandbox. Which provider backs "Sandbox" is
   // the workspace's decision (its default, else the one ready connection), so
@@ -716,9 +778,8 @@ export function NewSession({
   // controls, so while dictating the pill takes the whole row.
   const [dictating, setDictating] = useState(false);
   const phoneDictating = isPhone && dictating;
-  // Hidden <input type="file"> driven by the "Add file" button — the mobile
+  // Hidden file picker driven by the "Add file" button — the mobile
   // path, since there's no clipboard paste there.
-  const fileInputRef = useRef<HTMLInputElement>(null);
 
   // (The prompt is focused on open by Modal.Content's initialFocus — a mount
   // effect here would run a frame before the dialog's popup exists.)
@@ -743,48 +804,11 @@ export function NewSession({
   // (The prompt's auto-grow, its scroll-fade and the draft store it writes
   // through all live in NewSessionPrompt now, beside the text they read.)
 
-  // Close the Create dropdown on an outside click.
-  useEffect(() => {
-    if (!createMenuOpen) return;
-    function onDown(e: MouseEvent) {
-      if (
-        createSplitRef.current &&
-        e.target instanceof Node &&
-        !createSplitRef.current.contains(e.target)
-      ) {
-        setCreateMenuOpen(false);
-      }
-    }
-    document.addEventListener("mousedown", onDown);
-    return () => document.removeEventListener("mousedown", onDown);
-  }, [createMenuOpen]);
-
-  // Step through the Create options without leaving the prompt: the primary
-  // button's label is the feedback, and an open dropdown moves its check. This
-  // rides on the dialog rather than on window because Base UI's
-  // popup stops keydown propagation before it leaves the card, which is also
-  // why it can use a chord the rest of the app is free to bind elsewhere.
-  function cycleCreateAction(e: React.KeyboardEvent) {
-    if (busy) return;
-    if (!(e.metaKey || e.ctrlKey) || !e.altKey || e.shiftKey) return;
-    const step = e.code === "ArrowDown" ? 1 : e.code === "ArrowUp" ? -1 : 0;
-    if (!step) return;
-    e.preventDefault();
-    const at = CREATE_ACTIONS.indexOf(createAction);
-    setCreateAction(
-      CREATE_ACTIONS[
-        (at + step + CREATE_ACTIONS.length) % CREATE_ACTIONS.length
-      ],
-    );
-  }
-
   function handleCardKeyDown(e: React.KeyboardEvent) {
     if (!busy && matchesShortcut(e, "composer-attach")) {
       e.preventDefault();
-      fileInputRef.current?.click();
-      return;
+      pickAttachments();
     }
-    cycleCreateAction(e);
   }
 
   useEffect(() => {
@@ -914,9 +938,9 @@ export function NewSession({
       clearDraft(DRAFT_KEY);
       if (consumedWorkspaceId)
         consumeNewSessionWorkspaceDraft(consumedWorkspaceId);
-      // "Create more" stays in the palette and resets for the next task. The
-      // other actions close it after App handles the same announcement.
-      if (createAction === "more" || inline) {
+      // The inline card stays on the page and resets for the next task. The
+      // palette closes after App handles the same announcement.
+      if (inline) {
         setStatus({ kind: "idle" });
         promptHandle.current?.setText("");
         setImages([]);
@@ -926,7 +950,7 @@ export function NewSession({
         setBranchEdited(false);
         promptRef.current?.focus();
       } else {
-        createdRef.current = createAction === "open";
+        createdRef.current = true;
         onBack();
       }
     }
@@ -961,6 +985,12 @@ export function NewSession({
     adoptDraftAttachments();
     const rejected = results.flatMap((result) => result.rejected);
     if (rejected.length) alert(`Couldn't attach:\n${rejected.join("\n")}`);
+  }
+
+  function pickAttachments() {
+    void pickFiles().then((files) => {
+      if (files.length) void addAttachments(files);
+    });
   }
 
   const addDroppedAttachments = useEffectEvent((picked: FileList | File[]) => {
@@ -1092,8 +1122,8 @@ export function NewSession({
     const attachRepos = extraRepos.filter((id) => id !== createRepo);
     const createMode = mode;
 
-    // With "Create more" off, App tears down the palette when the
-    // session_created event arrives (and drops us into the new session).
+    // App tears down the palette when the session_created event arrives (and
+    // drops us into the new session).
     setStatus({ kind: "creating" });
     creatingRef.current = true;
     // Workspace linkage: scoped to an existing workspace (the tab/sidebar +),
@@ -1147,12 +1177,9 @@ export function NewSession({
     if (images.length) optimisticCreate.images = images;
     if (files.length) optimisticCreate.files = files;
     if (pastedBlocks.length) optimisticCreate.pastedTexts = pastedBlocks;
-    // The default action opens against this deterministic id without waiting
-    // for workspace or model setup. This assignment replaces the former
-    // `createAction === "open" ? { openImmediately: true }` fragment.
-    // The other actions keep their own surface.
-    if (createAction === "open") optimisticCreate.openImmediately = true;
-    if (createAction === "background") optimisticCreate.background = true;
+    // A create opens against this deterministic id without waiting for
+    // workspace or model setup.
+    optimisticCreate.openImmediately = true;
 
     const createMessage: NewSessionCreateMessage = {
       type: "create_session",
@@ -1241,16 +1268,14 @@ export function NewSession({
     try {
       send(createMessage);
       consumePendingDraftParks(prompt, workspaceId, createWorkspaceId);
-      if (createAction === "open") {
-        // The send was accepted. Consume the global composer now, before App
-        // opens the optimistic session, so reopening it during workspace setup
-        // starts on the next message rather than the one already queued.
-        // App owns the submitted copy and restores it if creation fails.
-        promptHandle.current?.dropPendingDraftWrite();
-        dropStagingAttachments(DRAFT_KEY);
-        clearDraft(DRAFT_KEY);
-        promptHandle.current?.setText("");
-      }
+      // The send was accepted. Consume the global composer now, before App
+      // opens the optimistic session, so reopening it during workspace setup
+      // starts on the next message rather than the one already queued.
+      // App owns the submitted copy and restores it if creation fails.
+      promptHandle.current?.dropPendingDraftWrite();
+      dropStagingAttachments(DRAFT_KEY);
+      clearDraft(DRAFT_KEY);
+      promptHandle.current?.setText("");
       onCreateStarted?.(optimisticCreate);
     } catch (error) {
       creatingRef.current = false;
@@ -1434,7 +1459,7 @@ export function NewSession({
   // `transparent` rather than an opaque colour, because the palette is glass
   // and an opaque tint would paint the blur out.
   const askSurfaceStyle: AskSurfaceStyle = {
-    "--palette-ask-bg": askSurface("transparent"),
+    "--composer-wash": askSurface("transparent"),
   };
 
   // The card itself: the same rows whether it floats over the page as a
@@ -1452,7 +1477,7 @@ export function NewSession({
           project, commit. One row rather than two, because a sheet over an
           open keyboard has about half a screen to spend and an attachment
           takes its share of it. */}
-      <PhoneTopBar className={cn(HEADER, edges.top && EDGE_DIVIDER)}>
+      <PhoneTopBar xstyle={[ns.header, edges.top && ns.headerEdge]}>
         {phoneBar && (
           <>
             <Modal.Close
@@ -1465,12 +1490,21 @@ export function NewSession({
             />
             {/* The sheet still has a name, it just isn't drawn: the dialog
                 needs one, and a screen reader has no card to look at. */}
-            <Modal.Title className="sr-only">New session</Modal.Title>
+            <div {...stylex.props(a11y.visuallyHidden)}>
+              <Modal.Title>New session</Modal.Title>
+            </div>
           </>
         )}
-        <div className={MOBILE_PICKER}>
+        <div {...stylex.props(ns.mobilePicker)}>
           <PaletteSelect
-            className={cn(TRIGGER_STRONG, MOBILE_TRIGGER)}
+            icon={
+              repo === NO_REPO ? (
+                <IconMessage size={20} />
+              ) : (
+                <RepoTile name={repo} />
+              )
+            }
+            caret={forceMode !== "scratch"}
             title="Project"
             value={repo}
             options={[
@@ -1543,12 +1577,9 @@ export function NewSession({
             ariaLabel="Project"
             isPhone={isPhone}
           >
-            {repo === NO_REPO ? (
-              <IconMessage className="shrink-0" size={18} />
-            ) : (
-              <RepoTile name={repo} />
-            )}
-            <span className="truncate">
+            {/* The palette's title: full ink, where the ghost button's own
+                label is dim. */}
+            <span {...stylex.props(ns.title)}>
               {repo === NO_REPO
                 ? "No repo"
                 : repoOptionLabel(repo) || repo || "No repositories"}
@@ -1557,14 +1588,11 @@ export function NewSession({
                 the same shorthand the session header's repo pill uses. */}
             {extraRepos.length > 0 && (
               <span
-                className="shrink-0 text-label font-medium text-dim"
+                {...stylex.props(ns.extraRepos)}
                 title={extraRepos.map(repoOptionLabel).join(", ")}
               >
                 +{extraRepos.length}
               </span>
-            )}
-            {forceMode !== "scratch" && (
-              <IconChevronDown className={CHEVRON} size={22} />
             )}
           </PaletteSelect>
           <NewRepoDialog
@@ -1574,33 +1602,44 @@ export function NewSession({
           />
         </div>
         {phoneBar && (
-          <button
-            type="button"
-            className={PHONE_SEND}
+          <SendButton
+            // The composer's own send disc, at this bar's 44px target.
+            touch
             onClick={createOrSendDictation}
             disabled={!canCreate}
-            aria-label={CREATE_LABELS[createAction]}
+            aria-label="Create"
           >
             <IconArrowUp size={22} />
-          </button>
+          </SendButton>
         )}
       </PhoneTopBar>
 
-      <div className="relative flex min-h-0 flex-col">
-        <div className="flex min-h-0 flex-1 flex-col">
+      <div {...stylex.props(ns.body)}>
+        <div {...stylex.props(ns.bodyInner)}>
           {/* Picked services, above the field like every other thing attached to
           what you are about to send. The picker is two levels inside a menu,
           so without this the only trace of a pick is a count on the overflow
           button, and the pick governs the whole session rather than one
           prompt. The row stays mounted so the last chip can animate out. */}
-          <div className="flex flex-wrap items-start gap-x-1 px-4 phone:px-3 phone:pt-1">
+          <div {...stylex.props(ns.chips)}>
             {selectedMcpServers.length > 0 && (
-              <span className="mr-1 self-center text-meta font-medium text-faint phone:block desktop:hidden">
-                Using
-              </span>
+              <span {...stylex.props(ns.using)}>Using</span>
             )}
             <NewSessionFolderChips folders={localFolders} disabled={busy} />
             <AnimatePresence initial={false}>
+              {/* The PR picker sits in the overflow menu, so a picked PR shows
+                here, where it can also be dropped. */}
+              {selectedPullRequest && (
+                <ComposerContextChip
+                  key="pull-request"
+                  icon={<IconPullRequest size={20} />}
+                  label={`${repoOptionLabel(selectedPullRequest.repo) || selectedPullRequest.repo} #${selectedPullRequest.number}`}
+                  title={`Starts from PR #${selectedPullRequest.number}: ${selectedPullRequest.title}`}
+                  onRemove={() => setStartPoint(defaultStartPoint())}
+                  removeLabel="Start from a new branch instead"
+                  disabled={busy}
+                />
+              )}
               {selectedMcpServers.map((mcp) => (
                 <ComposerContextChip
                   key={mcp}
@@ -1636,6 +1675,7 @@ export function NewSession({
               staging,
               sendKey,
               canCreate,
+              sheet: !inline,
             }}
             refs={{
               textarea: promptRef,
@@ -1673,85 +1713,50 @@ export function NewSession({
           />
 
           {status.kind === "failed" && (
-            <div className={ERROR}>{status.message}</div>
+            <div {...stylex.props(ns.alert)}>
+              <InlineAlert>{status.message}</InlineAlert>
+            </div>
           )}
           {sandboxModelWarning && (
-            <div className={ERROR} role="alert">
-              {sandboxModelWarning}
+            <div {...stylex.props(ns.alert)}>
+              <InlineAlert>{sandboxModelWarning}</InlineAlert>
             </div>
           )}
 
           {/* Footer toolbar */}
-          <div className={cn(FOOTER, edges.bottom && EDGE_DIVIDER)}>
-            <div className={cn(FOOTER_LEFT, phoneDictating && "hidden")}>
-              <Tooltip label="Attach a file" shortcut={attachKeys ?? undefined}>
-                <button
-                  type="button"
-                  className={FOOTER_ICON_BTN}
-                  onClick={() => fileInputRef.current?.click()}
-                  disabled={busy}
-                  aria-label="Attach a file"
-                >
-                  <IconPaperclip size={20} />
-                </button>
-              </Tooltip>
-              <input
-                ref={fileInputRef}
-                type="file"
-                multiple
-                hidden
-                onChange={(e) => {
-                  if (e.target.files?.length)
-                    void addAttachments(e.target.files);
-                  e.target.value = "";
-                }}
-              />
-              {/* Ask sits with the tools rather than in the header: Code is what
-                you are almost always doing, so the header should show what you
-                are working on (the repo, the branch) and this is the one
-                switch that changes it. Off it is a quiet icon; on it names
-                itself and wears the green the card and the composer's Ask pill
-                also wear, because read-only running silently is the one state
-                worth being loud about. */}
-              {!workspaceId && forceMode !== "scratch" && (
-                <NewSessionPrPicker
-                  repo={repo}
-                  selected={selectedPullRequest}
-                  disabled={busy}
-                  onSelect={(pullRequest) => {
-                    setRepo(pullRequest.repo);
-                    setExtraRepos([]);
-                    setStartPoint({ kind: "pull-request", pullRequest });
-                  }}
-                  onClear={() => setStartPoint(defaultStartPoint())}
-                />
-              )}
-              {!forceMode && (
-                <Tooltip
-                  label={
-                    permission === "ask"
-                      ? "Ask mode on · reads, changes nothing. Click to write code instead"
-                      : "Ask mode · read-only, and no repo unless you pick one"
-                  }
-                >
-                  <button
-                    type="button"
-                    className={
-                      permission === "ask" ? ASK_BTN_ON : FOOTER_ICON_BTN
-                    }
+          <div
+            {...stylex.props(
+              ns.footer,
+              edges.bottom && ns.footerEdge,
+              keyboardOpen && ns.footerKeyboard,
+            )}
+          >
+            <div {...stylex.props(ns.footerLeft, phoneDictating && ns.hidden)}>
+              {/* Ask lives in the overflow menu while it is off. On, it
+                surfaces here and names itself in the green the card and the
+                composer's Ask pill also wear, because read-only running
+                silently is the one state worth being loud about. Pressing it
+                turns the mode back off. */}
+              {!forceMode && permission === "ask" && (
+                <Tooltip label="Ask mode on · reads, changes nothing. Click to write code instead">
+                  <Button
+                    variant="success"
+                    icon={<IconEye size={20} />}
+                    iconTone="full"
+                    xstyle={styles.footerFixed}
                     onClick={togglePermission}
                     disabled={busy}
-                    aria-pressed={permission === "ask"}
+                    aria-pressed
                     aria-label="Ask mode"
                   >
-                    <IconEye size={permission === "ask" ? 14 : 20} />
-                    {permission === "ask" && "Ask"}
-                  </button>
+                    Ask
+                  </Button>
                 </Tooltip>
               )}
-              {/* Rarely changed execution settings stay one level behind a single
-                overflow button. Their current values remain visible in the
-                submenu rows, while attachment stays one tap away. */}
+              {/* One "+" carries attachments and the rarely changed execution
+                settings, as the session composer's "+" does. Their current
+                values stay visible in the submenu rows; the attach chord
+                still works without opening it. */}
               <GoalModal
                 open={goalOpen}
                 initial={goal ?? ""}
@@ -1762,52 +1767,92 @@ export function NewSession({
                 }}
               />
               <Menu.Root>
-                <Tooltip label="More options">
+                <Tooltip label="Attach files and session options">
                   <Menu.Trigger
-                    type="button"
-                    className={cn(
-                      FOOTER_ICON_BTN,
-                      (branchPicked ||
-                        sandboxProvider ||
-                        pstackMode ||
-                        coordinator ||
-                        !!goal ||
-                        (showShipChoice && shipMode !== repoShipMode) ||
-                        (repoPortal && startPortal) ||
-                        modelEngine(effectiveModelId) !== "pi" ||
-                        selectedMcpServers.length > 0) &&
-                        paletteIconBtnOn,
-                    )}
                     disabled={busy}
-                    aria-label="More options"
+                    aria-label="Attach files and session options"
+                    render={
+                      <PaletteIconButton
+                        touch
+                        on={
+                          !!(
+                            branchPicked ||
+                            !!selectedPullRequest ||
+                            sandboxProvider ||
+                            pstackMode ||
+                            coordinator ||
+                            !!goal ||
+                            (showShipChoice && shipMode !== repoShipMode) ||
+                            (repoPortal && startPortal) ||
+                            modelEngine(effectiveModelId) !== "pi" ||
+                            selectedMcpServers.length > 0
+                          )
+                        }
+                      />
+                    }
                   >
-                    <IconDotsHorizontal size={20} />
+                    <IconPlus size={22} />
                   </Menu.Trigger>
                 </Tooltip>
-                <Menu.Popup
-                  align="start"
-                  sideOffset={6}
-                  className="min-w-[260px] max-w-[min(360px,calc(100vw-1rem))]"
-                >
+                <Menu.Popup align="start" sideOffset={6} xstyle={[styles.menu]}>
+                  <Menu.Item onClick={() => pickAttachments()}>
+                    <IconPaperclip className={cx(styles.glyph)} size={20} />
+                    <span {...stylex.props(styles.truncate, styles.grow)}>
+                      Attach files
+                    </span>
+                    {!isPhone && attachChord && (
+                      <Menu.Shortcut>{attachChord}</Menu.Shortcut>
+                    )}
+                  </Menu.Item>
+                  <Menu.Separator />
+                  {!forceMode && (
+                    <Menu.CheckboxItem
+                      checked={permission === "ask"}
+                      closeOnClick={false}
+                      onCheckedChange={togglePermission}
+                      xstyle={[styles.between]}
+                      title="Read-only, and no repo unless you pick one"
+                    >
+                      <span {...stylex.props(styles.lead)}>
+                        <IconEye className={cx(styles.glyph)} size={20} />
+                        <span {...stylex.props(styles.truncate)}>Ask mode</span>
+                      </span>
+                      <RowCheck on={permission === "ask"} />
+                    </Menu.CheckboxItem>
+                  )}
+                  {!workspaceId && forceMode !== "scratch" && (
+                    <NewSessionPrPicker
+                      repo={repo}
+                      selected={selectedPullRequest}
+                      onSelect={(pullRequest) => {
+                        setRepo(pullRequest.repo);
+                        setExtraRepos([]);
+                        setStartPoint({ kind: "pull-request", pullRequest });
+                      }}
+                      onClear={() => setStartPoint(defaultStartPoint())}
+                    />
+                  )}
                   {showBranchPicker && (
                     <Menu.SubmenuRoot>
-                      <Menu.SubmenuTrigger className="justify-between gap-3">
-                        <span className="flex flex-none items-center gap-2">
+                      <Menu.SubmenuTrigger xstyle={[styles.between]}>
+                        <span {...stylex.props(styles.lead, styles.leadFixed)}>
                           <IconNewBranch
-                            className="shrink-0 text-dim"
+                            className={cx(styles.glyph)}
                             size={20}
                           />
                           <span>Branch</span>
                         </span>
-                        <span className="flex min-w-0 items-center gap-1 text-dim">
-                          <span className="truncate">{createFromLabel}</span>
+                        <span {...stylex.props(styles.value)}>
+                          <span {...stylex.props(styles.truncate)}>
+                            {createFromLabel}
+                          </span>
                           <IconChevronRight
-                            className="shrink-0 text-faint"
-                            size={17}
+                            className={cx(styles.glyphFaint)}
+                            size={20}
                           />
                         </span>
                       </Menu.SubmenuTrigger>
-                      <Menu.Popup className="max-w-[min(340px,calc(100vw-1rem))]">
+                      <Menu.Popup xstyle={[styles.submenu]}>
                         {createFromOptions.map((opt) => {
                           const selected =
                             opt.point.kind === startPoint.kind &&
@@ -1823,8 +1868,8 @@ export function NewSession({
                               }
                               onClick={() => setStartPoint(opt.point)}
                             >
-                              <Menu.Check on={selected} className="text-dim" />
-                              <span className="min-w-0 truncate">
+                              <RowCheck on={selected} />
+                              <span {...stylex.props(styles.truncate)}>
                                 {opt.label}
                               </span>
                             </Menu.Item>
@@ -1835,24 +1880,24 @@ export function NewSession({
                   )}
                   {showShipChoice && (
                     <Menu.SubmenuRoot>
-                      <Menu.SubmenuTrigger className="justify-between gap-3">
-                        <span className="flex flex-none items-center gap-2">
-                          <IconRocket className="shrink-0 text-dim" size={20} />
+                      <Menu.SubmenuTrigger xstyle={[styles.between]}>
+                        <span {...stylex.props(styles.lead, styles.leadFixed)}>
+                          <IconRocket className={cx(styles.glyph)} size={20} />
                           <span>Ships as</span>
                         </span>
-                        <span className="flex min-w-0 items-center gap-1 text-dim">
-                          <span className="truncate">
+                        <span {...stylex.props(styles.value)}>
+                          <span {...stylex.props(styles.truncate)}>
                             {shipMode === "direct"
                               ? `Direct to ${shipTarget}`
                               : "Pull request"}
                           </span>
                           <IconChevronRight
-                            className="shrink-0 text-faint"
-                            size={17}
+                            className={cx(styles.glyphFaint)}
+                            size={20}
                           />
                         </span>
                       </Menu.SubmenuTrigger>
-                      <Menu.Popup className="max-w-[min(340px,calc(100vw-1rem))]">
+                      <Menu.Popup xstyle={[styles.submenu]}>
                         {(
                           [
                             {
@@ -1872,20 +1917,19 @@ export function NewSession({
                             onClick={() =>
                               setShipChoice({ repo, mode: option.id })
                             }
-                            className="items-start"
                           >
-                            <Menu.Check
-                              on={shipMode === option.id}
-                              className="mt-0.5 text-dim"
-                            />
-                            <span className="flex min-w-0 flex-col gap-0.5">
+                            <RowCheck on={shipMode === option.id} top />
+                            <span {...stylex.props(styles.stack)}>
                               <span>
                                 {option.label}
                                 {option.id === repoShipMode && (
-                                  <span className="text-faint"> · default</span>
+                                  <span {...stylex.props(styles.faint)}>
+                                    {" "}
+                                    · default
+                                  </span>
                                 )}
                               </span>
-                              <span className="whitespace-normal text-supporting leading-snug text-faint">
+                              <span {...stylex.props(styles.note)}>
                                 {option.note}
                               </span>
                             </span>
@@ -1897,23 +1941,27 @@ export function NewSession({
                   <NewSessionFolderMenuItem folders={localFolders} />
                   {showSandboxPicker && (
                     <Menu.SubmenuRoot>
-                      <Menu.SubmenuTrigger className="justify-between gap-3">
-                        <span className="flex min-w-0 items-center gap-2">
-                          <IconBox className="shrink-0 text-dim" size={20} />
-                          <span className="truncate">Machine</span>
+                      <Menu.SubmenuTrigger xstyle={[styles.between]}>
+                        <span {...stylex.props(styles.lead)}>
+                          <IconBox className={cx(styles.glyph)} size={20} />
+                          <span {...stylex.props(styles.truncate)}>
+                            Machine
+                          </span>
                         </span>
-                        <span className="flex flex-none items-center gap-1 text-dim">
+                        <span
+                          {...stylex.props(styles.value, styles.valueFixed)}
+                        >
                           {sandboxLabel(sandboxProvider)}
                           {sandboxWarmed && shouldPrewarm && (
-                            <span className="text-faint">· ready</span>
+                            <span {...stylex.props(styles.faint)}>· ready</span>
                           )}
                           <IconChevronRight
-                            className="shrink-0 text-faint"
-                            size={17}
+                            className={cx(styles.glyphFaint)}
+                            size={20}
                           />
                         </span>
                       </Menu.SubmenuTrigger>
-                      <Menu.Popup className="max-w-[min(340px,calc(100vw-1rem))]">
+                      <Menu.Popup xstyle={[styles.submenu]}>
                         {sandboxChoices.map((id) => {
                           const available =
                             id === "" ||
@@ -1934,25 +1982,21 @@ export function NewSession({
                                 sandboxSelectionTouched.current = true;
                                 setSandboxProvider(opt.id);
                               }}
-                              className="items-start"
                             >
-                              <Menu.Check
-                                on={selected}
-                                className="mt-0.5 text-dim"
-                              />
-                              <span className="flex min-w-0 flex-col gap-0.5">
+                              <RowCheck on={selected} top />
+                              <span {...stylex.props(styles.stack)}>
                                 <span>
                                   {sandboxLabel(opt.id)}
                                   {opt.id !== "" &&
                                     opt.id === workspaceDefault && (
-                                      <span className="text-faint">
+                                      <span {...stylex.props(styles.faint)}>
                                         {" "}
                                         · default
                                       </span>
                                     )}
                                 </span>
                                 {opt.note && (
-                                  <span className="whitespace-normal text-supporting leading-snug text-faint">
+                                  <span {...stylex.props(styles.note)}>
                                     {opt.note}
                                   </span>
                                 )}
@@ -1968,71 +2012,73 @@ export function NewSession({
                       checked={startPortal}
                       closeOnClick={false}
                       onCheckedChange={setStartPortal}
-                      className="justify-between gap-3"
+                      xstyle={[styles.between]}
                     >
-                      <span className="flex min-w-0 items-center gap-2">
-                        <IconGlobe className="shrink-0 text-dim" size={20} />
-                        <span className="truncate">
+                      <span {...stylex.props(styles.lead)}>
+                        <IconGlobe className={cx(styles.glyph)} size={20} />
+                        <span {...stylex.props(styles.truncate)}>
                           {portalBootsSandbox
                             ? `Boot a Sandbox for ${repoPortal.name}`
                             : `Start ${repoPortal.name} right away`}
                         </span>
                       </span>
-                      <Menu.Check on={startPortal} className="text-dim" />
+                      <RowCheck on={startPortal} />
                     </Menu.CheckboxItem>
                   )}
                   <Menu.CheckboxItem
                     checked={pstackMode}
                     closeOnClick={false}
                     onCheckedChange={setPstackMode}
-                    className="justify-between gap-3"
+                    xstyle={[styles.between]}
                   >
-                    <span className="flex min-w-0 items-center gap-2">
-                      <IconChecklist className="shrink-0 text-dim" size={20} />
-                      <span className="truncate">Pstack mode</span>
+                    <span {...stylex.props(styles.lead)}>
+                      <IconChecklist className={cx(styles.glyph)} size={20} />
+                      <span {...stylex.props(styles.truncate)}>
+                        Pstack mode
+                      </span>
                     </span>
-                    <Menu.Check on={pstackMode} className="text-dim" />
+                    <RowCheck on={pstackMode} />
                   </Menu.CheckboxItem>
                   <Menu.CheckboxItem
                     checked={coordinator}
                     closeOnClick={false}
                     onCheckedChange={setCoordinator}
-                    className="justify-between gap-3"
+                    xstyle={[styles.between]}
                     title="Hand work to threads by default and track them here"
                   >
-                    <span className="flex min-w-0 items-center gap-2">
-                      <IconDelegate className="shrink-0 text-dim" size={20} />
-                      <span className="truncate">Coordinator mode</span>
+                    <span {...stylex.props(styles.lead)}>
+                      <IconDelegate className={cx(styles.glyph)} size={20} />
+                      <span {...stylex.props(styles.truncate)}>
+                        Coordinator mode
+                      </span>
                     </span>
-                    <Menu.Check on={coordinator} className="text-dim" />
+                    <RowCheck on={coordinator} />
                   </Menu.CheckboxItem>
                   <Menu.Item
                     onClick={() => setGoalOpen(true)}
-                    className="justify-between gap-3"
+                    xstyle={[styles.between]}
                     title={goal ? `Goal: ${goal}` : undefined}
                   >
-                    <span className="flex min-w-0 items-center gap-2">
-                      <IconCrosshair className="shrink-0 text-dim" size={20} />
-                      <span className="truncate">
+                    <span {...stylex.props(styles.lead)}>
+                      <IconCrosshair className={cx(styles.glyph)} size={20} />
+                      <span {...stylex.props(styles.truncate)}>
                         {goal ? "Edit goal" : "Set a goal"}
                       </span>
                     </span>
-                    {goal && (
-                      <span className="min-w-0 max-w-[45%] truncate text-dim">
-                        {goal}
-                      </span>
-                    )}
+                    {goal && <span {...stylex.props(styles.goal)}>{goal}</span>}
                   </Menu.Item>
                   <Menu.SubmenuRoot>
-                    <Menu.SubmenuTrigger className="justify-between gap-3">
-                      <span className="flex min-w-0 items-center gap-2">
+                    <Menu.SubmenuTrigger xstyle={[styles.between]}>
+                      <span {...stylex.props(styles.lead)}>
                         <IconConnections
-                          className="shrink-0 text-dim"
+                          className={cx(styles.glyph)}
                           size={20}
                         />
-                        <span className="truncate">Connected services</span>
+                        <span {...stylex.props(styles.truncate)}>
+                          Connected services
+                        </span>
                       </span>
-                      <span className="flex flex-none items-center gap-1 text-dim">
+                      <span {...stylex.props(styles.value, styles.valueFixed)}>
                         {/* Nothing picked is not "none": an empty allowlist means
                           the run gets every service you can see
                           (filterMcpServers, scope "all"), so the readout says
@@ -2041,20 +2087,22 @@ export function NewSession({
                           ? `${selectedMcpServers.length} on`
                           : "All"}
                         <IconChevronRight
-                          className="shrink-0 text-faint"
-                          size={17}
+                          className={cx(styles.glyphFaint)}
+                          size={20}
                         />
                       </span>
                     </Menu.SubmenuTrigger>
-                    <Menu.Popup className="max-w-[min(360px,calc(100vw-1rem))]">
+                    <Menu.Popup xstyle={[styles.submenu]}>
                       {availableMcpServers.length > 0 && (
-                        <div className="max-w-[300px] px-2 pb-1 text-supporting leading-snug text-faint">
+                        <div {...stylex.props(styles.servicesHint)}>
                           Picked services are the only ones the session gets.
                         </div>
                       )}
                       {availableMcpServers.length === 0 && (
-                        <Menu.Item disabled className="text-faint">
-                          No services available
+                        <Menu.Item disabled>
+                          <span {...stylex.props(styles.faint)}>
+                            No services available
+                          </span>
                         </Menu.Item>
                       )}
                       {availableMcpServers.map((mcp) => {
@@ -2065,56 +2113,31 @@ export function NewSession({
                             checked={checked}
                             closeOnClick={false}
                             onCheckedChange={(on) => toggleMcpServer(mcp, on)}
-                            className={cn(
-                              "justify-between gap-3",
-                              checked && "bg-hover",
-                            )}
+                            xstyle={[
+                              styles.between,
+                              checked && styles.selected,
+                            ]}
                           >
-                            <span className="flex min-w-0 items-center gap-2.5">
+                            <span
+                              {...stylex.props(styles.lead, styles.leadWide)}
+                            >
                               <IconTile name={mcp} size={20} />
-                              <span className="min-w-0 truncate">
+                              <span {...stylex.props(styles.truncate)}>
                                 {displayName(mcp)}
                               </span>
                             </span>
-                            <Menu.Check on={checked} className="text-dim" />
+                            <RowCheck on={checked} />
                           </Menu.CheckboxItem>
                         );
                       })}
                     </Menu.Popup>
                   </Menu.SubmenuRoot>
-                  {/* The phone's send is one round button, so what the desktop
-                    caret holds lives here instead. Flat rows rather than a
-                    submenu: a submenu opens on hover, which a finger does not
-                    have. A plain div rather than Menu.GroupLabel, which stops
-                    the sibling submenus above from opening at all. */}
-                  {phoneBar && (
-                    <>
-                      <div className="px-2 pb-1 pt-1.5 text-meta font-medium text-faint">
-                        On create
-                      </div>
-                      {CREATE_ACTIONS.map((action) => (
-                        <Menu.Item
-                          key={action}
-                          onClick={() => setCreateAction(action)}
-                        >
-                          <Menu.Check
-                            on={createAction === action}
-                            className="text-dim"
-                          />
-                          <span className="min-w-0 truncate">
-                            {CREATE_LABELS[action]}
-                          </span>
-                        </Menu.Item>
-                      ))}
-                    </>
-                  )}
                 </Menu.Popup>
               </Menu.Root>
-            </div>
-
-            <div className={FOOTER_RIGHT}>
-              {/* Visible on phones too, so a non-default (dumber) model is
-                never silently in effect. Only phone dictation covers it. */}
+              {/* Left, beside the input's own buttons, as in the session
+                composer. Visible on phones too, so a non-default (dumber)
+                model is never silently in effect. Only phone dictation
+                covers it. */}
               {!phoneDictating && (
                 <ModelEffortSelect
                   selection={{
@@ -2130,7 +2153,8 @@ export function NewSession({
                     accountId,
                   }}
                   appearance={{
-                    className: MODEL_PILL,
+                    xstyle: [paletteStyles.pill, ns.modelPill],
+                    hideEffortOnPhone: true,
                     title: "Model and reasoning effort",
                     disabled: busy,
                   }}
@@ -2144,8 +2168,11 @@ export function NewSession({
                   }}
                 />
               )}
+            </div>
+
+            <div {...stylex.props(ns.footerRight)}>
               <VoiceInput
-                className={FOOTER_ICON_BTN}
+                touch
                 disabled={busy}
                 editTargetRef={promptRef}
                 controlRef={voiceControlRef}
@@ -2166,118 +2193,33 @@ export function NewSession({
               />
 
               {!phoneBar && (
-                <div className={CREATE_SPLIT} ref={createSplitRef}>
-                  <button
-                    className={cn(
-                      CREATE_MAIN,
-                      inline ? CREATE_MAIN_WHOLE : CREATE_MAIN_SPLIT,
-                    )}
-                    onClick={createOrSendDictation}
-                    disabled={!canCreate}
-                  >
-                    {status.kind === "reconnecting"
-                      ? "Reconnecting…"
-                      : status.kind === "creating"
-                        ? "Creating…"
-                        : isStaging(staging)
-                          ? "Attaching…"
-                          : CREATE_LABELS[createAction]}
-                    {/* The hint has to match the preference — a bare ↩ next to a
-                    field that only creates on ⌘↩ is what made Enter look
-                    broken in the first place. */}
-                    {sendKey === "mod-enter" ? (
-                      <span
-                        className={`${CREATE_KBD} mx-0 phone:hidden text-xs`}
-                      >
+                <Button
+                  variant="primary"
+                  size="lg"
+                  xstyle={styles.create}
+                  onClick={createOrSendDictation}
+                  disabled={!canCreate}
+                  // The hint has to match the preference: a bare ↩ next to a
+                  // field that only creates on ⌘↩ is what made Enter look
+                  // broken in the first place. A phone has no such keys.
+                  trailing={
+                    isPhone ? undefined : sendKey === "mod-enter" ? (
+                      <span {...stylex.props(ns.createKbd, ns.createChord)}>
                         {MOD_ENTER_GLYPH}
                       </span>
                     ) : (
-                      /* Snug the return glyph up to the label and nudge it off the
-                     button edge. "Create more" is a desktop workflow, so the
-                     hint goes away with the caret on phones. */
-                      <IconReturn
-                        className={`${CREATE_KBD} -mx-[3px] phone:hidden`}
-                        size={20}
-                      />
-                    )}
-                  </button>
-                  {/* The tooltip is where the cycle shortcut is taught: the caret
-                  is the only thing on screen that says these options exist.
-                  Inline there are no options to pick between, so the button is
-                  whole and the caret is gone. */}
-                  {!inline && (
-                    <Tooltip label="Create options" shortcut={CYCLE_SHORTCUT}>
-                      <button
-                        type="button"
-                        className={CREATE_CARET}
-                        onClick={() => setCreateMenuOpen((v) => !v)}
-                        // Not having a prompt yet leaves the caret alone: the options
-                        // are still worth reading, and picking one is how you change
-                        // what Enter will do. A create in flight is the one thing that
-                        // closes it off, and then it greys out with the main button
-                        // beside it, so the pair still reads as one busy control. An
-                        // attachment on its way to disk holds the same pair the same
-                        // way, for the second or two it takes.
-                        disabled={busy || isStaging(staging)}
-                        aria-haspopup="menu"
-                        aria-expanded={createMenuOpen}
-                        aria-label="Create options"
-                      >
-                        <IconChevronDown
-                          className={`transition-transform ${createMenuOpen ? "rotate-180" : ""}`}
-                          size={22}
-                        />
-                      </button>
-                    </Tooltip>
-                  )}
-                  {!inline && createMenuOpen && (
-                    <div className={CREATE_MENU} role="menu">
-                      {[
-                        {
-                          action: "open" as const,
-                          title: "Create",
-                          desc: "Open the new session",
-                        },
-                        {
-                          action: "background" as const,
-                          title: "Create in background",
-                          desc: "Stay where you are",
-                        },
-                        {
-                          action: "more" as const,
-                          title: "Create more",
-                          desc: "Stay here to start another",
-                        },
-                      ].map((opt) => (
-                        <button
-                          key={opt.action}
-                          type="button"
-                          role="menuitemradio"
-                          aria-checked={createAction === opt.action}
-                          className={CREATE_MENU_ITEM}
-                          onClick={() => {
-                            setCreateAction(opt.action);
-                            setCreateMenuOpen(false);
-                          }}
-                        >
-                          <Menu.Check
-                            on={createAction === opt.action}
-                            size={22}
-                            className="mt-px text-dim"
-                          />
-                          <span className="flex min-w-0 flex-col gap-px">
-                            <span className="text-label font-semibold">
-                              {opt.title}
-                            </span>
-                            <span className="text-supporting text-dim">
-                              {opt.desc}
-                            </span>
-                          </span>
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
+                      <IconReturn className={cx(ns.createKbd)} size={20} />
+                    )
+                  }
+                >
+                  {status.kind === "reconnecting"
+                    ? "Reconnecting…"
+                    : status.kind === "creating"
+                      ? "Creating…"
+                      : isStaging(staging)
+                        ? "Attaching…"
+                        : "Create"}
+                </Button>
               )}
             </div>
           </div>
@@ -2289,10 +2231,12 @@ export function NewSession({
   if (inline) {
     return (
       <div
-        className={cn(
-          INLINE_CARD,
-          ASK_SURFACE,
-          mode === "ask" && "before:opacity-100 after:opacity-100",
+        {...stylex.props(
+          ns.inlineCard,
+          ns.cardRadius,
+          composerBoxStyles.box,
+          composerBoxStyles.wash,
+          mode === "ask" && composerBoxStyles.washOn,
         )}
         style={askSurfaceStyle}
         role="group"
@@ -2329,29 +2273,25 @@ export function NewSession({
       <Modal.Content
         data-global-file-composer="new-session"
         variant="palette"
-        widthClassName="w-[min(820px,100%)] phone:w-full"
+
         // The bottom pad is the keyboard's own height (lib/keyboard-inset).
         // The sheet is anchored to the bottom of the LAYOUT viewport, which iOS
         // does not shrink for the keyboard, so without it the composer sits
         // behind the keys and the page has to be panned to reach it. It is 0px
         // wherever nothing covers the window.
-        viewportClassName="phone:items-end phone:px-0 phone:pb-[var(--kb-inset,0px)] phone:pt-3"
-        className={cn(
-          // A phone sheet carries a rounder top corner than the floating
-          // palette does: it meets the screen's own edge on three sides, so the
-          // two corners it keeps are the whole of its shape.
-          //
-          // The keyboard cap is what keeps the title bar on screen: a tall
-          // enough sheet (a prompt carrying an image) ran off the top and took
-          // dismiss and send with it. 43dvh fits the strip left above an iPhone
-          // keyboard and its suggestion bar, and the 100% holds the sheet
-          // inside that strip on a client whose keyboard is taller than the
-          // one 43dvh was measured against. Past the cap the prompt scrolls,
-          // which is what its scroller is for.
-          "max-h-[calc(89dvh-1rem)] phone:max-h-[calc(100dvh-12px)] phone:[body.kb-open_&]:max-h-[min(43dvh,100%)] phone:rounded-t-[calc(40px*var(--rf))] phone:rounded-b-none phone:[&_textarea]:min-h-[160px] phone:[&_textarea]:text-input-phone",
-          ASK_SURFACE,
-          mode === "ask" && "before:opacity-100 after:opacity-100",
-        )}
+        viewportXstyle={ns.viewport}
+        // A phone sheet carries a rounder top corner than the floating
+        // palette does, and a keyboard cap that keeps its title bar on screen
+        // (lib/new-session-classes). Rounder than the other palettes: this one
+        // is something you type into, and its corner sits concentric with the
+        // pill-shaped controls along its bottom edge.
+        xstyle={[
+          ns.cardRadius,
+          ns.palette,
+          keyboardOpen && ns.paletteKeyboard,
+          composerBoxStyles.wash,
+          mode === "ask" && composerBoxStyles.washOn,
+        ]}
         style={askSurfaceStyle}
         aria-label="New session"
         onKeyDown={handleCardKeyDown}

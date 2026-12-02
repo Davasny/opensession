@@ -8,19 +8,14 @@ import {
   saveBrowserTabUrls,
 } from "../lib/browser-tab-urls";
 import { dropKeptFrame, keptFrameKey } from "../lib/kept-frames";
-import { requestPanelBrowser } from "../lib/portal-pin";
 import type { PortalTarget } from "../lib/portals";
-import { opensInSidePanel } from "../lib/side-panel-store";
 
 export function useOnDemandViewTabs({
   workspaceKey,
-  sessionId,
   activeViewTab,
   setActiveViewTab,
 }: {
   workspaceKey: string | null | undefined;
-  /** The open session, whose side panel can take a Portal of its own. */
-  sessionId?: string | null;
   activeViewTab: ActiveViewTab;
   setActiveViewTab: (tab: ActiveViewTab) => void;
 }) {
@@ -56,26 +51,20 @@ export function useOnDemandViewTabs({
   const [desktopOpen, setDesktopOpen] = useState<Set<string>>(() => new Set());
 
   // Open/foreground this workspace's Preview environment view-tab (the Info
-  // panel button). Adds the tab to the strip if absent.
-  function openStaging() {
-    if (opensInSidePanel("browser")) {
-      requestPanelBrowser({ kind: "staging" });
-      return;
-    }
+  // panel button). Adds the tab to the strip if absent. `background` only adds
+  // the tab, leaving whatever is in front where it is.
+  function openStaging(options?: { background?: boolean }) {
+    const background = options?.background === true;
     if (!workspaceKey) return;
     const key = workspaceKey;
     setStagingOpen((prev) => {
       if (prev.has(key)) return prev;
       return new Set(prev).add(key);
     });
-    setActiveViewTab("staging");
+    if (!background) setActiveViewTab("staging");
   }
   // Open a link in this workspace's Browser tab, adding the tab if absent.
   function openBrowser(url: string) {
-    if (opensInSidePanel("browser")) {
-      requestPanelBrowser({ kind: "url", url });
-      return;
-    }
     if (!workspaceKey) return;
     const key = workspaceKey;
     setBrowserUrls((prev) => {
@@ -90,10 +79,6 @@ export function useOnDemandViewTabs({
     setActiveViewTab("staging");
   }
   function openPortal(target: PortalTarget) {
-    if (target.sessionId === sessionId && opensInSidePanel("browser")) {
-      requestPanelBrowser({ kind: "portal", target });
-      return;
-    }
     if (!workspaceKey) return;
     setPortalTargets((prev) => ({ ...prev, [workspaceKey]: target }));
     setActiveViewTab("portal");

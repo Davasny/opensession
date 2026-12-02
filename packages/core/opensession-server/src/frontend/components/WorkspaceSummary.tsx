@@ -1,3 +1,29 @@
+import * as stylex from "@stylexjs/stylex";
+import {
+  blur,
+  color,
+  controlHeight,
+  corner,
+  layer,
+  leading,
+  media,
+  motion,
+  opacity,
+  radius,
+  space,
+  stroke,
+  text,
+  tint,
+  weight,
+} from "../ui/tokens.stylex";
+import {
+  summaryCard,
+  workspaceColor,
+  wsCardMarker,
+  wsFrameMarker,
+  wsGroupMarker,
+} from "../lib/workspace.stylex";
+import type { TabStripPlacement } from "../lib/split-tabs";
 import {
   useEffect,
   useEffectEvent,
@@ -7,39 +33,35 @@ import {
 } from "react";
 import {
   cancelPrReviewApi,
-  fetchCommit,
   setSessionReviewerApi,
   sessionAssetPreviewUrl,
   triggerPrActionApi,
-  type CommitDetails,
-  type WorkspaceCommit,
   type WorkspaceMediaItem,
 } from "../lib/api";
 import {
   useSessionAssetsResource,
   useSessionDiffResource,
   useSessionGitResource,
-  useSessionPrDiffResource,
   useSessionPrResource,
   useWorkspaceOverviewResource,
 } from "../hooks/useApiResources";
 import { useSessionPendingCreation } from "../hooks/useSessionPendingCreation";
-import { PatchDiffs, PatchFileDiff } from "./DeferredDiff";
-import { patchFileNames } from "../lib/patch-file-names";
+import { useDrawsNothing } from "../hooks/useDrawsNothing";
 import { assetPreviewKind, isVisualAsset } from "../lib/asset-preview";
 import { useAssetViewMode } from "../lib/asset-view-mode";
 import { AssetViewToggle } from "./AssetViewToggle";
-import { useResolvedTheme } from "./CodeHighlight";
 import { openLightbox } from "../lib/media-lightbox";
 import { fullTime } from "../lib/time";
 import { commitPrompt } from "../lib/commit-prompt";
 import { errorMessage } from "../lib/error-message";
-import { AGENT_NAME, GITHUB_BOT_LOGINS } from "../lib/brand";
+import { AGENT_NAME } from "../lib/brand";
 import { sessionHasConnectedPr } from "../lib/session-prs";
 import { getCurrentUser } from "./UserPicker";
 import { PR_WEBHOOK_FALLBACK_POLL_MS } from "../lib/poll";
 import { PrStatusBar } from "./PrStatusBar";
 import { StagingLink } from "./StagingLink";
+import { WorkspaceSummaryBrowser } from "./WorkspaceSummaryBrowser";
+import type { PanelBrowserFrame } from "../lib/panel-browser-frame";
 import { UserAvatar } from "./UserAvatar";
 import {
   useWorkspaceCollaborators,
@@ -53,32 +75,18 @@ import { usePeople, useReviewTeams } from "../lib/people";
 import { type ReviewLine, reviewLines } from "../lib/review-lines";
 import { Popover } from "../ui/popover";
 import { Button } from "../ui/button";
+import { WorkspaceSummaryRow } from "./WorkspaceSummaryRow";
+import { MediaButton } from "../ui/media-button";
 import { Menu } from "../ui/menu";
 import { Tooltip } from "../ui/tooltip";
 import { cn } from "../ui/cn";
-import type {
-  PrCommit,
-  PrDetails,
-  PrReviewer,
-  UnifiedSession,
-  WSClientMessage,
-} from "../lib/types";
+import type { UnifiedSession, WSClientMessage } from "../lib/types";
 import {
-  WS_SUMMARY_ACTION,
-  WS_SUMMARY_CARD,
-  WS_SUMMARY_COUNT,
-  WS_SUMMARY_ICON,
-  WS_SUMMARY_LABEL,
-  WS_SUMMARY_RAIL,
-  WS_SUMMARY_ROW,
-  WS_SUMMARY_FRAME,
-  WS_SUMMARY_FRAME_CAPTION,
-  WS_SUMMARY_FRAME_MEDIA,
-  WS_SUMMARY_SECTION,
-  WS_SUMMARY_STRIP,
-  WS_SUMMARY_STATE,
-  WS_SUMMARY_THUMB,
+  type TextTone,
+  toneText,
+  wsSummary,
 } from "../lib/workspace-summary-classes";
+import { sx } from "../ui/sx";
 import {
   WS_SUMMARY_OPEN_EVENT,
   WS_SUMMARY_OPEN_KEY,
@@ -92,13 +100,13 @@ import {
   IconChevronRight,
   IconClock,
   IconFile,
-  IconGitCommit,
   IconListCircles,
   IconPlay,
   IconPlayRectangle,
   IconRobot,
   IconStack,
 } from "./icons";
+import { InlineAlert } from "../ui/state";
 
 /**
  * The session header's compact stand-in for the right Workspace panel: one
@@ -188,6 +196,9 @@ interface Props {
   ) => void;
   /** Workspace-wide GitHub requests, including requests held by a sibling session. */
   prReviewRequested?: string[];
+  /** The side panel's Browser page, previewed while the panel is not
+   *  showing it, and how to open it there. */
+  browser?: { frame: PanelBrowserFrame; onOpen: () => void } | null;
   /** Live run state, so the PR block refetches the moment a turn ends. */
   running?: boolean;
   /** The worktree is not ready yet, so worktree and PR status stay quiet. */
@@ -199,7 +210,9 @@ interface Props {
   /** Lets the session column make room for the floating card while it is open. */
   onOpenChange?: (open: boolean) => void;
   /** The desktop tab strip sits between the header anchor and the transcript. */
-  tabStripVisible?: boolean;
+  tabStripVisible?: TabStripPlacement;
+  /** Height of the goal/loop banner strip under the header, 0 when absent. */
+  bannerHeight?: number;
   /** Review starts with the card shut and opens it below its own toolbar. */
   reviewMode?: boolean;
   /** Keep a pinned card visible while its Changes side panel is open. */
@@ -208,6 +221,12 @@ interface Props {
   forcePopover?: boolean;
   /** Render the same quiet rows inside the phone Workspace page. */
   embedded?: boolean;
+  /** Leave out Collaborators, where the page around it already shows the
+   *  workspace's people (a thread opened in the coordinator's panel). */
+  hideCollaborators?: boolean;
+  /** Leave out the uncommitted-files row, where the diff under the summary
+   *  already lists those files (the side panel's Changes page). */
+  hideUncommitted?: boolean;
   /** Media already visible in the live transcript, before the overview catches up. */
   liveMedia?: WorkspaceMediaItem[];
   /**
@@ -217,12 +236,18 @@ interface Props {
    * pinned preference is left alone.
    */
   hasRoom?: boolean;
+  /**
+   * Draw the card's own header button. The new layout leaves it out: the
+   * docked side panel's Show as card writes the same preference this card
+   * follows.
+   */
+  ownTrigger?: boolean;
 }
 
 /**
  * One identity per reviewer, merged across the two ways a review lands on
- * someone. Human identities are collected under one labelled band; bots and
- * teams keep their own status rows.
+ * someone. Only people and teams get rows; bots stay off the card, where the
+ * automated review row already stands for the agent's own.
  *
  * The pull request has reviewers, and Open Session has its own "please review
  * this" pointed at a teammate. They are not alternatives: the picker mirrors
@@ -241,27 +266,15 @@ interface Props {
  */
 const REVIEWERS_SHOWN = 4;
 
-type OpenCommitDetails =
-  | { sha: string; status: "loading" }
-  | { sha: string; status: "ready"; details: CommitDetails }
-  | { sha: string; status: "unavailable" };
+const pulse = stylex.keyframes({ "50%": { opacity: 0.5 } });
 
-type CommitRowTarget =
-  | { kind: "workspace"; commit: WorkspaceCommit }
-  | { kind: "pr"; commit: PrCommit };
-
-type SummaryChangeFile = {
-  key: string;
-  path: string;
-  additions: number;
-  deletions: number;
-  /** The patch carrying this file's diff, when one does. */
-  patch?: string;
-};
+function reviewTone(line: ReviewLine) {
+  return toneText[line.tone];
+}
 
 function ReviewerAvatar({ reviewer }: { reviewer: ReviewLine }) {
   if (reviewer.team)
-    return <IconStack size={16} className="shrink-0 text-dim" />;
+    return <IconStack size={20} {...stylex.props(styles.teamGlyph)} />;
   return (
     <UserAvatar
       name={reviewer.name}
@@ -282,15 +295,20 @@ const ASSETS_SHOWN = 6;
 const ASSET_FRAMES_SHOWN = 6;
 const NO_LIVE_MEDIA: WorkspaceMediaItem[] = [];
 
+/** Shift rather than flip along the header row; see the Popup below. */
+const KEEP_ALIGNMENT = { align: "shift" } as const;
+
 export function WorkspaceSummary({
   session,
   anchor,
   onOpenChange,
   tabStripVisible,
+  bannerHeight = 0,
   reviewMode = false,
   forceOpen = false,
   forcePopover = false,
   hasRoom = true,
+  ownTrigger = true,
   ...body
 }: Props) {
   /** The standing preference: whether this person keeps the card up. */
@@ -323,6 +341,18 @@ export function WorkspaceSummary({
   const findColumn = (trigger: HTMLElement | null) => {
     if (trigger) setColumn(trigger.closest(".detail-pane"));
   };
+  // Without a trigger of its own, the row the card hangs from is in the same
+  // column.
+  useLayoutEffect(() => {
+    if (!ownTrigger)
+      setColumn(anchor?.current?.closest(".detail-pane") ?? null);
+  }, [ownTrigger, anchor]);
+  /** The card's rows. Every section stands down when it has nothing to say,
+   *  so a session with no PR, changes, reviewers or files (a support triage
+   *  that only filed an issue) leaves none. The card then draws nothing
+   *  rather than an empty frame, and stays open for the first row to land. */
+  const [content, setContent] = useState<HTMLDivElement | null>(null);
+  const drawsNothing = useDrawsNothing(content);
   // One report of what is actually on screen, so the viewer's copy follows
   // every route in: the preference changing in another tab, the person opening
   // the card by hand, the pane narrowing under it.
@@ -398,21 +428,22 @@ export function WorkspaceSummary({
         changeOpen(nextOpen);
       }}
     >
-      <Tooltip label="Workspace summary">
-        <Popover.Trigger
-          ref={findColumn}
-          className={cn(
-            "inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-control",
-            "border-none bg-transparent p-0 text-dim hover:bg-hover hover:text-fg",
-            // Open state reads as pressed rather than hovered, so the card
-            // and its trigger stay visibly one object.
-            "data-[popup-open]:bg-pressed data-[popup-open]:text-fg",
-          )}
-          aria-label="Workspace summary"
-        >
-          <IconListCircles size={20} />
-        </Popover.Trigger>
-      </Tooltip>
+      {ownTrigger && (
+        <Tooltip label="Workspace summary">
+          <Popover.Trigger
+            ref={findColumn}
+            // The header's icon button. Open, it keeps Button's lit wash, so
+            // the card and its trigger stay visibly one object.
+            render={
+              <Button
+                variant="ghost"
+                icon={<IconListCircles size={20} />}
+                aria-label="Workspace summary"
+              />
+            }
+          />
+        </Tooltip>
+      )}
       <Popover.Popup
         side="bottom"
         align="end"
@@ -425,25 +456,39 @@ export function WorkspaceSummary({
         positionMethod="absolute"
         // The summary stays above sticky workspace chrome, but reserves the
         // final z-index step for hover previews opened from inside the card.
-        positionerClassName="z-[2147483646]"
+        positionerXstyle={styles.positioner}
         // Pull past the header action row's 16px inset to leave a consistent
         // 12px edge gutter. Its quiet shadow does not need more clearance.
         alignOffset={-4}
         collisionPadding={12}
         collisionBoundary={column ?? undefined}
+        // Hold the card to the row's right end. Its edge sits exactly on the
+        // 12px gutter, and Base UI's alignment flip tests a pixel more, so
+        // once the row grew wider than the card (a "Fixing" pill joining it)
+        // the flip moved the card to the row's left end instead.
+        collisionAvoidance={KEEP_ALIGNMENT}
         // The card hangs 12px below whatever chrome it clears, in both
         // positions: the same gutter it keeps at the window's right edge, so
         // it reads as inset into a corner. Offsets are measured from the
         // actions row the card anchors to, whose box ends 8px above the
         // header's own bottom edge and 37px above the tab strip's: 8 + 12
         // with no strip, 37 + 12 with one.
-        sideOffset={workspaceSummarySideOffset(Boolean(tabStripVisible))}
+        sideOffset={workspaceSummarySideOffset(
+          // Only a band sits between the header and the card.
+          tabStripVisible === "band",
+          bannerHeight,
+        )}
         elevation="sm"
         // A menu's hairline is right for a strip of rows; on 300px of quiet
         // text it reads as a box drawn around them rather than the card's own
         // edge. Softened so the corner is what you see.
         ring="soft"
-        className={WS_SUMMARY_CARD}
+        xstyle={[
+          wsSummary.card,
+          wsSummary.cardGlass,
+          styles.cardCorner,
+          drawsNothing && styles.invisible,
+        ]}
         // Take focus when someone opens the card, so the keyboard reaches its
         // controls. Not when it merely mounts already-open: the card is
         // pinned across sessions, and opening a session would otherwise land
@@ -455,8 +500,12 @@ export function WorkspaceSummary({
         <WorkspaceSummaryBody
           session={session}
           {...body}
+          // The page leaves with the card, not after its fade: it is laid
+          // over the card rather than inside it.
+          browser={open ? body.browser : null}
           reviewMode={reviewMode}
           close={dismissAfterRouting}
+          contentRef={setContent}
         />
       </Popover.Popup>
     </Popover.Root>
@@ -477,17 +526,24 @@ export function WorkspaceSummaryBody({
   reviewRequestSessionId,
   onReviewChange,
   prReviewRequested,
+  browser,
   running,
   workspacePreparing,
   send,
   refreshTick,
   close,
   embedded = false,
+  hideCollaborators = false,
+  hideUncommitted = false,
   reviewMode = false,
   liveMedia = NO_LIVE_MEDIA,
   prGroupRef,
+  contentRef,
 }: Omit<Props, "anchor" | "onOpenChange" | "tabStripVisible"> & {
   close: () => void;
+  /** The element holding every row, for a host that hides its frame when
+   *  none render. */
+  contentRef?: React.Ref<HTMLDivElement>;
   /**
    * Pins the PR band to the top of the surrounding scroller, so the merge
    * action stays in reach while the content below it scrolls. The host owns
@@ -498,11 +554,6 @@ export function WorkspaceSummaryBody({
   // Pictures or rows. One preference, shared with the Workspace panel's own
   // Assets section, so the same folder is not drawn two ways in one window.
   const [assetView, setAssetView] = useAssetViewMode();
-  // Commits and changed files share one row. Open, it lists one or the other.
-  const [workOpen, setWorkOpen] = useState(false);
-  const [workTab, setWorkTab] = useState<"files" | "commits">("files");
-  const [openCommit, setOpenCommit] = useState<OpenCommitDetails | null>(null);
-  const diffTheme = useResolvedTheme();
   // `session` follows the session-list poll; the viewer's explicit value follows
   // the workspace_status socket event and wins when it is available.
   const workspaceIsPreparing =
@@ -554,25 +605,11 @@ export function WorkspaceSummaryBody({
     revision: refreshTick,
   });
   const pr = prResource.data ?? null;
-  // File names come with the PR summary. Its much larger patch waits until the
-  // person opens Changes, when it can power the per-file hover previews.
-  const prDiffResource = useSessionPrDiffResource(
-    session.id,
-    session.repo || undefined,
-    undefined,
-    {
-      enabled:
-        ((workOpen && workTab === "files") || Boolean(openCommit)) &&
-        Boolean(pr),
-      revision: `${pr?.headRefOid || ""}\0${refreshTick || 0}`,
-    },
-  );
   const hasConnectedPr = sessionHasConnectedPr(session);
   const git = gitResource.data ?? null;
   const assets = assetsResource.data ?? [];
   const commits = overviewResource.data?.commits ?? [];
-  const prCommits = pr?.commits ?? [];
-  const commitCount = prCommits.length || commits.length;
+  const commitCount = (pr?.commits ?? []).length || commits.length;
   const hasCommitDetails = commitCount > 0;
   const media = (() => {
     const seen = new Set<string>();
@@ -614,43 +651,15 @@ export function WorkspaceSummaryBody({
   const deletions = pr ? pr.deletions : (diff?.deletions ?? 0);
   const changedFiles = pr ? pr.changedFiles : (diff?.files ?? 0);
   const dirty = git?.uncommittedFiles ?? 0;
+  // Edits mid-turn are work in progress, not something to act on. The row is
+  // for what a finished turn left behind, and only where no diff shows it.
+  const leftover = dirty > 0 && !running && !hideUncommitted;
   // A shared checkout can have different local and remote commit hashes after
   // a cherry-pick even when their files are identical. Once provenance names
   // the session's commits, that branch diff is a duplicate rather than another
   // state to show. Keep a real PR or feature-branch diff unchanged.
   const showDiffChanges =
     changedFiles > 0 && !(git?.sharedCheckout && commits.length > 0);
-  const changeFiles = (() => {
-    if (pr) {
-      const patchIsCurrent =
-        !pr.headRefOid || prDiffResource.data?.headRefOid === pr.headRefOid;
-      const patch = patchIsCurrent ? prDiffResource.data?.patch || "" : "";
-      const inPatch = patchFileNames(patch);
-      return (pr.files ?? []).map((file) => ({
-        key: file.path,
-        path: file.path,
-        additions: file.additions,
-        deletions: file.deletions,
-        patch: inPatch.has(file.path) ? patch : undefined,
-      }));
-    }
-
-    const files: SummaryChangeFile[] = [];
-    for (const repo of diffResource.data?.repos ?? []) {
-      const inPatch = patchFileNames(repo.diff.rawPatch);
-      for (const file of repo.diff.files) {
-        files.push({
-          key: `${repo.repo}\0${file.path}`,
-          path: file.path,
-          additions: file.additions,
-          deletions: file.deletions,
-          patch: inPatch.has(file.path) ? repo.diff.rawPatch : undefined,
-        });
-      }
-    }
-    return files;
-  })();
-
   /** Route somewhere else and get out of the way. A card that stayed open
    *  over the thing it just opened would have to be dismissed by hand. */
   function go(open?: () => void) {
@@ -719,27 +728,19 @@ export function WorkspaceSummaryBody({
     }`;
   else if (osReview) osReviewState = "No findings";
   const osScore = osReview?.confidence;
-  const osScoreTone = osReview?.stale
-    ? "text-faint"
+  const osScoreTone: TextTone = osReview?.stale
+    ? "faint"
     : osScore && osScore >= 4
-      ? "text-green"
+      ? "green"
       : osScore === 3
-        ? "text-yellow"
+        ? "yellow"
         : osScore
-          ? "text-red"
-          : "text-dim";
+          ? "red"
+          : "dim";
+  // People only. A bot's "Commented" says nothing the review row above does
+  // not, and the instance's own App would be a second row for that review.
   const humanReviewers = reviewers
     .filter((reviewer) => reviewer.human)
-    .slice(0, REVIEWERS_SHOWN);
-  const otherReviewers = reviewers
-    .filter(
-      (reviewer) =>
-        !reviewer.human &&
-        (!showOsReview ||
-          !GITHUB_BOT_LOGINS.has(
-            (reviewer.login || reviewer.key).toLowerCase(),
-          )),
-    )
     .slice(0, REVIEWERS_SHOWN);
   // The picker belongs to the request, not to whoever reviewed first. A bot
   // or teammate that merely commented is a status to read; hanging the menu
@@ -753,8 +754,7 @@ export function WorkspaceSummaryBody({
   );
   // With no automated review and nobody asked, Review is one add row rather
   // than a heading with nothing under it.
-  const reviewEmpty =
-    !showOsReview && otherReviewers.length === 0 && humanReviewers.length === 0;
+  const reviewEmpty = !showOsReview && humanReviewers.length === 0;
 
   // A capture is shown, not listed: `contact-dark.png` names a file without
   // saying what is in it. A report or a data file is the other way round, and
@@ -876,379 +876,73 @@ export function WorkspaceSummaryBody({
       .finally(() => setReviewBusy(false));
   }
 
-  function fileChangeRow(file: SummaryChangeFile) {
-    const slash = file.path.lastIndexOf("/");
-    const directory = slash >= 0 ? file.path.slice(0, slash + 1) : "";
-    const filename = slash >= 0 ? file.path.slice(slash + 1) : file.path;
-    const path = (
-      <span className="flex min-w-0 flex-1 items-baseline text-left text-label">
-        {directory && <span className="truncate text-dim">{directory}</span>}
-        <span className="max-w-full shrink-0 truncate text-fg">{filename}</span>
-      </span>
-    );
-    const stats = (
-      <span className="inline-flex shrink-0 items-center gap-1 text-meta font-semibold tabular-nums">
-        {file.additions > 0 && (
-          <span className="text-green">+{file.additions}</span>
-        )}
-        {file.deletions > 0 && (
-          <span className="text-red">−{file.deletions}</span>
-        )}
-      </span>
-    );
-    const options = {
-      diffStyle: "unified" as const,
-      disableFileHeader: true,
-      overflow: "scroll" as const,
-      enableLineSelection: false,
-      theme: diffTheme === "light" ? "pierre-light" : "pierre-dark",
-      themeType: diffTheme,
-    };
-
+  /** Files edited but not yet committed, with the ask to commit them. It
+   *  belongs to Changes, so it sits in that group under the Changes row rather
+   *  than under a heading of its own, which only said "uncommitted" twice. */
+  function uncommittedRow() {
+    if (!leftover) return null;
     return (
-      <Popover.Root key={file.key} exclusive={false}>
-        <Popover.Trigger
-          openOnHover={Boolean(file.patch)}
-          delay={200}
-          closeDelay={90}
-          type="button"
-          className="mx-2 flex min-h-7 w-[calc(100%_-_16px)] min-w-0 items-center gap-1.5 rounded-row px-2 text-left transition-colors hover:bg-hover focus-ring"
-          onClick={() => go(() => onOpenPanelTab("changes"))}
-          aria-label={`${file.path} · open in Changes`}
+      <div {...stylex.props(wsSummary.splitRow)}>
+        <WorkspaceSummaryRow
+          xstyle={wsSummary.splitMain}
+          onClick={openUncommittedChanges}
+          title="View uncommitted changes"
         >
-          <span className={WS_SUMMARY_RAIL} aria-hidden />
-          {path}
-          {stats}
-        </Popover.Trigger>
-        {file.patch && (
-          <Popover.Popup
-            portalContainer={
-              typeof document !== "undefined" ? document.body : undefined
-            }
-            side={embedded ? "top" : "left"}
-            align="start"
-            sideOffset={10}
-            elevation="lg"
-            className="flex max-h-[min(720px,82vh,var(--available-height))] w-[min(720px,calc(100vw-24px))] flex-col overflow-hidden bg-panel px-3 py-2.5"
+          <span {...stylex.props(wsSummary.rail)}>
+            <IconClock size={20} {...stylex.props(wsSummary.icon)} />
+          </span>
+          <span {...stylex.props(wsSummary.label)}>
+            {dirty} file{dirty === 1 ? "" : "s"} uncommitted
+          </span>
+        </WorkspaceSummaryRow>
+        {send && (
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={askCommit}
+            disabled={prompted}
+            title={`Ask ${AGENT_NAME} to commit the uncommitted changes and push`}
           >
-            <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-              <div className="mb-2 flex min-w-0 items-baseline justify-between gap-2">
-                {path}
-                {stats}
-              </div>
-              <div className="min-h-0 flex-1 overflow-auto text-label">
-                <PatchFileDiff
-                  patch={file.patch}
-                  path={file.path}
-                  options={options}
-                />
-              </div>
-            </div>
-          </Popover.Popup>
+            {prompted ? "Asked" : "Commit"}
+          </Button>
         )}
-      </Popover.Root>
-    );
-  }
-
-  function setCommitDetailsOpen(open: boolean, sha: string, repo?: string) {
-    if (!open) {
-      setOpenCommit((current) => (current?.sha === sha ? null : current));
-      return;
-    }
-    setOpenCommit({ sha, status: "loading" });
-    fetchCommit(sha, repo, { includeChanges: true })
-      .then((details) => {
-        setOpenCommit((current) => {
-          if (current?.sha !== sha) return current;
-          return details
-            ? { sha, status: "ready", details }
-            : { sha, status: "unavailable" };
-        });
-      })
-      .catch(() => {
-        setOpenCommit((current) =>
-          current?.sha === sha ? { sha, status: "unavailable" } : current,
-        );
-      });
-  }
-
-  function commitDetailsPopup(target: CommitRowTarget) {
-    const sha =
-      target.kind === "workspace" ? target.commit.sha : target.commit.oid;
-    const details =
-      openCommit?.sha === sha && openCommit.status === "ready"
-        ? openCommit.details
-        : null;
-    const title =
-      details?.title ||
-      (target.kind === "workspace"
-        ? target.commit.title
-        : target.commit.messageHeadline);
-    const body =
-      details?.body ||
-      (target.kind === "pr" ? target.commit.messageBody : undefined);
-    const author =
-      details?.author ||
-      (target.kind === "pr" ? target.commit.author : undefined);
-    const committedAt =
-      details?.committedAt ||
-      (target.kind === "workspace"
-        ? target.commit.committedAt
-        : target.commit.authoredDate);
-    const repo =
-      details?.repo ||
-      (target.kind === "workspace" ? target.commit.repo : session.repo);
-    const shortSha = details?.shortSha || sha.slice(0, 8);
-    const prPatchIsCurrent =
-      target.kind === "pr" &&
-      prCommits.length === 1 &&
-      (!pr?.headRefOid || prDiffResource.data?.headRefOid === pr.headRefOid);
-    const rawPatch =
-      details?.rawPatch ||
-      (prPatchIsCurrent ? prDiffResource.data?.patch : undefined);
-    const commitDiffOptions = {
-      diffStyle: "unified" as const,
-      overflow: "scroll" as const,
-      enableLineSelection: false,
-      theme: diffTheme === "light" ? "pierre-light" : "pierre-dark",
-      themeType: diffTheme,
-    };
-
-    return (
-      <Popover.Popup
-        portalContainer={
-          typeof document !== "undefined" ? document.body : undefined
-        }
-        side={embedded ? "top" : "left"}
-        align="start"
-        sideOffset={10}
-        className="flex max-h-[min(720px,82vh,var(--available-height))] w-[min(760px,calc(100vw-24px))] flex-col overflow-hidden p-0"
-      >
-        <div className="flex items-baseline justify-between gap-2.5 border-b border-divider bg-surface px-3 py-[9px]">
-          <span className="text-label font-semibold text-fg">Commit</span>
-          <code className="text-meta text-faint">{shortSha}</code>
-        </div>
-        {openCommit?.sha === sha && openCommit.status === "loading" ? (
-          <div className="p-3 text-meta text-faint" role="status">
-            Loading commit…
-          </div>
-        ) : (
-          <div className="overflow-y-auto">
-            <div className="p-3 text-meta text-dim">
-              <div className="text-label font-semibold leading-relaxed text-fg">
-                {title}
-              </div>
-              {body && (
-                <div className="mt-2 whitespace-pre-wrap leading-relaxed">
-                  {body}
-                </div>
-              )}
-              <div className="mt-3 flex flex-wrap items-baseline gap-x-2 gap-y-1">
-                {author && <span>{author}</span>}
-                {repo && <span>{repo}</span>}
-                {committedAt && <span>{fullTime(committedAt)}</span>}
-                {details && (
-                  <span className="inline-flex gap-1.5 tabular-nums">
-                    <span>
-                      {details.filesChanged} file
-                      {details.filesChanged === 1 ? "" : "s"}
-                    </span>
-                    <span className="text-green">+{details.additions}</span>
-                    <span className="text-red">−{details.deletions}</span>
-                  </span>
-                )}
-              </div>
-            </div>
-            {rawPatch?.trim() && (
-              <PatchDiffs
-                key={diffTheme}
-                patch={rawPatch}
-                options={commitDiffOptions}
-                className="border-t border-divider bg-code-well text-label"
-                header={
-                  <div className="px-3 py-2 text-meta font-semibold text-dim">
-                    Changes
-                  </div>
-                }
-              />
-            )}
-            {details?.patchTruncated && (
-              <div className="border-t border-divider bg-surface p-3 text-meta text-faint">
-                Some large changes aren’t shown.
-              </div>
-            )}
-          </div>
-        )}
-      </Popover.Popup>
-    );
-  }
-
-  function committedRow(commit: WorkspaceCommit) {
-    const expanded = openCommit?.sha === commit.sha;
-    return (
-      <Popover.Root
-        key={commit.sha}
-        open={expanded}
-        onOpenChange={(open) =>
-          setCommitDetailsOpen(open, commit.sha, commit.repo)
-        }
-        exclusive={false}
-      >
-        <Popover.Trigger
-          render={
-            <Button
-              variant="ghost"
-              size="sm"
-              className={WS_SUMMARY_ROW}
-              title="Show commit details"
-            >
-              <span className={WS_SUMMARY_RAIL}>
-                <IconGitCommit size={20} className={WS_SUMMARY_ICON} />
-              </span>
-              <span className={WS_SUMMARY_LABEL}>{commit.title}</span>
-              <span
-                className={cn(
-                  WS_SUMMARY_STATE,
-                  "flex items-baseline gap-2 text-dim tabular-nums",
-                )}
-              >
-                <span>
-                  {commit.filesChanged} file
-                  {commit.filesChanged === 1 ? "" : "s"}
-                </span>
-                <span className="text-green">+{commit.additions}</span>
-                <span className="text-red">−{commit.deletions}</span>
-              </span>
-            </Button>
-          }
-        />
-        {commitDetailsPopup({ kind: "workspace", commit })}
-      </Popover.Root>
-    );
-  }
-
-  function prCommittedRow(commit: PrCommit) {
-    const expanded = openCommit?.sha === commit.oid;
-    return (
-      <Popover.Root
-        key={commit.oid}
-        open={expanded}
-        onOpenChange={(open) =>
-          setCommitDetailsOpen(open, commit.oid, session.repo)
-        }
-        exclusive={false}
-      >
-        <Popover.Trigger
-          render={
-            <Button
-              variant="ghost"
-              size="sm"
-              className={WS_SUMMARY_ROW}
-              title="Show commit details"
-            >
-              <span className={WS_SUMMARY_RAIL}>
-                <IconGitCommit size={20} className={WS_SUMMARY_ICON} />
-              </span>
-              <span className={WS_SUMMARY_LABEL}>{commit.messageHeadline}</span>
-              <code className="shrink-0 text-meta text-faint">
-                {commit.oid.slice(0, 7)}
-              </code>
-            </Button>
-          }
-        />
-        {commitDetailsPopup({ kind: "pr", commit })}
-      </Popover.Root>
+      </div>
     );
   }
 
   /** Everything this work changed, in one row: "Changes" and the line totals.
-   *  Open, it lists the files or the commits, each with its count. */
+   *  The files and their diffs live in the side panel's Changes page, so the
+   *  row opens that rather than unfolding a second file list in the card. */
   function workRow() {
     if (!hasCommitDetails && !showDiffChanges) return null;
     const commitStats = commits.reduce(
       (sum, commit) => ({
-        files: sum.files + commit.filesChanged,
         additions: sum.additions + commit.additions,
         deletions: sum.deletions + commit.deletions,
       }),
-      { files: 0, additions: 0, deletions: 0 },
+      { additions: 0, deletions: 0 },
     );
-    const files = showDiffChanges ? changedFiles : commitStats.files;
     const added = showDiffChanges ? additions : commitStats.additions;
     const removed = showDiffChanges ? deletions : commitStats.deletions;
-    const view = !hasCommitDetails
-      ? "files"
-      : !showDiffChanges
-        ? "commits"
-        : workTab;
     return (
-      <div className={groupClass}>
-        <button
-          type="button"
-          className={WS_SUMMARY_ROW}
-          onClick={() => setWorkOpen((open) => !open)}
-          aria-expanded={workOpen}
+      <div {...stylex.props(group)}>
+        <WorkspaceSummaryRow
+          onClick={() => go(() => onOpenPanelTab("changes"))}
+          title="Open Changes"
         >
-          <span className={WS_SUMMARY_RAIL}>
-            <IconFile size={20} className={WS_SUMMARY_ICON} />
+          <span {...stylex.props(wsSummary.rail)}>
+            <IconFile size={20} {...stylex.props(wsSummary.icon)} />
           </span>
-          <span className={WS_SUMMARY_LABEL}>Changes</span>
+          <span {...stylex.props(wsSummary.label)}>Changes</span>
           {(added > 0 || removed > 0) && (
-            <span className={WS_SUMMARY_COUNT}>
-              <span className="text-green">+{added}</span>{" "}
-              <span className="text-red">−{removed}</span>
+            <span {...stylex.props(wsSummary.count)}>
+              <span {...stylex.props(styles.added)}>+{added}</span>{" "}
+              <span {...stylex.props(styles.removed)}>−{removed}</span>
             </span>
           )}
-          <IconChevronDown
-            size={14}
-            className={cn(
-              "shrink-0 text-faint transition-transform motion-reduce:transition-none",
-              workOpen && "rotate-180",
-            )}
-          />
-        </button>
-        {workOpen &&
-          hasCommitDetails &&
-          showDiffChanges && (
-            // Two quiet words in the section-label style, not a pill: a
-            // raised control here outweighed the rows it chooses between.
-            <div
-              role="group"
-              aria-label="Show files or commits"
-              className="flex h-[26px] shrink-0 items-center gap-3 px-4 phone:h-9"
-            >
-              {(
-                [
-                  ["files", "Files", files],
-                  ["commits", "Commits", commitCount],
-                ] as const
-              ).map(([value, label, count]) => (
-                <button
-                  key={value}
-                  type="button"
-                  aria-pressed={workTab === value}
-                  onClick={() => setWorkTab(value)}
-                  className={cn(
-                    "focus-ring inline-flex cursor-pointer items-baseline gap-1 rounded-sm border-none bg-transparent p-0 text-label font-medium transition-colors motion-reduce:transition-none",
-                    workTab === value ? "text-fg" : "text-faint hover:text-dim",
-                  )}
-                >
-                  {label}
-                  <span className="font-normal text-faint tabular-nums">
-                    {count}
-                  </span>
-                </button>
-              ))}
-            </div>
-          )}
-        {workOpen &&
-          (view === "files" ? (
-            <div className="pb-1">{changeFiles.map(fileChangeRow)}</div>
-          ) : prCommits.length > 0 ? (
-            prCommits.map(prCommittedRow)
-          ) : (
-            commits.map(committedRow)
-          ))}
+          <IconChevronRight size={20} {...stylex.props(styles.chevron)} />
+        </WorkspaceSummaryRow>
+        {uncommittedRow()}
       </div>
     );
   }
@@ -1262,11 +956,11 @@ export function WorkspaceSummaryBody({
             onClick={() => pickReviewer(person.name)}
           >
             <UserAvatar name={person.name} size={22} />
-            <span className="min-w-0 flex-1 truncate">{person.name}</span>
+            <span {...stylex.props(styles.menuLabel)}>{person.name}</span>
             <Menu.Check
               on={selectedReview?.to === person.name}
               size={20}
-              className="text-dim"
+              xstyle={styles.dimCheck}
             />
           </Menu.Item>
         ))}
@@ -1276,14 +970,14 @@ export function WorkspaceSummaryBody({
             key={team.github}
             onClick={() => pickReviewer(team.github, team.members)}
           >
-            <span className="grid size-[22px] place-items-center text-dim">
+            <span {...stylex.props(styles.menuTeamGlyph)}>
               <IconStack size={20} />
             </span>
-            <span className="min-w-0 flex-1 truncate">{team.name}</span>
+            <span {...stylex.props(styles.menuLabel)}>{team.name}</span>
             <Menu.Check
               on={selectedReview?.to === team.github}
               size={20}
-              className="text-dim"
+              xstyle={styles.dimCheck}
             />
           </Menu.Item>
         ))}
@@ -1293,29 +987,39 @@ export function WorkspaceSummaryBody({
 
   // On a phone every group under the PR band shares one card. A card per
   // section stacked grey plates down the page and outweighed their rows.
-  const groupClass = embedded ? "flex flex-col empty:hidden" : "contents";
-  const prGroupClass = embedded
-    ? cn(
-        "flex flex-col overflow-hidden rounded-2xl bg-raised py-0",
-        " [&_.ws-summary-band]:mx-0 [&_.ws-summary-band]:mb-0 [&_.ws-summary-band]:px-2 [&_.ws-summary-band]:py-3 [&_.ws-summary-band]:[border-radius:inherit]",
-      )
+  //
+  // On desktop the groups have no box (`display: contents`): they stay
+  // siblings of the PR band, and carry `wsGroupMarker` so a section right
+  // under the band can keep a section's gap (`styles.addAfterBand`).
+  const group = embedded
+    ? styles.groupEmbedded
+    : [styles.groupContents, wsGroupMarker];
+  const prGroup = embedded
+    ? styles.prGroupEmbedded
     : prGroupRef
-      ? "sticky top-0 z-10 flex flex-col bg-panel-surface pt-2"
-      : cn(groupClass, "[&>.ws-summary-band:last-child]:mb-0");
+      ? styles.prGroupSticky
+      : [styles.groupContents, wsGroupMarker];
 
   return (
+    // `data-embedded` is what the phone card's rows and PR band read
+    // (`wsCardMarker`): the touch height, and a band that fills the card's
+    // first plate.
     <div
-      className={
-        embedded
-          ? "flex flex-col gap-2.5 [&_button]:min-h-11 [&_a]:min-h-11"
-          : "contents"
-      }
+      ref={contentRef}
+      data-embedded={embedded || undefined}
+      {...stylex.props(
+        embedded ? styles.contentEmbedded : styles.groupContents,
+        wsCardMarker,
+      )}
     >
       {/* These two group names are selector hooks: their DOM boxes disappear via
-			    `display: contents`, but they are the actual siblings around the PR band. */}
+			    `display: contents`, but they are the actual siblings around the PR band.
+			    The band flags the PR group with `data-band` and `data-band-alone`
+			    (PrStatusBar), so the groups after it never need a `:has()`. */}
       <div
         ref={embedded ? undefined : prGroupRef}
-        className={cn(prGroupClass, "ws-summary-pr-group")}
+        data-flush={(!embedded && !prGroupRef) || undefined}
+        {...sx(prGroup, "ws-summary-pr-group")}
       >
         {/* Which PR, where it stands, and the one thing to do about it. The
 				    strip owns all three; this card only says where they go. */}
@@ -1355,10 +1059,13 @@ export function WorkspaceSummaryBody({
 
       <SummaryRest embedded={embedded}>
         <div
-          className={cn(
-            groupClass,
-            "ws-summary-review-group",
-            !hasConnectedPr && "hidden!",
+          {...sx(
+            [group, !hasConnectedPr && styles.hidden],
+            // Selector hook: a hidden Review leaves the next group right
+            // under the band.
+            hasConnectedPr
+              ? "ws-summary-review-group"
+              : "ws-summary-review-group ws-summary-review-off",
           )}
         >
           {/* One review section for both the automated reading and the people asked
@@ -1374,35 +1081,32 @@ export function WorkspaceSummaryBody({
             </WorkspaceSummaryAddRow>
           )}
           <div
-            className={cn(
-              WS_SUMMARY_SECTION,
-              "ws-summary-review-heading gap-2",
-              reviewEmpty && "hidden",
-              embedded
-                ? "h-11"
-                : cn(
-                    "h-7",
-                    // Match the sibling group wrappers, then reach into Review. Keep a
-                    // small breath after the PR without splitting the two groups apart.
-                    "[.ws-summary-pr-group:has(>.ws-summary-band:last-child)+.ws-summary-review-group_&]:mt-1",
-                  ),
+            {...sx(
+              [
+                wsSummary.section,
+                styles.reviewHeading,
+                embedded
+                  ? styles.reviewHeadingEmbedded
+                  : styles.reviewHeadingCard,
+                reviewEmpty && styles.hidden,
+              ],
+              "ws-summary-review-heading",
             )}
           >
             {reviewMode ? (
               <span>Review</span>
             ) : (
+              // The section's name is its link: a plain ghost Button, pulled
+              // back by its own padding so the word stays on the label column.
               <Button
                 variant="ghost"
                 size="sm"
-                className="group/review h-full min-h-0 gap-0 rounded-sm p-0 [color:inherit] [font-size:inherit] [font-weight:inherit] hover:bg-transparent hover:[color:inherit] active:scale-100"
+                xstyle={styles.reviewLink}
+                trailing={<IconChevronRight size={20} />}
                 onClick={() => go(onOpenPr)}
                 aria-label="Open review"
               >
-                <span>Review</span>
-                <IconChevronRight
-                  size={14}
-                  className="text-faint opacity-50 transition-[color,opacity,transform] group-hover/review:translate-x-0.5 group-hover/review:text-fg group-hover/review:opacity-100 phone:opacity-100"
-                />
+                Review
               </Button>
             )}
             {!pickerReviewer && (
@@ -1414,58 +1118,47 @@ export function WorkspaceSummaryBody({
           {showOsReview && (
             <>
               {canRerunOsReview && !osReviewActive ? (
-                <div className="mx-2 flex h-[31px] w-[calc(100%_-_16px)] min-w-0 shrink-0 items-stretch gap-1 phone:h-11">
-                  <button
-                    type="button"
-                    className={cn(
-                      WS_SUMMARY_ROW,
-                      "mx-0 h-full w-auto min-w-0 flex-1",
-                    )}
+                <div {...stylex.props(wsSummary.splitRow)}>
+                  <WorkspaceSummaryRow
+                    xstyle={wsSummary.splitMain}
                     onClick={() => go(() => onOpenPanelTab("info"))}
                     title={`${AGENT_NAME}${osScore ? ` · ${osScore}/5` : ""} · ${osReviewState}`}
                   >
-                    <span className={WS_SUMMARY_RAIL}>
-                      <IconRobot size={20} className={WS_SUMMARY_ICON} />
+                    <span {...stylex.props(wsSummary.rail)}>
+                      <IconRobot size={20} {...stylex.props(wsSummary.icon)} />
                     </span>
-                    <span className={WS_SUMMARY_LABEL}>
+                    <span {...stylex.props(wsSummary.label)}>
                       {AGENT_NAME}
                       {osScore ? (
                         <>
-                          <span className="text-faint"> · </span>
-                          <span className={cn("tabular-nums", osScoreTone)}>
+                          <span {...stylex.props(styles.separator)}> · </span>
+                          <span
+                            {...stylex.props(
+                              styles.score,
+                              toneText[osScoreTone],
+                            )}
+                          >
                             {osScore}/5
                           </span>
                         </>
                       ) : null}
                     </span>
-                    <span className={cn(WS_SUMMARY_STATE, "text-faint")}>
+                    <span {...stylex.props(wsSummary.state, styles.separator)}>
                       New commits
                     </span>
-                  </button>
-                  <span
-                    className="self-center text-meta text-faint"
-                    aria-hidden="true"
-                  >
-                    ·
-                  </span>
-                  <button
-                    type="button"
-                    className={cn(
-                      WS_SUMMARY_ACTION,
-                      "focus-ring shrink-0 cursor-pointer rounded-row border-none bg-transparent px-1 transition-[color,scale] hover:text-accent active:scale-[0.96] disabled:cursor-default disabled:opacity-50",
-                    )}
+                  </WorkspaceSummaryRow>
+                  <Button
+                    variant="ghost"
+                    size="sm"
                     onClick={() => void rerunOsReview()}
                     disabled={reviewStarting}
                   >
                     Re-review
-                  </button>
+                  </Button>
                 </div>
               ) : (
-                <button
-                  className={cn(
-                    WS_SUMMARY_ROW,
-                    "disabled:cursor-default disabled:opacity-70",
-                  )}
+                <WorkspaceSummaryRow
+                  xstyle={styles.osReviewRow}
                   onClick={
                     osReviewActive
                       ? () => void cancelOsReview()
@@ -1485,203 +1178,177 @@ export function WorkspaceSummaryBody({
                     reviewCancelling ? "Cancelling…" : osReviewState
                   }`}
                 >
-                  <span className={WS_SUMMARY_RAIL}>
+                  <span {...stylex.props(wsSummary.rail)}>
                     <IconRobot
                       size={20}
-                      className={cn(
-                        WS_SUMMARY_ICON,
-                        osReviewActive && "animate-pulse",
+                      {...stylex.props(
+                        wsSummary.icon,
+                        osReviewActive && styles.reviewing,
                       )}
                     />
                   </span>
-                  <span className={WS_SUMMARY_LABEL}>
+                  <span {...stylex.props(wsSummary.label)}>
                     {AGENT_NAME}
                     {osReviewActive ? (
                       <>
-                        <span className="text-faint"> · </span>
-                        <span className="text-dim">
+                        <span {...stylex.props(styles.separator)}> · </span>
+                        <span {...stylex.props(styles.reviewingLabel)}>
                           {reviewCancelling ? "Cancelling…" : "Reviewing…"}
                         </span>
                       </>
                     ) : osScore ? (
                       <>
-                        <span className="text-faint"> · </span>
-                        <span className={cn("tabular-nums", osScoreTone)}>
+                        <span {...stylex.props(styles.separator)}> · </span>
+                        <span
+                          {...stylex.props(styles.score, toneText[osScoreTone])}
+                        >
                           {osScore}/5
                         </span>
                       </>
                     ) : null}
                   </span>
                   {osReviewActive ? (
-                    <span className={WS_SUMMARY_ACTION}>
+                    <span {...stylex.props(wsSummary.action)}>
                       {reviewCancelling ? "Stopping" : "Cancel"}
                     </span>
                   ) : canFixOsReview ? (
-                    <span className={cn(WS_SUMMARY_ACTION, "text-red")}>
+                    <span {...stylex.props(wsSummary.action, styles.fixAction)}>
                       {fixBusy ? "Starting…" : "Fix"}
                     </span>
                   ) : (
                     <span
-                      className={cn(
-                        WS_SUMMARY_STATE,
-                        osReview?.blocking ? "text-red" : "text-dim",
+                      {...stylex.props(
+                        wsSummary.state,
+                        osReview?.blocking
+                          ? styles.fixAction
+                          : styles.osStateQuiet,
                       )}
                     >
                       {osReviewState}
                     </span>
                   )}
-                </button>
+                </WorkspaceSummaryRow>
               )}
               {fixError && (
-                <div
-                  className="px-4 py-1 text-supporting text-red"
-                  role="alert"
-                >
+                <InlineAlert appearance="plain" xstyle={styles.alert}>
                   {fixError}
-                </div>
+                </InlineAlert>
               )}
             </>
           )}
-          {otherReviewers.map((reviewer) => (
-            <button
-              key={reviewer.key}
-              className={WS_SUMMARY_ROW}
-              onClick={() => go(onOpenPr)}
-              title={`${reviewer.name} · ${reviewer.state}`}
-            >
-              <span className={WS_SUMMARY_RAIL}>
-                <ReviewerAvatar reviewer={reviewer} />
-              </span>
-              <span className={WS_SUMMARY_LABEL}>{reviewer.name}</span>
-              <span className={cn(WS_SUMMARY_STATE, reviewer.tone)}>
-                {reviewer.state}
-              </span>
-            </button>
-          ))}
 
           {pickerReviewer && (
             <Menu.Root>
-              <Menu.Trigger className={WS_SUMMARY_ROW} disabled={reviewBusy}>
-                <span className={WS_SUMMARY_RAIL}>
+              <Menu.Trigger
+                render={<WorkspaceSummaryRow />}
+                disabled={reviewBusy}
+              >
+                <span {...stylex.props(wsSummary.rail)}>
                   <ReviewerAvatar reviewer={pickerReviewer} />
                 </span>
-                <span className={WS_SUMMARY_LABEL}>{pickerReviewer.name}</span>
-                <span className={cn(WS_SUMMARY_STATE, pickerReviewer.tone)}>
+                <span {...stylex.props(wsSummary.label)}>
+                  {pickerReviewer.name}
+                </span>
+                <span
+                  {...stylex.props(wsSummary.state, reviewTone(pickerReviewer))}
+                >
                   {pickerReviewer.state}
                 </span>
-                <IconChevronDown size={14} className="shrink-0 text-faint" />
+                <IconChevronDown
+                  size={20}
+                  {...stylex.props(styles.pickerChevron)}
+                />
               </Menu.Trigger>
-              <Menu.Popup align="end" sideOffset={6} className="min-w-[200px]">
+              <Menu.Popup align="end" sideOffset={6}>
                 {reviewerMenuItems()}
                 <Menu.Separator />
-                <Menu.Item
-                  className="text-dim"
-                  onClick={() => pickReviewer(null)}
-                >
-                  Clear review request
+                <Menu.Item onClick={() => pickReviewer(null)}>
+                  <span {...stylex.props(styles.clearRequest)}>
+                    Clear review request
+                  </span>
                 </Menu.Item>
               </Menu.Popup>
             </Menu.Root>
           )}
           {passiveReviewers.map((reviewer) => (
-            <button
+            <WorkspaceSummaryRow
               key={reviewer.key}
-              className={WS_SUMMARY_ROW}
               onClick={() => go(() => onOpenPanelTab("info"))}
               title={`${reviewer.name} · ${reviewer.state}`}
             >
-              <span className={WS_SUMMARY_RAIL}>
+              <span {...stylex.props(wsSummary.rail)}>
                 <ReviewerAvatar reviewer={reviewer} />
               </span>
-              <span className={WS_SUMMARY_LABEL}>{reviewer.name}</span>
-              <span className={cn(WS_SUMMARY_STATE, reviewer.tone)}>
+              <span {...stylex.props(wsSummary.label)}>{reviewer.name}</span>
+              <span {...stylex.props(wsSummary.state, reviewTone(reviewer))}>
                 {reviewer.state}
               </span>
-            </button>
+            </WorkspaceSummaryRow>
           ))}
           {reviewError && (
-            <div className="px-4 py-1 text-meta font-medium text-red">
+            <InlineAlert appearance="plain" xstyle={styles.alert}>
               {reviewError}
-            </div>
+            </InlineAlert>
           )}
         </div>
 
-        {collaboratorState && (
+        {collaboratorState && !hideCollaborators && (
           <WorkspaceSummaryCollaborators
             state={collaboratorState}
-            groupClass={groupClass}
+            group={group}
           />
         )}
 
-        {workRow()}
+        {workRow() ??
+          (leftover && <div {...stylex.props(group)}>{uncommittedRow()}</div>)}
 
-        {dirty > 0 && (
-          <div className={groupClass}>
-            <div className={WS_SUMMARY_SECTION}>Uncommitted</div>
-            <div className="mx-2 flex h-[31px] w-[calc(100%_-_16px)] min-w-0 shrink-0 items-stretch gap-1 phone:h-11">
-              <button
-                type="button"
-                className={cn(
-                  WS_SUMMARY_ROW,
-                  "mx-0 h-full w-auto min-w-0 flex-1",
-                )}
-                onClick={openUncommittedChanges}
-                title="View uncommitted changes"
-              >
-                <span className={WS_SUMMARY_RAIL}>
-                  <IconClock size={20} className={WS_SUMMARY_ICON} />
-                </span>
-                <span className={WS_SUMMARY_LABEL}>
-                  {dirty} file{dirty === 1 ? "" : "s"} uncommitted
-                </span>
-              </button>
-              {send && (
-                <button
-                  type="button"
-                  className={cn(
-                    WS_SUMMARY_ACTION,
-                    "focus-ring shrink-0 cursor-pointer rounded-row border-none bg-transparent px-2 hover:bg-hover disabled:cursor-default disabled:hover:bg-transparent",
-                  )}
-                  onClick={askCommit}
-                  disabled={prompted}
-                  title={`Ask ${AGENT_NAME} to commit the uncommitted changes and push`}
-                >
-                  {prompted ? "Asked" : "Commit"}
-                </button>
-              )}
-            </div>
+        {/* The live page, right under the work it shows and above the
+				    screenshots and assets: those strips can run to a hundred frames,
+				    and the page last in the card ended up below the fold. Not on a
+				    phone, which has no side panel to keep the page in. */}
+        {browser && !embedded && (
+          <div {...stylex.props(group)}>
+            <WorkspaceSummaryBrowser
+              frame={browser.frame}
+              onOpen={() => go(browser.onOpen)}
+            />
           </div>
         )}
 
         {media.length > 0 && (
-          <div className={groupClass}>
+          <div {...stylex.props(group)}>
             {/* The strip carries recordings too, but screenshots are what
 					    people call the set, so that is the word to head it with. What
 					    separates this band from the assets under it is still the
 					    source: one is what appeared in the conversation, the other is
 					    what the session wrote. Same word the Workspace panel uses. */}
-            <div className={cn(WS_SUMMARY_SECTION, "gap-1.5")}>
+            <div
+              {...stylex.props(wsSummary.section, styles.screenshotsHeading)}
+            >
               <span>Screenshots</span>
               {/* Every frame is available in the strip. Keep the count beside
 						    the label so the heading reads as one fact rather than two
 						    ends of a row. */}
-              <span className={cn(WS_SUMMARY_COUNT, "text-faint")}>
+              <span {...stylex.props(wsSummary.count, styles.headingCount)}>
                 {media.length}
               </span>
             </div>
             {/* No view toggle on this band, unlike Assets: a picture someone
 					    pasted into the conversation has no filename, so a row of one
 					    would be a timestamp and nothing you could act on. */}
-            <div className={WS_SUMMARY_STRIP}>
+            <div {...stylex.props(wsSummary.strip)}>
               {media.map((item, index) => (
-                <button
+                <MediaButton
                   key={`${item.sessionId}:${item.at}:${index}`}
-                  type="button"
                   // One width for every frame, a lone one included. A single
                   // picture taken up to the card's width reads as a hero in a
                   // list of quiet rows, and pushes everything under it a
                   // screenshot's height down for no more information.
-                  className={cn(WS_SUMMARY_FRAME, "w-[calc((100%_-_30px)/2)]")}
+                  {...stylex.props(
+                    wsSummary.frame,
+                    wsSummary.framePair,
+                    wsFrameMarker,
+                  )}
                   // Open the same complete set shown in the strip. The card stays
                   // up behind it while the lightbox pages between frames.
                   onClick={(event) =>
@@ -1691,142 +1358,140 @@ export function WorkspaceSummaryBody({
                     .filter(Boolean)
                     .join(" · ")}
                 >
-                  <span className={WS_SUMMARY_FRAME_MEDIA}>
-                    {item.kind === "video" ? (
-                      <>
-                        <video
-                          src={`${item.src}#t=0.1`}
-                          muted
-                          playsInline
-                          preload="metadata"
-                          className="h-full w-full object-contain"
-                        />
-                        <span className="pointer-events-none absolute inset-0 grid place-items-center">
-                          <span className="grid size-7 place-items-center rounded-full bg-black/45 text-white backdrop-blur-sm">
-                            <IconPlay size={16} />
+                  <span {...stylex.props(wsSummary.frameBody)}>
+                    <span {...stylex.props(wsSummary.frameMedia)}>
+                      {item.kind === "video" ? (
+                        <>
+                          <video
+                            src={`${item.src}#t=0.1`}
+                            muted
+                            playsInline
+                            preload="metadata"
+                            {...stylex.props(styles.framePicture)}
+                          />
+                          <span {...stylex.props(styles.playOverlay)}>
+                            <span {...stylex.props(styles.playDisc)}>
+                              <IconPlay size={20} />
+                            </span>
                           </span>
-                        </span>
-                      </>
-                    ) : (
-                      <img
-                        src={item.src}
-                        alt=""
-                        loading="lazy"
-                        className="h-full w-full object-contain"
-                      />
-                    )}
+                        </>
+                      ) : (
+                        <img
+                          src={item.src}
+                          alt=""
+                          loading="lazy"
+                          {...stylex.props(styles.framePicture)}
+                        />
+                      )}
+                    </span>
                   </span>
-                </button>
+                </MediaButton>
               ))}
             </div>
           </div>
         )}
 
         {assets.length > 0 && (
-          <div className={groupClass}>
-            <div
-              className={cn(
-                WS_SUMMARY_SECTION,
-                "group/assets justify-between gap-2",
-              )}
-            >
-              <span className="flex items-center gap-1.5">
+          <div {...stylex.props(group)}>
+            <div {...stylex.props(wsSummary.section, styles.assetsHeading)}>
+              <span {...stylex.props(styles.assetsLabel)}>
                 <span>Assets</span>
-                <span className={cn(WS_SUMMARY_COUNT, "text-faint")}>
+                <span {...stylex.props(wsSummary.count, styles.headingCount)}>
                   {assets.length}
                 </span>
               </span>
               <AssetViewToggle mode={assetView} onChange={setAssetView} />
             </div>
             {assetView === "preview" ? (
-              <div className={WS_SUMMARY_STRIP}>
+              <div {...stylex.props(wsSummary.strip)}>
                 {shown.map((file) => (
-                  <button
+                  <MediaButton
                     key={file.path}
-                    type="button"
                     // One width, however many there are: two frames plus a
                     // sliver of the next is what says the strip scrolls, and a
                     // lone picture blown up to the card reads as a hero in a
                     // list of quiet rows. It also keeps the two strips the same
                     // size when a card shows both.
-                    className={cn(
-                      WS_SUMMARY_FRAME,
-                      "w-[calc((100%_-_30px)/2)]",
+                    {...stylex.props(
+                      wsSummary.frame,
+                      wsSummary.framePair,
+                      wsFrameMarker,
                     )}
                     onClick={() => openAsset(file.path)}
                     title={file.path}
                   >
-                    <span className={WS_SUMMARY_FRAME_MEDIA}>
-                      {assetPreviewKind(file.path) === "video" ? (
-                        <>
-                          <video
-                            // #t=0.1 seeks to the first frame and paints it as
-                            // a poster; without it the tile stays blank.
-                            src={`${sessionAssetPreviewUrl(session.id, file)}#t=0.1`}
-                            muted
-                            playsInline
-                            preload="metadata"
-                            className="h-full w-full object-contain"
-                          />
-                          <span className="pointer-events-none absolute inset-0 grid place-items-center">
-                            <span className="grid size-7 place-items-center rounded-full bg-black/45 text-white backdrop-blur-sm">
-                              <IconPlay size={16} />
+                    <span {...stylex.props(wsSummary.frameBody)}>
+                      <span {...stylex.props(wsSummary.frameMedia)}>
+                        {assetPreviewKind(file.path) === "video" ? (
+                          <>
+                            <video
+                              // #t=0.1 seeks to the first frame and paints it as
+                              // a poster; without it the tile stays blank.
+                              src={`${sessionAssetPreviewUrl(session.id, file)}#t=0.1`}
+                              muted
+                              playsInline
+                              preload="metadata"
+                              {...stylex.props(styles.framePicture)}
+                            />
+                            <span {...stylex.props(styles.playOverlay)}>
+                              <span {...stylex.props(styles.playDisc)}>
+                                <IconPlay size={20} />
+                              </span>
                             </span>
+                          </>
+                        ) : isVisualAsset(file.path) ? (
+                          <img
+                            src={sessionAssetPreviewUrl(session.id, file)}
+                            alt=""
+                            loading="lazy"
+                            {...stylex.props(styles.framePicture)}
+                          />
+                        ) : (
+                          // A report or a data file has no picture to show, so it
+                          // holds the same tile with a glyph in it rather than
+                          // dropping out of the set and stranding itself below.
+                          <span {...stylex.props(styles.fileTile)}>
+                            <IconFile size={22} />
                           </span>
-                        </>
-                      ) : isVisualAsset(file.path) ? (
-                        <img
-                          src={sessionAssetPreviewUrl(session.id, file)}
-                          alt=""
-                          loading="lazy"
-                          className="h-full w-full object-contain"
-                        />
-                      ) : (
-                        // A report or a data file has no picture to show, so it
-                        // holds the same tile with a glyph in it rather than
-                        // dropping out of the set and stranding itself below.
-                        <span className="grid h-full w-full place-items-center text-faint">
-                          <IconFile size={22} />
-                        </span>
-                      )}
-                    </span>
-                    <span className={WS_SUMMARY_FRAME_CAPTION}>
-                      {/* The folder is usually shared across a set of
+                        )}
+                      </span>
+                      <span {...stylex.props(wsSummary.frameCaption)}>
+                        {/* The folder is usually shared across a set of
 										    variants; the filename is what tells them apart. */}
-                      {file.path.split("/").pop() || file.path}
+                        {file.path.split("/").pop() || file.path}
+                      </span>
                     </span>
-                  </button>
+                  </MediaButton>
                 ))}
               </div>
             ) : (
               shown.map((file) => (
-                <button
+                <WorkspaceSummaryRow
                   key={file.path}
-                  className={WS_SUMMARY_ROW}
                   onClick={() => openAsset(file.path)}
                   title={file.path}
                 >
-                  <span className={WS_SUMMARY_RAIL}>
+                  <span {...stylex.props(wsSummary.rail)}>
                     {assetPreviewKind(file.path) === "image" ? (
                       <img
                         src={sessionAssetPreviewUrl(session.id, file)}
                         alt=""
                         loading="lazy"
-                        className={WS_SUMMARY_THUMB}
+                        {...stylex.props(wsSummary.thumb)}
                       />
                     ) : assetPreviewKind(file.path) === "video" ? (
                       // A poster frame at 16px is a smudge, so a recording
                       // says what it is instead.
                       <IconPlayRectangle
                         size={20}
-                        className={WS_SUMMARY_ICON}
+                        {...stylex.props(wsSummary.icon)}
                       />
                     ) : (
-                      <IconFile size={20} className={WS_SUMMARY_ICON} />
+                      <IconFile size={20} {...stylex.props(wsSummary.icon)} />
                     )}
                   </span>
-                  <span className={WS_SUMMARY_LABEL}>{file.path}</span>
-                </button>
+                  <span {...stylex.props(wsSummary.label)}>{file.path}</span>
+                </WorkspaceSummaryRow>
               ))
             )}
             {/* Only under the list, where the last row is the only thing that
@@ -1834,15 +1499,12 @@ export function WorkspaceSummaryBody({
 					    the heading carries the count, the sliver of the next frame says
 					    it scrolls, and each tile previews its file on top. */}
             {assetView === "list" && assetsHidden > 0 && (
-              <button
-                className={WS_SUMMARY_ROW}
-                onClick={() => go(onOpenAssets)}
-              >
-                <span className={WS_SUMMARY_RAIL} />
-                <span className={cn(WS_SUMMARY_LABEL, "text-dim")}>
+              <WorkspaceSummaryRow onClick={() => go(onOpenAssets)}>
+                <span {...stylex.props(wsSummary.rail)} />
+                <span {...stylex.props(wsSummary.label, styles.viewAll)}>
                   View all {assets.length}
                 </span>
-              </button>
+              </WorkspaceSummaryRow>
             )}
           </div>
         )}
@@ -1861,9 +1523,187 @@ function SummaryRest({
   children: React.ReactNode;
 }) {
   if (!embedded) return <>{children}</>;
-  return (
-    <div className="flex flex-col gap-2 overflow-hidden rounded-2xl bg-raised py-2 empty:hidden">
-      {children}
-    </div>
-  );
+  return <div {...stylex.props(styles.rest)}>{children}</div>;
 }
+
+const styles = stylex.create({
+  /** The reviewer picker's tick, in a quiet ink rather than the accent. */
+  dimCheck: { color: color.dim },
+  // The summary stays above sticky workspace chrome, but reserves the final
+  // z-index step for hover previews opened from inside the card.
+  positioner: { zIndex: layer.frameHole },
+  /** The card's corner, a step rounder than a menu's. */
+  cardCorner: { borderRadius: radius.xl },
+  invisible: { visibility: "hidden" },
+  hidden: { display: "none" },
+  clearRequest: { color: color.dim },
+  // On a phone every group under the PR band shares one card.
+  groupEmbedded: {
+    display: { default: "flex", ":empty": "none" },
+    flexDirection: "column",
+  },
+  groupContents: { display: "contents" },
+  prGroupEmbedded: {
+    display: "flex",
+    flexDirection: "column",
+    overflow: "hidden",
+    borderRadius: radius.xxl,
+    ["cornerShape"]: corner.squircle,
+    backgroundColor: color.raised,
+    paddingBlock: space.s0,
+  },
+  prGroupSticky: {
+    position: "sticky",
+    top: space.s0,
+    zIndex: layer.sticky,
+    display: "flex",
+    flexDirection: "column",
+    backgroundColor: color.panelSurface,
+    paddingTop: space.s8,
+  },
+  contentEmbedded: {
+    display: "flex",
+    flexDirection: "column",
+    gap: space.s10,
+  },
+  reviewHeading: { gap: space.s8 },
+  reviewHeadingEmbedded: { height: controlHeight.touch },
+  // Match the sibling group wrappers, then reach into Review. Keep a small
+  // breath after the PR without splitting the two groups apart.
+  reviewHeadingCard: {
+    height: summaryCard.fileRowHeight,
+    marginTop: {
+      default: space.s12,
+      ":first-child": space.s4,
+      [stylex.when.ancestor(
+        ":is(.ws-summary-pr-group[data-band-alone] + .ws-summary-review-group)",
+        wsGroupMarker,
+      )]: space.s4,
+    },
+  },
+  // The section's name is its link, pulled back by its own padding so the
+  // word stays on the label column.
+  reviewLink: { marginInlineStart: `-${space.s12}` },
+  osReviewRow: {
+    cursor: { default: null, ":disabled": "default" },
+    opacity: { default: null, ":disabled": opacity.quiet },
+  },
+  score: { fontVariantNumeric: "tabular-nums" },
+  alert: { paddingInline: space.s16, paddingBlock: space.s4 },
+  teamGlyph: {
+    flexShrink: 0,
+    color: color.dim,
+  },
+  added: {
+    color: color.green,
+  },
+  removed: {
+    color: color.red,
+  },
+  chevron: {
+    flexShrink: 0,
+    color: color.faint,
+  },
+  menuLabel: {
+    minWidth: 0,
+    flex: 1,
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+  },
+  menuTeamGlyph: {
+    display: "grid",
+    width: summaryCard.teamGlyph,
+    height: summaryCard.teamGlyph,
+    placeItems: "center",
+    color: color.dim,
+  },
+  separator: {
+    color: color.faint,
+  },
+  reviewing: {
+    animationName: pulse,
+    animationDuration: summaryCard.pulseDuration,
+    animationTimingFunction: "cubic-bezier(0.4, 0, 0.6, 1)",
+    animationIterationCount: "infinite",
+  },
+  reviewingLabel: {
+    color: color.dim,
+  },
+  fixAction: {
+    color: color.red,
+  },
+  pickerChevron: {
+    flexShrink: 0,
+    color: color.faint,
+  },
+  screenshotsHeading: {
+    gap: space.s6,
+  },
+  headingCount: {
+    color: color.faint,
+  },
+  framePicture: {
+    height: "100%",
+    width: "100%",
+    objectFit: "contain",
+  },
+  playOverlay: {
+    pointerEvents: "none",
+    position: "absolute",
+    inset: 0,
+    display: "grid",
+    placeItems: "center",
+  },
+  playDisc: {
+    display: "grid",
+    width: summaryCard.playDisc,
+    height: summaryCard.playDisc,
+    placeItems: "center",
+    borderRadius: radius.pill,
+    ["cornerShape"]: "round",
+    backgroundColor: tint.black45,
+    color: color.onScrim,
+    WebkitBackdropFilter: blur.dropWash,
+    backdropFilter: blur.dropWash,
+  },
+  assetsHeading: {
+    justifyContent: "space-between",
+    gap: space.s8,
+    height: {
+      default: null,
+      [media.phone]: controlHeight.touch,
+    },
+  },
+  assetsLabel: {
+    display: "flex",
+    alignItems: "center",
+    gap: space.s6,
+  },
+  fileTile: {
+    display: "grid",
+    height: "100%",
+    width: "100%",
+    placeItems: "center",
+    color: color.faint,
+  },
+  viewAll: {
+    color: color.dim,
+  },
+  rest: {
+    display: {
+      default: "flex",
+      ":empty": "none",
+    },
+    flexDirection: "column",
+    gap: space.s8,
+    overflow: "hidden",
+    borderRadius: radius.xxl,
+    backgroundColor: color.raised,
+    paddingBlock: space.s8,
+    ["cornerShape"]: corner.squircle,
+  },
+  osStateQuiet: {
+    color: color.dim,
+  },
+});

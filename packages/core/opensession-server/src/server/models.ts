@@ -67,6 +67,14 @@ const OPENAI_EFFORTS: SessionEffort[] = [
   "high",
   "xhigh",
 ];
+// GPT-6.2 rejects reasoning effort `none`.
+const OPENAI_REASONING_EFFORTS: SessionEffort[] = [
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+];
 const CLAUDE_EFFORTS: SessionEffort[] = [
   "low",
   "medium",
@@ -98,6 +106,8 @@ export function modelEfforts(
       : id.slice(0, slash);
   const slug = slash === -1 ? id : id.slice(slash + 1);
 
+  if (provider === "openai" && /^gpt-6\.2-(?:astra|sol)$/.test(slug))
+    return OPENAI_REASONING_EFFORTS;
   if (
     provider === "openai" &&
     /^(?:gpt-6\.1-sol|gpt-6\.1-terra|gpt-6-sol|gpt-6-luna)$/.test(slug)
@@ -110,7 +120,7 @@ export function modelEfforts(
     return OPENAI_EFFORTS;
   if (provider === "anthropic") {
     if (slug.startsWith("claude-haiku-4-5")) return ["high", "max"];
-    if (/^claude-(?:fable|opus|sonnet|haiku)-/.test(slug))
+    if (/^claude-(?:fable|mythos|opus|sonnet|haiku)-/.test(slug))
       return CLAUDE_EFFORTS;
   }
   if (provider === "cerebras" && slug === "gpt-oss-120b")
@@ -175,11 +185,13 @@ function rerouteRetiredClaudeModel(model: string): string {
 
 export const DEFAULT_BRIDGE_PICKER_MODELS = [
   "claude-fable-5-2",
+  "claude-mythos-5-2",
+  "claude-mythos-5-1",
   "claude-opus-5-5",
   "claude-sonnet-5-5",
   "claude-haiku-5-5",
-  "gpt-6-astra",
-  "gpt-6.1-sol",
+  "gpt-6.2-astra",
+  "gpt-6.2-sol",
   "gpt-6.1-terra",
   "gpt-6-luna",
 ] as const;
@@ -204,6 +216,20 @@ export const KNOWN_MODELS: ModelInfo[] = [
     provider: "claude",
     label: "Claude Fable 5",
     aliases: ["fable5"],
+  },
+  // Mythos is Fable for organizations verified through Anthropic's
+  // verification programs. Both releases stay selectable.
+  {
+    id: "claude-mythos-5-2",
+    provider: "claude",
+    label: "Claude Mythos 5.2",
+    aliases: ["mythos", "mythos5.2"],
+  },
+  {
+    id: "claude-mythos-5-1",
+    provider: "claude",
+    label: "Claude Mythos 5.1",
+    aliases: ["mythos5.1"],
   },
   {
     id: "claude-opus-5-5",
@@ -263,19 +289,31 @@ export const KNOWN_MODELS: ModelInfo[] = [
     aliases: ["best", "best-available", "best-codex"],
   },
   {
+    id: "gpt-6.2-astra",
+    provider: "codex",
+    label: "GPT-6.2 Astra",
+    aliases: ["astra", "astra6.2", "gpt6"],
+  },
+  {
+    id: "gpt-6.2-sol",
+    provider: "codex",
+    label: "GPT-6.2 Sol",
+    aliases: ["sol", "sol6.2", "codex", "gpt"],
+  },
+  // Superseded by GPT-6.2 Astra and Sol. Kept resolvable for persisted
+  // sessions; dispatch upgrades them through RETIRED_CODEX_REROUTE.
+  {
     id: "gpt-6-astra",
     provider: "codex",
     label: "GPT-6 Astra",
-    aliases: ["astra", "gpt6"],
+    aliases: ["astra6"],
   },
   {
     id: "gpt-6.1-sol",
     provider: "codex",
     label: "GPT-6.1 Sol",
-    aliases: ["sol", "sol6.1", "codex", "gpt"],
+    aliases: ["sol6.1"],
   },
-  // Superseded by GPT-6.1 Sol. Kept resolvable for persisted sessions;
-  // dispatch upgrades it through RETIRED_CODEX_REROUTE.
   {
     id: "gpt-6-sol",
     provider: "codex",
@@ -353,13 +391,13 @@ export const KNOWN_MODELS: ModelInfo[] = [
  */
 const RETIRED_PRESET_MODELS: Record<string, string> = {
   "dial/ultra": "claude-fable-5-2",
-  "dial/high": "gpt-6.1-sol",
-  "dial/medium": "gpt-6.1-sol",
+  "dial/high": "gpt-6.2-sol",
+  "dial/medium": "gpt-6.2-sol",
   "dial/low": "gpt-6-luna",
   "dial/opus-fable": "claude-opus-5-5",
   "orchestrator/fable": "claude-fable-5-2",
   "orchestrator/fable-sol": "claude-fable-5-2",
-  "orchestrator/sol": "gpt-6.1-sol",
+  "orchestrator/sol": "gpt-6.2-sol",
 };
 
 /** The model a retired preset id ran on, or undefined. Strips a leading
@@ -494,8 +532,8 @@ export function refreshPickerModels(): void {
       ...piPickerModels(),
       ...configuredPickerModels(),
     ];
-    // Deduplicate after routing: the seeded native id `gpt-6.1-sol` and a
-    // retained compatibility id `pi/openai/gpt-6.1-sol` are different input
+    // Deduplicate after routing: the seeded native id `gpt-6.2-sol` and a
+    // retained compatibility id `pi/openai/gpt-6.2-sol` are different input
     // strings, but both become the same picker row.
     const ids = new Set<string>();
     for (const configured of configuredModels) {
@@ -513,20 +551,20 @@ export function refreshPickerModels(): void {
 }
 refreshPickerModels();
 
-/** Per-provider defaults: claude-fable-5-2 for Anthropic, gpt-6.1-sol for OpenAI. */
+/** Per-provider defaults: claude-fable-5-2 for Anthropic, gpt-6.2-sol for OpenAI. */
 export const DEFAULT_CLAUDE_MODEL = "claude-fable-5-2";
-export const DEFAULT_CODEX_MODEL = "gpt-6.1-sol";
+export const DEFAULT_CODEX_MODEL = "gpt-6.2-sol";
 export const BEST_AVAILABLE_CODEX_MODEL = "codex-best-available";
 
-const CODEX_MODEL_ORDER = ["gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-luna"];
+const CODEX_MODEL_ORDER = ["gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"];
 
 /**
  * Fallback ROUTING tiers (higher = smarter). NOT an absolute capability
  * ranking — it encodes the configured rotation policy: keep a run going on
  * an equal-or-smarter model automatically, but ASK a human before dropping to a
  * dumber one. "smart→smart / medium→smart = fine (auto); smart→dumb /
- * medium→dumb = ask." Concrete edges that policy yields: Fable→Astra auto,
- * Fable→Opus auto, Opus→Sol auto, and Opus→Sonnet ask.
+ * medium→dumb = ask." Concrete edges that policy yields: Fable→Opus auto,
+ * Fable→Astra auto, Opus→Astra auto, and Opus→Sonnet ask.
  *
  * Unlisted models default to tier 1 (treated as a downgrade from any premium
  * primary, so the human is asked — the safe default).
@@ -534,6 +572,10 @@ const CODEX_MODEL_ORDER = ["gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-luna"];
 const FALLBACK_TIER: Record<string, number> = {
   "claude-fable-5-2": 3,
   "claude-fable-5-1": 3,
+  "claude-mythos-5-2": 3,
+  "claude-mythos-5-1": 3,
+  "gpt-6.2-astra": 3,
+  "gpt-6.2-sol": 3,
   "gpt-6-astra": 3,
   "gpt-6.1-sol": 3,
   "gpt-6-sol": 3,
@@ -559,13 +601,14 @@ const FALLBACK_TIER: Record<string, number> = {
  * model walks this list for the next usable one; the per-hop auto/ask mode then
  * comes from the tier comparison (nextFallbackModel).
  *
- * Fable is deliberately ABSENT — it's a fallback *source*, never a destination:
- * its weekly-scoped credit pool is the scarce thing we're usually falling *off*
- * of, so routing another exhausted model back into it would just re-hit the cap.
+ * Fable and Mythos are deliberately ABSENT — they are fallback *sources*, never
+ * destinations: their shared weekly-scoped credit pool is the scarce thing we're
+ * usually falling *off* of, so routing another exhausted model back into it
+ * would just re-hit the cap.
  */
 const FALLBACK_DESTINATIONS = [
-  "gpt-6-astra",
-  "gpt-6.1-sol",
+  "gpt-6.2-astra",
+  "gpt-6.2-sol",
   // Prefer Opus before Terra/Luna once Sol is unavailable.
   "claude-opus-5-5",
   // Terra/Luna remain automatic top-tier fallbacks after Opus.
@@ -577,6 +620,19 @@ const FALLBACK_DESTINATIONS = [
   "claude-sonnet-5-5",
   "claude-haiku-5-5",
 ];
+
+/** Leaving the Fable/Mythos credit pool goes to Opus first, then the usual
+ *  OpenAI chain. Other models keep FALLBACK_DESTINATIONS order. */
+const FABLE_FALLBACK_DESTINATIONS = [
+  "claude-opus-5-5",
+  ...FALLBACK_DESTINATIONS.filter((id) => id !== "claude-opus-5-5"),
+];
+
+function fallbackDestinations(currentModel: string): readonly string[] {
+  return /^claude-(fable|mythos)-/.test(nativeModelId(currentModel))
+    ? FABLE_FALLBACK_DESTINATIONS
+    : FALLBACK_DESTINATIONS;
+}
 
 /**
  * Persisted override for the global default model, set from the Connections UI
@@ -839,12 +895,14 @@ export function interactiveFallbackModel(
 
 /** Retired OpenAI slugs map onto their current equivalents. */
 const RETIRED_CODEX_REROUTE: Record<string, string> = {
-  "gpt-6-sol": "gpt-6.1-sol",
-  "gpt-5.6-sol": "gpt-6.1-sol",
+  "gpt-6-astra": "gpt-6.2-astra",
+  "gpt-6.1-sol": "gpt-6.2-sol",
+  "gpt-6-sol": "gpt-6.2-sol",
+  "gpt-5.6-sol": "gpt-6.2-sol",
   "gpt-5.6-terra": "gpt-6.1-terra",
   "gpt-5.6-luna": "gpt-6-luna",
-  "gpt-5.5": "gpt-6.1-sol",
-  "gpt-5.4": "gpt-6.1-sol",
+  "gpt-5.5": "gpt-6.2-sol",
+  "gpt-5.4": "gpt-6.2-sol",
   "gpt-5.4-mini": "gpt-6-luna",
   "gpt-5.3-codex-spark": "gpt-6-luna",
 };
@@ -975,7 +1033,7 @@ export function interactiveDefaultModel(): string {
   return toPiModel(configured) || toPiModel(getDefaultModel())!;
 }
 
-/** Strip the engine prefix so a mapped id ("Pi/openai/gpt-6.1-sol",
+/** Strip the engine prefix so a mapped id ("Pi/openai/gpt-6.2-sol",
  *  "pi/anthropic/claude-opus-5", "claude/anthropic/claude-opus-5") resolves to
  *  its native key for tier lookup. Native ids pass through unchanged. */
 function nativeModelId(id: string | undefined | null): string {
@@ -1006,7 +1064,7 @@ export interface FallbackHop {
  * we keep the strongest usable model. Returns null when nothing is left.
  *
  * `mode` is the tier comparison against the model we're LEAVING: equal-or-higher
- * tier ⇒ "auto" (Fable→Astra, Astra→Sol), lower ⇒ "ask" (Opus→Sonnet).
+ * tier ⇒ "auto" (Fable→Opus, Astra→Sol), lower ⇒ "ask" (Opus→Sonnet).
  * Fallbacks preserve an explicit Pi engine choice; legacy and
  * unrouted primaries keep mapping onto Pi.
  */
@@ -1036,15 +1094,15 @@ export function nextFallbackModel(
     if (!resolveModel(routed)) return;
     candidates.push(routed);
   };
+  const destinations = fallbackDestinations(currentRouted);
   if (preferredFallbackModel && preferredFallbackModel !== "none")
     add(preferredFallbackModel);
-  for (const id of FALLBACK_DESTINATIONS) add(id);
+  for (const id of destinations) add(id);
   if (!candidates.length) return null;
 
   // Auto-eligible models stay ahead of downgrades. Within a tier, use the
-  // explicit destination order rather than candidate insertion order: the
-  // configured Opus fallback is added first above, but Astra must remain the
-  // first hop off Fable.
+  // explicit destination order rather than candidate insertion order, so the
+  // first hop off Fable is Opus regardless of the configured preference.
   candidates.sort((a, b) => {
     const aDown = fallbackTier(a) >= currentTier ? 0 : 1;
     const bDown = fallbackTier(b) >= currentTier ? 0 : 1;
@@ -1053,7 +1111,7 @@ export function nextFallbackModel(
     if (tierDelta) return tierDelta;
     const destinationRank = (id: string) => {
       const native = nativeModelId(id);
-      const rank = FALLBACK_DESTINATIONS.indexOf(native);
+      const rank = destinations.indexOf(native);
       return rank < 0 ? Number.MAX_SAFE_INTEGER : rank;
     };
     return destinationRank(a) - destinationRank(b);
@@ -1157,6 +1215,13 @@ export function modelLabel(model?: string | null): string {
   );
 }
 
+/** The short reason an automatic model fallback gives in its notice. */
+export function switchReasonLabel(reason?: string | null): string {
+  if (!reason || reason === "fell back") return "unavailable";
+  if (reason === "hit a transient engine error") return "had an error";
+  return reason;
+}
+
 // ── Context windows (for live context reporting) ────────────────────────────
 //
 // USD cost is returned by the engine on each completed provider message. Keep
@@ -1165,6 +1230,8 @@ export function modelLabel(model?: string | null): string {
 const CONTEXT_WINDOWS: Record<string, number> = {
   "claude-fable-5-2": 1_000_000,
   "claude-fable-5-1": 1_000_000,
+  "claude-mythos-5-2": 1_000_000,
+  "claude-mythos-5-1": 1_000_000,
   "claude-opus-5-5": 1_000_000,
   "claude-opus-5": 1_000_000,
   "claude-opus-4-8": 1_000_000,
@@ -1176,6 +1243,8 @@ const CONTEXT_WINDOWS: Record<string, number> = {
   "claude-haiku-4-5": 200_000,
   // Pi's catalog caps GPT-6 at 272K (the long-context price tier starts
   // there), so the engine compacts at that ceiling.
+  "gpt-6.2-astra": 272_000,
+  "gpt-6.2-sol": 272_000,
   "gpt-6.1-sol": 272_000,
   "gpt-6.1-terra": 272_000,
   "gpt-6-sol": 272_000,

@@ -1,25 +1,29 @@
+import * as stylex from "@stylexjs/stylex";
 import React from "react";
 import { Reorder } from "motion/react";
 import {
   SIDEBAR_GROUP,
-  SIDEBAR_GROUP_CHEVRON,
-  SIDEBAR_GROUP_CHEVRON_COLLAPSED,
-  SIDEBAR_GROUP_HEADER,
-  SIDEBAR_GROUP_HEADER_INSET,
   SIDEBAR_GROUP_NAME,
-  SIDEBAR_HOVER_LAYER,
   SIDEBAR_LANE_COUNT,
-  SIDEBAR_LANE_HEADER,
   SIDEBAR_LANE_NAME,
-  SIDEBAR_PIN_DRAG_ACTIVE,
-  SIDEBAR_PIN_ENTRY,
-  SIDEBAR_PIN_ENTRY_DRAGGING,
-  SIDEBAR_STICKY_LANE,
-  SIDEBAR_STUCK_BACKING,
+  sidebarChevron,
+  sidebarPinContent,
+  sidebarPinEntry,
+  sidebarStyles,
 } from "../../lib/sidebar-classes";
+import {
+  color,
+  corner,
+  media,
+  radius,
+  space,
+  text,
+} from "../../ui/tokens.stylex";
 import type { PersonalBandPinnedEntry } from "../../lib/sidebar-types";
 import { cn } from "../../ui/cn";
 import { IconChevronDown, IconRobot } from "../icons";
+import { ListRow } from "../../ui/list-row";
+import { SidebarHeaderButton } from "./SidebarRowButton";
 
 interface PersonalBandPinned {
   entries: PersonalBandPinnedEntry[];
@@ -33,6 +37,26 @@ interface PersonalBandPinned {
   onEntryDragEnd: () => void;
   onEntryClickCapture: (event: React.MouseEvent) => void;
 }
+
+const styles = stylex.create({
+  autoToggle: {
+    marginBottom: space.s4,
+    display: "flex",
+    width: "100%",
+    alignItems: "center",
+    gap: space.s6,
+    borderRadius: radius.control,
+    ["cornerShape"]: corner.squircle,
+    paddingInline: space.s16,
+    paddingBlock: space.s6,
+    textAlign: "left",
+    fontSize: text.label,
+    color: {
+      default: color.faint,
+      ":hover": { default: null, [media.hover]: color.dim },
+    },
+  },
+});
 
 export function PersonalBand({
   needsReview,
@@ -78,14 +102,8 @@ export function PersonalBand({
           only while open, preserving Motion's existing drag contract. */}
       {pinned && (
         <div className={SIDEBAR_GROUP}>
-          <button
-            className={cn(
-              SIDEBAR_GROUP_HEADER,
-              SIDEBAR_GROUP_HEADER_INSET,
-              SIDEBAR_LANE_HEADER,
-              SIDEBAR_STICKY_LANE,
-              SIDEBAR_STUCK_BACKING,
-            )}
+          <SidebarHeaderButton
+            header={{ kind: "lane", sticky: true }}
             data-sticky-head
             onClick={pinned.onToggle}
           >
@@ -94,16 +112,13 @@ export function PersonalBand({
             </span>
             <span className={SIDEBAR_LANE_COUNT}>{pinned.entries.length}</span>
             <IconChevronDown
-              className={cn(
-                SIDEBAR_GROUP_CHEVRON,
-                !pinned.open && SIDEBAR_GROUP_CHEVRON_COLLAPSED,
-              )}
-              size={12}
+              className={sidebarChevron(!pinned.open)}
+              size={20}
               style={{
                 transform: pinned.open ? "none" : "rotate(-90deg)",
               }}
             />
-          </button>
+          </SidebarHeaderButton>
           {pinned.open && (
             <Reorder.Group
               as="div"
@@ -124,14 +139,15 @@ export function PersonalBand({
                   }
                   onDragEnd={pinned.onEntryDragEnd}
                   whileDrag={{ scale: 1.01 }}
-                  className={cn(
-                    SIDEBAR_PIN_ENTRY,
-                    pinned.dragKey && SIDEBAR_PIN_DRAG_ACTIVE,
-                    pinned.dragKey === entry.key && SIDEBAR_PIN_ENTRY_DRAGGING,
-                  )}
+                  className={sidebarPinEntry({
+                    dragActive: !!pinned.dragKey,
+                    dragging: pinned.dragKey === entry.key,
+                  })}
                   onClickCapture={pinned.onEntryClickCapture}
                 >
-                  {entry.node}
+                  <div className={sidebarPinContent(!!pinned.dragKey)}>
+                    {entry.node}
+                  </div>
                 </Reorder.Item>
               ))}
             </Reorder.Group>
@@ -162,20 +178,17 @@ export function PersonalBand({
           though this controls that. An automation is a configured job, while
           these are one-off workspaces an agent opened for itself. */}
       {autoCreatedRows > 0 && (
-        <button
-          className={cn(
-            "mb-1 flex w-full items-center gap-1.5 rounded-row px-4 py-1.5 text-left text-label text-faint",
-            SIDEBAR_HOVER_LAYER,
-            "hover:text-dim",
-          )}
+        <ListRow
+          variant="bare"
+          xstyle={[styles.autoToggle, sidebarStyles.hoverLayer]}
           onClick={onToggleAutoCreated}
         >
-          <IconRobot size={20} className="shrink-0" />
-          <span className="min-w-0 truncate">
+          <IconRobot size={20} {...stylex.props(sidebarStyles.shrink0)} />
+          <span {...stylex.props(sidebarStyles.truncate)}>
             {autoCreatedHidden ? "Show" : "Hide"} {autoCreatedRows} started by
             an agent
           </span>
-        </button>
+        </ListRow>
       )}
     </>
   );

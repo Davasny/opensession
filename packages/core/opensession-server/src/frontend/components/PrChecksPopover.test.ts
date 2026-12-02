@@ -12,6 +12,12 @@ const summarySource = await Bun.file(
 const popupClassesSource = await Bun.file(
   new URL("../ui/popup-classes.ts", import.meta.url),
 ).text();
+const tokensSource = await Bun.file(
+  new URL("../ui/tokens.stylex.ts", import.meta.url),
+).text();
+const popupStylesSource = await Bun.file(
+  new URL("../ui/popup-styles.ts", import.meta.url),
+).text();
 const menuSource = await Bun.file(
   new URL("../ui/menu.tsx", import.meta.url),
 ).text();
@@ -19,21 +25,35 @@ const tooltipSource = await Bun.file(
   new URL("../ui/tooltip.tsx", import.meta.url),
 ).text();
 const floatingPrimitiveSources = await Promise.all([
-  ...["popover.tsx", "select.tsx"].map((file) =>
+  ...["popover.tsx", "select.tsx", "combobox.tsx"].map((file) =>
     Bun.file(new URL(`../ui/${file}`, import.meta.url)).text(),
   ),
   menuSource,
   tooltipSource,
-  Bun.file(new URL("./useFileMentions.tsx", import.meta.url)).text(),
 ]);
+const floatingFeatureSources = await Promise.all(
+  ["./useFileMentions.tsx", "./useSlackMentions.tsx"].map((file) =>
+    Bun.file(new URL(file, import.meta.url)).text(),
+  ),
+);
 
 test("shared floating interactions paint above the workspace summary", () => {
-  expect(summarySource).toContain('positionerClassName="z-[2147483646]"');
-  expect(popupClassesSource).toContain(
-    'export const FLOATING_OVERLAY_LAYER = "z-[2147483647]"',
+  expect(summarySource).toContain("positionerXstyle={styles.positioner}");
+  expect(summarySource).toContain("positioner: { zIndex: layer.frameHole }");
+  // One layer token, one step above the summary's frame-hole layer.
+  expect(tokensSource).toContain('frameHole: "2147483646"');
+  expect(tokensSource).toContain('floating: "2147483647"');
+  expect(popupStylesSource).toContain("layer: { zIndex: layer.floating }");
+  expect(popupStylesSource).toContain(
+    'positioner: { zIndex: layer.floating, outline: "none" }',
   );
+  expect(popupClassesSource).toContain("stylex.props(popup.layer)");
   for (const source of floatingPrimitiveSources) {
-    expect(source).toContain("FLOATING_OVERLAY_LAYER");
+    expect(source).toMatch(/popup\.(positioner|layer)/);
+  }
+  // The floating layer, as its class string or its StyleX style.
+  for (const source of floatingFeatureSources) {
+    expect(source).toMatch(/FLOATING_OVERLAY_LAYER|popupStyles\.layer/);
   }
 });
 
@@ -49,7 +69,11 @@ test("the summary separates its headline from PR metadata", () => {
   const summary = statusBarSource.slice(summaryStart, summaryEnd);
 
   expect(summaryStart).toBeGreaterThan(-1);
-  expect(summary).toContain("flex-col justify-center gap-1");
+  // One line: the headline sized to its words, then the PR's mark and number
+  // as their own link, with the title in that link's hover.
+  expect(summary).toContain("styles.summaryLink");
+  expect(summary).toMatch(/<BrandMark\s+name=\{provider\.key\}/);
+  expect(summary).toContain("{pr.title || `#${pr.number}`}");
 });
 
 test("the summary's checks preview stays open with its parent", () => {

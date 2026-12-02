@@ -1,3 +1,5 @@
+import * as stylex from "@stylexjs/stylex";
+import { cardListChild } from "../ui/card-list-styles";
 import React, { useCallback, useEffect, useState } from "react";
 import { z } from "zod";
 import { BASE_PATH } from "../lib/base";
@@ -5,12 +7,86 @@ import { DEFAULT_DOC_TITLE, docTitle } from "../lib/brand";
 import type { TodoItem, WSServerMessage } from "../lib/types";
 import { Button } from "../ui/button";
 import { Card, CardList } from "../ui/card";
-import { cn } from "../ui/cn";
-import { PageDescription, PageHeader, PageTitle } from "../ui/page-header";
-import { EmptyState } from "../ui/state";
+import { Page } from "../ui/page";
+import { EmptyState, InlineAlert } from "../ui/state";
 import { getCurrentUser } from "./UserPicker";
-import { IconCheck, IconListCircles, IconPlus, IconX } from "./icons";
+import { IconListCircles, IconPlus, IconX } from "./icons";
+import { Checkbox } from "../ui/checkbox";
+import { Disclosure } from "../ui/disclosure";
+import { sessionPath } from "../lib/share-link";
 import { Input } from "../ui/input";
+import { clockOptions } from "../lib/time";
+import {
+  color,
+  controlHeight,
+  geometry,
+  media,
+  space,
+  text,
+  weight,
+} from "../ui/tokens.stylex";
+
+const styles = stylex.create({
+  row: {
+    display: "flex",
+    minHeight: controlHeight.touch,
+    alignItems: "center",
+    gap: space.s12,
+    paddingInline: { default: space.s16, [media.small]: space.s12 },
+    paddingBlock: space.s10,
+  },
+  /** The label is the checkbox's hit area: 44px around a 16px box, pulled
+   *  back by its own padding so the row lays out around the box. */
+  check: {
+    margin: `calc(-1 * ${space.s14})`,
+    display: "flex",
+    flexShrink: 0,
+    cursor: "pointer",
+    padding: space.s14,
+  },
+  body: { minWidth: 0, flex: 1 },
+  title: {
+    fontSize: text.itemTitle,
+    fontWeight: weight.medium,
+    color: color.fg,
+  },
+  titleDone: { color: color.dim, textDecorationLine: "line-through" },
+  note: { marginTop: space.s2, fontSize: text.label, color: color.faint },
+  meta: {
+    marginTop: space.s4,
+    display: "flex",
+    flexWrap: "wrap",
+    alignItems: "center",
+    columnGap: space.s10,
+    rowGap: space.s4,
+    fontSize: text.label,
+    color: color.faint,
+  },
+  struck: { textDecorationLine: "line-through" },
+  source: {
+    color: {
+      default: color.faint,
+      ":hover": { default: null, [media.hover]: color.dim },
+    },
+    textDecorationLine: "underline",
+    textDecorationStyle: "dotted",
+    textUnderlineOffset: geometry.underlineOffset,
+  },
+  fixed: { flexShrink: 0 },
+  /** The add field fills the header row's controls slot. */
+  add: { display: "flex", minWidth: 0, flex: 1 },
+  addField: { minWidth: 0, flex: 1 },
+  alert: { marginBottom: space.s12 },
+  loading: {
+    paddingInline: space.s16,
+    paddingBlock: space.s32,
+    textAlign: "center",
+    fontSize: text.body,
+    color: color.dim,
+  },
+  completed: { marginTop: space.s20 },
+  count: { color: color.faint },
+});
 
 interface TasksProps {
   addHandler: (handler: (message: WSServerMessage) => void) => () => void;
@@ -45,8 +121,9 @@ function formatReminder(iso: string): string {
   if (Number.isNaN(date.getTime())) return iso;
   const now = new Date();
   const time = date.toLocaleTimeString([], {
-    hour: "2-digit",
+    hour: "numeric",
     minute: "2-digit",
+    ...clockOptions(),
   });
   if (date.toDateString() === now.toDateString()) return time;
   if (Math.abs(date.getTime() - now.getTime()) < 6 * 86_400_000)
@@ -67,62 +144,65 @@ function TaskRow({
 }) {
   const done = task.status === "done";
   return (
-    <li className="group flex min-h-11 items-center gap-3 px-3 py-2.5 sm:px-4">
-      <button
-        type="button"
-        className={cn(
-          "flex size-6 shrink-0 items-center justify-center rounded-full border transition-colors active:scale-[0.96]",
-          done
-            ? "border-green bg-green text-panel"
-            : "border-line-strong text-transparent hover:border-fg/50",
-        )}
-        onClick={() => onToggle(task)}
-        aria-label={done ? `Reopen ${task.text}` : `Mark ${task.text} done`}
-      >
-        <IconCheck size={14} />
-      </button>
-      <div className="min-w-0 flex-1">
-        <div
-          className={cn(
-            "text-item-title font-medium text-fg",
-            done && "text-dim line-through",
-          )}
-        >
+    <li {...stylex.props(cardListChild.rule, styles.row)}>
+      {/* The label is the checkbox's hit area: 44px around a 16px box,
+          pulled back by its own padding so the row lays out around the box. */}
+      <label {...stylex.props(styles.check)}>
+        <Checkbox
+          round
+          checked={done}
+          onCheckedChange={() => onToggle(task)}
+          aria-label={done ? `Reopen ${task.text}` : `Mark ${task.text} done`}
+        />
+      </label>
+      <div {...stylex.props(styles.body)}>
+        <div {...stylex.props(styles.title, done && styles.titleDone)}>
           {task.text}
         </div>
-        {task.note && (
-          <div className="mt-0.5 text-label text-faint">{task.note}</div>
-        )}
+        {task.note && <div {...stylex.props(styles.note)}>{task.note}</div>}
         {(task.due || (task.remindAt && !done) || task.source.sessionId) && (
-          <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-label text-faint">
+          <div {...stylex.props(styles.meta)}>
             {task.due && <span>Due {task.due}</span>}
             {task.remindAt && !done && (
-              <span className={cn(task.remindedAt && "line-through")}>
+              <span {...stylex.props(!!task.remindedAt && styles.struck)}>
                 {task.remindedAt ? "Reminded" : "Reminder"}{" "}
                 {formatReminder(task.remindAt)}
               </span>
             )}
             {task.source.sessionId && (
-              <button
-                type="button"
-                className="underline decoration-dotted underline-offset-2 hover:text-dim"
-                onClick={() => onOpenSession(task.source.sessionId!)}
+              // A link, so it can open in a new tab; a plain click stays in
+              // the app.
+              <a
+                href={sessionPath({ id: task.source.sessionId })}
+                {...stylex.props(styles.source)}
+                onClick={(event) => {
+                  if (
+                    event.button !== 0 ||
+                    event.metaKey ||
+                    event.ctrlKey ||
+                    event.shiftKey ||
+                    event.altKey
+                  )
+                    return;
+                  event.preventDefault();
+                  onOpenSession(task.source.sessionId!);
+                }}
               >
                 Open source
-              </button>
+              </a>
             )}
           </div>
         )}
       </div>
       {!done && (
         <Button
-          variant="ghost"
+          variant="quiet"
           size="md"
-          className="shrink-0 text-faint"
+          xstyle={styles.fixed}
           onClick={() => onDrop(task)}
           aria-label={`Drop ${task.text}`}
           title="Drop task"
-          icon={<IconX size={16} />}
+          icon={<IconX size={20} />}
         />
       )}
     </li>
@@ -133,7 +213,6 @@ export function Tasks({ addHandler, onOpenSession }: TasksProps) {
   const user = getCurrentUser();
   const [tasks, setTasks] = useState<TodoItem[] | null>(null);
   const [draft, setDraft] = useState("");
-  const [showDone, setShowDone] = useState(false);
   const [adding, setAdding] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -230,60 +309,92 @@ export function Tasks({ addHandler, onOpenSession }: TasksProps) {
       });
   }
 
+  const formId = React.useId();
   const open = (tasks || []).filter((task) => task.status === "open");
   const done = (tasks || []).filter((task) => task.status === "done");
 
   return (
-    <div
-      data-page-scroll
-      className="h-full overflow-y-auto px-4 py-5 sm:px-7 sm:py-7"
-    >
-      <div className="mx-auto max-w-[760px]">
-        <PageHeader>
-          <div>
-            <PageTitle>Tasks</PageTitle>
-            <PageDescription>
-              {open.length} open task{open.length === 1 ? "" : "s"}
-            </PageDescription>
-          </div>
-        </PageHeader>
-
+    <Page
+      title="Tasks"
+      count={open.length || null}
+      controls={
         <form
-          className="mb-5 flex gap-2"
+          id={formId}
+          {...stylex.props(styles.add)}
           onSubmit={(event) => {
             event.preventDefault();
             void addTask();
           }}
         >
           <Input
-            size="lg"
-            className="min-w-0 flex-1"
+            // Placement only: the field's own styles set neither property.
+            xstyle={styles.addField}
             value={draft}
             placeholder="Add a task"
+            aria-label="New task"
             onChange={(event) => setDraft(event.target.value)}
           />
-          <Button
-            type="submit"
-            size="lg"
-            variant="primary"
-            icon={<IconPlus size={20} />}
-            disabled={!draft.trim() || adding}
-          >
-            {adding ? "Adding…" : "Add task"}
-          </Button>
         </form>
+      }
+      action={
+        <Button
+          type="submit"
+          form={formId}
+          variant="primary"
+          icon={<IconPlus size={20} />}
+          disabled={!draft.trim() || adding}
+        >
+          {adding ? "Adding…" : "Add task"}
+        </Button>
+      }
+    >
+      {error && (
+        <InlineAlert
+          appearance="plain"
+          className={stylex.props(styles.alert).className}
+        >
+          {error}
+        </InlineAlert>
+      )}
 
-        {error && <div className="mb-3 text-body text-red">{error}</div>}
+      {tasks === null ? (
+        <Card>
+          <div {...stylex.props(styles.loading)}>Loading…</div>
+        </Card>
+      ) : open.length ? (
+        <CardList as="ul">
+          {open.map((task) => (
+            <TaskRow
+              key={task.id}
+              task={task}
+              onToggle={toggle}
+              onDrop={drop}
+              onOpenSession={onOpenSession}
+            />
+          ))}
+        </CardList>
+      ) : (
+        <EmptyState
+          placement="page"
+          icon={<IconListCircles size={22} />}
+          title="Nothing on your list"
+        >
+          Add a task when something needs your attention.
+        </EmptyState>
+      )}
 
-        {tasks === null ? (
-          <Card>
-            <div className="px-4 py-8 text-center text-body text-dim">
-              Loading…
-            </div>
-          </Card>
-        ) : open.length ? (
+      {done.length > 0 && (
+        <Disclosure
+          className={stylex.props(styles.completed).className}
+          title={
+            <>
+              Completed{" "}
+              <span {...stylex.props(styles.count)}>{done.length}</span>
+            </>
+          }
+        >
           <CardList as="ul">
-            {open.map((task) => (
+            {done.map((task) => (
               <TaskRow
                 key={task.id}
                 task={task}
@@ -293,48 +404,8 @@ export function Tasks({ addHandler, onOpenSession }: TasksProps) {
               />
             ))}
           </CardList>
-        ) : (
-          <div
-            // Empty reads as a soft, borderless well rather than a card with
-            // nothing in it: rounder, one step lighter, no outline.
-            className="overflow-hidden rounded-xl bg-raised px-4"
-          >
-            <EmptyState
-              icon={<IconListCircles size={22} />}
-              title="Nothing on your list"
-            >
-              Add a task when something needs your attention.
-            </EmptyState>
-          </div>
-        )}
-
-        {done.length > 0 && (
-          <div className="mt-5">
-            <button
-              type="button"
-              className="mb-2 flex min-h-10 items-center gap-2 text-control-label font-medium text-dim hover:text-fg"
-              onClick={() => setShowDone((current) => !current)}
-              aria-expanded={showDone}
-            >
-              <span>{showDone ? "Hide" : "Show"} completed</span>
-              <span className="text-faint">{done.length}</span>
-            </button>
-            {showDone && (
-              <CardList as="ul">
-                {done.map((task) => (
-                  <TaskRow
-                    key={task.id}
-                    task={task}
-                    onToggle={toggle}
-                    onDrop={drop}
-                    onOpenSession={onOpenSession}
-                  />
-                ))}
-              </CardList>
-            )}
-          </div>
-        )}
-      </div>
-    </div>
+        </Disclosure>
+      )}
+    </Page>
   );
 }

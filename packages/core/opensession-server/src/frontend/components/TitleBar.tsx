@@ -1,8 +1,61 @@
+import * as stylex from "@stylexjs/stylex";
 import { useEffect } from "react";
 import { IconChevronLeft, IconChevronRight, IconSearch } from "./icons";
 import { Tooltip } from "../ui/tooltip";
 import { useShortcutKeys } from "../hooks/useShortcutBindings";
 import { matchesShortcut } from "../lib/shortcuts";
+import { Button } from "../ui/button";
+import { layer, space } from "../ui/tokens.stylex";
+import { platform } from "../lib/shell.stylex";
+
+const styles = stylex.create({
+  // Its buttons are ghost icon Buttons; the cluster opts out of the window's
+  // drag region so the desktop shell lets clicks through to them. Phones
+  // have no window row to put it in.
+  nav: {
+    WebkitAppRegion: "no-drag",
+    appRegion: "no-drag",
+  },
+  /** In the sidebar's chrome row, at its right edge. */
+  navRow: {
+    display: "flex",
+    alignItems: "center",
+    gap: space.s2,
+    marginLeft: "auto",
+  },
+  /**
+   * The floating copy for a collapsed sidebar, beside the re-open control
+   * on the lights' line. Shown only in the desktop shell (or an installed
+   * PWA with window controls overlay); there the pane starts at x=0 under
+   * the traffic lights, so it clears them, or what the minibar leaves of
+   * them.
+   */
+  navPane: {
+    position: "absolute",
+    top: platform.navTop,
+    left: {
+      default: platform.navLeft,
+      ":is(html.wco *):not(:is([data-minibar] ~ * *))": platform.navLeftWco,
+      ":is(html.wco [data-minibar] ~ * *)": platform.navLeftMinibar,
+    },
+    zIndex: layer.float,
+    display: {
+      default: "none",
+      ":is(html:is(.wco, .desktop-shell) .app-body.sidebar-collapsed .detail-pane *)":
+        "flex",
+    },
+    alignItems: {
+      default: null,
+      ":is(html:is(.wco, .desktop-shell) .app-body.sidebar-collapsed .detail-pane *)":
+        "center",
+    },
+    gap: {
+      default: null,
+      ":is(html:is(.wco, .desktop-shell) .app-body.sidebar-collapsed .detail-pane *)":
+        space.s2,
+    },
+  },
+});
 
 /**
  * Back/forward cluster for Window Controls Overlay mode.
@@ -53,30 +106,28 @@ export function TitleBar({
   }, [pane]);
 
   return (
-    <div
-      className={`${pane ? "wco-nav wco-nav-pane" : "wco-nav"} phone:hidden`}
-    >
+    <div {...stylex.props(styles.nav, pane ? styles.navPane : styles.navRow)}>
       <Tooltip label="Back" side="bottom" shortcut={backKeys ?? undefined}>
-        <button
-          className="inline-flex size-[30px] cursor-pointer items-center justify-center rounded-md border-none bg-transparent p-0 text-dim hover:bg-hover hover:text-fg [-webkit-app-region:no-drag] [app-region:no-drag]"
+        <Button
+          variant="ghost"
+          size="md"
+          icon={<IconChevronLeft size={24} />}
           onClick={() => history.back()}
           aria-label="Back"
-        >
-          <IconChevronLeft size={24} />
-        </button>
+        />
       </Tooltip>
       <Tooltip
         label="Forward"
         side="bottom"
         shortcut={forwardKeys ?? undefined}
       >
-        <button
-          className="inline-flex size-[30px] cursor-pointer items-center justify-center rounded-md border-none bg-transparent p-0 text-dim hover:bg-hover hover:text-fg [-webkit-app-region:no-drag] [app-region:no-drag]"
+        <Button
+          variant="ghost"
+          size="md"
+          icon={<IconChevronRight size={24} />}
           onClick={() => history.forward()}
           aria-label="Forward"
-        >
-          <IconChevronRight size={24} />
-        </button>
+        />
       </Tooltip>
       {onSearch && (
         <Tooltip
@@ -84,13 +135,13 @@ export function TitleBar({
           side="bottom"
           shortcut={commandMenuKeys ?? undefined}
         >
-          <button
-            className="inline-flex size-[30px] cursor-pointer items-center justify-center rounded-md border-none bg-transparent p-0 text-dim hover:bg-hover hover:text-fg [-webkit-app-region:no-drag] [app-region:no-drag]"
+          <Button
+            variant="ghost"
+            size="md"
+            icon={<IconSearch size={24} />}
             onClick={onSearch}
             aria-label="Open command menu"
-          >
-            <IconSearch size={24} />
-          </button>
+          />
         </Tooltip>
       )}
     </div>

@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import * as stylex from "@stylexjs/stylex";
 import { request } from "../lib/api/request";
 import { errorMessage } from "../lib/error-message";
 import {
@@ -11,10 +12,71 @@ import { useConfirm } from "../ui/confirm";
 import { Disclosure } from "../ui/disclosure";
 import { Input } from "../ui/input";
 import { SettingsSection } from "../ui/settings";
-import { InlineAlert, LoadingState } from "../ui/state";
+import { InlineAlert, ListSkeleton } from "../ui/state";
+import { color, space, text, weight } from "../ui/tokens.stylex";
 import { IconArrowUpRight } from "./icons";
 import { CopyableCode, StateChip } from "./setup-shared";
 import { LinearAppAutomation } from "./LinearAppAutomation";
+
+const styles = stylex.create({
+  stack: {
+    display: "flex",
+    minWidth: 0,
+    flexDirection: "column",
+    gap: space.s12,
+  },
+  header: {
+    display: "flex",
+    flexWrap: "wrap",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: space.s8,
+    paddingInline: space.s4,
+  },
+  heading: {
+    margin: space.s0,
+    fontSize: text.itemTitle,
+    fontWeight: weight.title,
+    color: color.fg,
+  },
+  description: {
+    margin: space.s0,
+    paddingInline: space.s4,
+    fontSize: text.label,
+    color: color.dim,
+  },
+  card: {
+    display: "flex",
+    minWidth: 0,
+    flexDirection: "column",
+    gap: space.s16,
+  },
+  row: {
+    display: "flex",
+    flexWrap: "wrap",
+    alignItems: "center",
+    gap: space.s8,
+  },
+  appName: { minWidth: 0, overflowWrap: "anywhere" },
+  meta: { fontSize: text.meta, color: color.faint },
+  field: { minWidth: 0 },
+  fieldLabel: {
+    marginBottom: space.s4,
+    fontSize: text.label,
+    color: color.dim,
+  },
+  actions: { display: "flex", flexWrap: "wrap", gap: space.s8 },
+  label: {
+    display: "flex",
+    minWidth: 0,
+    flexDirection: "column",
+    gap: space.s6,
+    fontSize: text.label,
+    color: color.fg,
+  },
+  hint: { fontSize: text.label, color: color.dim },
+  note: { margin: space.s0, fontSize: text.meta, color: color.faint },
+});
 
 export function LinearAgentSettings({ onChanged }: { onChanged: () => void }) {
   const [apps, setApps] = useState<LinearApp[] | null>(null);
@@ -67,21 +129,18 @@ export function LinearAgentSettings({ onChanged }: { onChanged: () => void }) {
     });
   }
   return (
-    <section aria-label="Linear apps" className="flex min-w-0 flex-col gap-3">
-      <div className="flex flex-wrap items-center justify-between gap-2 px-1">
-        <h3 className="m-0 text-item-title font-semibold text-fg">
-          Linear apps
-        </h3>
+    <section aria-label="Linear apps" {...stylex.props(styles.stack)}>
+      <div {...stylex.props(styles.header)}>
+        <h3 {...stylex.props(styles.heading)}>Linear apps</h3>
         <Button
           size="sm"
-          className="phone:min-h-11"
           disabled={adding || !apps}
           onClick={() => setAdding(true)}
         >
           Add app
         </Button>
       </div>
-      <p className="m-0 px-1 text-supporting text-dim">
+      <p {...stylex.props(styles.description)}>
         Each OAuth app has its own agent and instructions. Add its callback URL
         to the app's Redirect URLs in Linear before connecting. App and
         credential changes apply without a restart when Linear is enabled. Only
@@ -92,12 +151,10 @@ export function LinearAgentSettings({ onChanged }: { onChanged: () => void }) {
           {error}
         </InlineAlert>
       )}
-      {!apps && !error && <LoadingState>Loading Linear apps</LoadingState>}
+      {!apps && !error && <ListSkeleton rows={2} label="Loading Linear apps" />}
       {adding && (
-        <SettingsSection className="border-0 bg-panel p-4">
-          <h4 className="mb-3 mt-0 text-item-title font-medium text-fg">
-            Add Linear app
-          </h4>
+        <SettingsSection appearance="flat" xstyle={styles.stack}>
+          <h4 {...stylex.props(styles.heading)}>Add Linear app</h4>
           <LinearAppCredentials
             app={null}
             onSaved={changed}
@@ -106,16 +163,13 @@ export function LinearAgentSettings({ onChanged }: { onChanged: () => void }) {
         </SettingsSection>
       )}
       {apps?.map((app) => (
-        <SettingsSection
-          key={app.id}
-          className="flex min-w-0 flex-col gap-4 border-0 bg-panel p-4"
-        >
-          <div className="flex flex-wrap items-center gap-2">
-            <h4 className="m-0 min-w-0 break-words text-item-title font-medium text-fg">
+        <SettingsSection key={app.id} appearance="flat" xstyle={styles.card}>
+          <div {...stylex.props(styles.row)}>
+            <h4 {...stylex.props(styles.heading, styles.appName)}>
               {app.name}
             </h4>
             {app.id === "primary" && (
-              <span className="text-meta text-faint">Primary app</span>
+              <span {...stylex.props(styles.meta)}>Primary app</span>
             )}
             <StateChip
               tone={
@@ -134,22 +188,21 @@ export function LinearAgentSettings({ onChanged }: { onChanged: () => void }) {
               }
             />
           </div>
-          <div className="flex min-w-0 flex-col gap-3">
-            <div className="min-w-0">
-              <div className="mb-1 text-label text-dim">OAuth callback URL</div>
+          <div {...stylex.props(styles.stack)}>
+            <div {...stylex.props(styles.field)}>
+              <div {...stylex.props(styles.fieldLabel)}>OAuth callback URL</div>
               <CopyableCode value={app.callbackUrl} />
             </div>
-            <div className="min-w-0">
-              <div className="mb-1 text-label text-dim">Webhook URL</div>
+            <div {...stylex.props(styles.field)}>
+              <div {...stylex.props(styles.fieldLabel)}>Webhook URL</div>
               <CopyableCode value={app.webhookUrl} />
             </div>
           </div>
-          <div className="flex flex-wrap gap-2">
+          <div {...stylex.props(styles.actions)}>
             {app.clientId && app.clientSecretConfigured && (
               <Button
-                size="sm"
-                className="phone:min-h-11"
-                icon={<IconArrowUpRight size={16} />}
+                size="md"
+                icon={<IconArrowUpRight size={20} />}
                 render={
                   <a href={app.authorizeUrl} target="_blank" rel="noreferrer" />
                 }
@@ -161,7 +214,6 @@ export function LinearAgentSettings({ onChanged }: { onChanged: () => void }) {
               <Button
                 size="sm"
                 variant="danger"
-                className="phone:min-h-11"
                 disabled={removing !== null}
                 onClick={() => remove(app)}
               >
@@ -243,13 +295,13 @@ function LinearAppCredentials({
   }
   return (
     <form
-      className="flex min-w-0 flex-col gap-3"
+      {...stylex.props(styles.stack)}
       onSubmit={(event) => {
         event.preventDefault();
         void save();
       }}
     >
-      <label className="flex flex-col gap-1.5 text-label text-fg">
+      <label {...stylex.props(styles.label)}>
         App name (optional)
         <Input
           value={name}
@@ -257,14 +309,13 @@ function LinearAppCredentials({
           onChange={(event) => setName(event.target.value)}
           disabled={saving}
           placeholder="Linear"
-          className="phone:min-h-11 phone:text-input-phone"
           autoComplete="off"
         />
-        <span className="text-supporting text-dim">
+        <span {...stylex.props(styles.hint)}>
           Shown in automation connection pickers. Leave blank to use Linear.
         </span>
       </label>
-      <label className="flex flex-col gap-1.5 text-label text-fg">
+      <label {...stylex.props(styles.label)}>
         OAuth client ID
         <Input
           value={oauthClientId}
@@ -272,18 +323,17 @@ function LinearAppCredentials({
           onChange={(event) => setClientId(event.target.value)}
           disabled={saving}
           required={!app}
-          className="phone:min-h-11 phone:text-input-phone"
           autoComplete="off"
           autoCapitalize="none"
           spellCheck={false}
         />
         {app?.clientId && (
-          <span className="text-supporting text-dim">
+          <span {...stylex.props(styles.hint)}>
             Client ID cannot be changed after setup.
           </span>
         )}
       </label>
-      <label className="flex flex-col gap-1.5 text-label text-fg">
+      <label {...stylex.props(styles.label)}>
         OAuth client secret
         <Input
           type="password"
@@ -296,11 +346,10 @@ function LinearAppCredentials({
           }
           required={!app}
           disabled={saving}
-          className="phone:min-h-11 phone:text-input-phone"
           autoComplete="new-password"
         />
       </label>
-      <label className="flex flex-col gap-1.5 text-label text-fg">
+      <label {...stylex.props(styles.label)}>
         Webhook secret
         <Input
           type="password"
@@ -313,31 +362,24 @@ function LinearAppCredentials({
           }
           required={!app}
           disabled={saving}
-          className="phone:min-h-11 phone:text-input-phone"
           autoComplete="new-password"
         />
       </label>
-      <p className="m-0 text-meta text-faint">
+      <p {...stylex.props(styles.note)}>
         Secrets are never shown back. Credential changes apply without a
         restart.
       </p>
       {error && <InlineAlert>{error}</InlineAlert>}
-      <div className="flex flex-wrap gap-2">
+      <div {...stylex.props(styles.actions)}>
         <Button
           type="submit"
           variant="primary"
-          className="phone:min-h-11"
           disabled={saving || !dirty || !valid}
         >
           {saving ? "Saving…" : app ? "Save app" : "Add app"}
         </Button>
         {onCancel && (
-          <Button
-            variant="ghost"
-            className="phone:min-h-11"
-            disabled={saving}
-            onClick={onCancel}
-          >
+          <Button variant="ghost" disabled={saving} onClick={onCancel}>
             Cancel
           </Button>
         )}

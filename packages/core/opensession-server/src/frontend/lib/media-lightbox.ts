@@ -21,6 +21,9 @@ export interface LightboxItem {
   sessionTitle?: string;
   description?: string;
   at?: string;
+  /** kind "video" only: where to start, in seconds, so a video opened from
+   *  a player picks up where that player was. */
+  startAt?: number;
   /** Session that owns this transcript image. Only these images can send a
    * selected region back into chat. */
   commentSessionId?: string;
@@ -89,7 +92,7 @@ html[data-lightbox-transition="closing"]::view-transition-old(root) {
 }
 
 ::view-transition-group(${HERO_TRANSITION_NAME}) {
-  z-index: 11001;
+  z-index: var(--layer-lightbox-composer);
   animation-duration: var(--dur-lg);
   animation-timing-function: var(--ease);
 }
@@ -181,13 +184,26 @@ export function nextMediaLightboxId(): number {
   return nextLightboxId;
 }
 
+let hostClose: (() => void) | null = null;
+
 export function registerMediaLightboxHost(
   open: (request: LightboxRequest) => void,
+  close?: () => void,
 ): () => void {
   host = open;
+  hostClose = close ?? null;
   return () => {
-    if (host === open) host = null;
+    if (host === open) {
+      host = null;
+      hostClose = null;
+    }
   };
+}
+
+/** Close whatever the viewer is showing. A message sent from the input kept
+ *  beside it closes it, so the turn it starts is in view. */
+export function closeLightbox() {
+  hostClose?.();
 }
 
 export function openLightbox(

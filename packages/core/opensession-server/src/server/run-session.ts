@@ -23,6 +23,7 @@ import {
 } from "../agents/slack/turn-progress";
 
 import { deskTextNavigation } from "./desk-text-navigation";
+import { DESK_COMPACTION } from "./desk";
 import type { McpScope } from "./runner-shared";
 import { mkdir, readFile } from "node:fs/promises";
 import {
@@ -69,6 +70,7 @@ import {
   contextWindowFor,
   interactiveFallbackModel,
   modelLabel,
+  switchReasonLabel,
   providerFor,
   type Provider,
   routeModel,
@@ -82,6 +84,7 @@ import {
 import {
   cacheMissNotice,
   loopTickMessage,
+  noticeText,
 } from "@tellahq/opensession-protocol/notices";
 import { loopExpired, loopTickNote } from "./session-loop";
 import { RESTART_QUEUE_NOTICE_MESSAGE } from "@tellahq/opensession-protocol/session";
@@ -89,6 +92,10 @@ import { dropSandboxPreviewRoutes } from "./preview";
 import { activeSandboxFor, restoreSandboxPortals } from "./session-sandbox";
 import { checkpointSessionWorkspace } from "./sandbox/checkpoint";
 import { settleSessionLifecycle } from "./sandbox/lifecycle-lane";
+import {
+  mirrorSandboxToPeers,
+  sandboxHostSessionId,
+} from "./sandbox/shared-machine";
 import {
   portalSandboxProvider,
   syncPortalSandboxAfterTurn,
@@ -145,6 +152,7 @@ import {
   ensureGeneratedTitle,
   getGeneratedTitleAsync,
   refreshGeneratedTitle,
+  settleGeneratedTitle,
 } from "./generated-titles";
 import { nameKnownSessionReferencesForTitle } from "./session-reference-title";
 import {
@@ -198,6 +206,7 @@ import type {
 } from "./types";
 import {
   findSession,
+  findSessionAsync,
   getCachedSessions,
   publishSessionChange,
   persistAutoModelSwitch,
@@ -212,6 +221,13 @@ import {
 import { noteYouShouldKnowStep } from "./you-should-know";
 import { scheduleSessionHistoryIndex } from "./session-index";
 import { broadcastToSession, sessionWatchers } from "./ws-hub";
+import { transcript } from "./actor-transcript";
+import {
+  beginPromptRun,
+  clearPromptRun,
+  notePromptDelivered,
+  seedPromptRun,
+} from "./session-feed";
 import { peekWorkspace } from "./workspaces";
 import { coordinatorNoteFor } from "./coordinator";
 import {
@@ -259,7 +275,9 @@ import {
   buildSessionNote,
   retrievedMemoryNoteFor,
   sessionRepoIds,
+  sessionWorkspaceIsRemote,
 } from "./session-repos";
+import { roadmapNoteForTurn } from "./roadmap-context";
 import {
   automationSessionMcp,
   interactiveMcpServers,
@@ -736,6 +754,7 @@ export async function steerQueuedPrompt(
     // now promotes the row into the conversation and dispatches it as its own
     // immediate turn. The exact prompt id lets the runner upsert that visible
     // line instead of appending a second copy.
+    const endPromptRun = beginPromptRun(sessionId, item.id ? [item.id] : []);
     await beginPromptDispatch(
       sessionId,
       [sentItem],
@@ -754,6 +773,7 @@ export async function steerQueuedPrompt(
         { required: true },
       );
     } catch (error) {
+      endPromptRun();
       await failPromptDispatch(sessionId, promptEntryId);
       throw error;
     }
@@ -774,10 +794,12 @@ export async function steerQueuedPrompt(
       undefined,
       promptEntryId,
       [item.id],
-    ).catch(async (e) => {
-      console.error(`[queue] Send-now delivery failed for ${sessionId}:`, e);
-      await failPromptDispatch(sessionId, promptEntryId);
-    });
+    )
+      .catch(async (e) => {
+        console.error(`[queue] Send-now delivery failed for ${sessionId}:`, e);
+        await failPromptDispatch(sessionId, promptEntryId);
+      })
+      .finally(endPromptRun);
     return true;
   }
   // Files can't ride a steer (the fold path is text+images only). GitHub FYI
@@ -1179,9 +1201,31 @@ export async function persistRecoveredRunUsage(
     });
 }
 
+/**
+ * The prompts an adopted run answers, for feed_snapshot.activePromptIds: the
+ * journal's prompt entry, plus the delivery ids of a batch, which only that
+ * entry's sourceMessageIds name. Left unrecorded if the entry can't be read,
+ * so the snapshot omits the list instead of claiming no prompt runs.
+ */
+async function seedRecoveredPromptRun(
+  osSessionId: string,
+  run: ActiveRunRecord,
+): Promise<void> {
+  const promptEntryId = run.promptEntryId;
+  if (!promptEntryId) return;
+  const entry = await transcript
+    .getFullEntry(osSessionId, promptEntryId)
+    .catch(() => null);
+  if (!entry) return;
+  seedPromptRun(osSessionId, [
+    ...new Set([promptEntryId, ...(entry.sourceMessageIds ?? [])]),
+  ]);
+}
+
 export async function recordRecoveredRunEvent(
   osSessionId: string,
   event: StreamEvent,
+  run?: ActiveRunRecord,
 ): Promise<void> {
   const session = findSession(osSessionId);
   if (!session) return;
@@ -1235,6 +1279,7 @@ export async function recordRecoveredRunEvent(
     event.type === "tool_result";
   if (carriesFeedState && !recoveredFeedStarted.has(osSessionId)) {
     recoveredFeedStarted.add(osSessionId);
+    if (run) await seedRecoveredPromptRun(osSessionId, run);
     broadcastToSession(osSessionId, {
       type: "stream_start",
       sessionId: osSessionId,
@@ -1256,7 +1301,13 @@ export async function recordRecoveredRunEvent(
       });
     return;
   }
-  if (event.type === "text_chunk") {
+  if (event.type === "activity") {
+    broadcastToSession(osSessionId, {
+      type: "stream_activity",
+      sessionId: osSessionId,
+      activity: event.activity ?? null,
+    });
+  } else if (event.type === "text_chunk") {
     broadcastToSession(osSessionId, {
       type: "stream_text",
       sessionId: osSessionId,
@@ -1387,6 +1438,7 @@ export async function recordRecoveredRunEvent(
 
   if (event.type === "done" || event.type === "error") {
     recoveredFeedStarted.delete(osSessionId);
+    clearPromptRun(osSessionId);
     // A discussion turn that outlived a gateway restart still owes Plain its
     // answer and IDLE. The in-memory reply is gone with the old process, so
     // the complete final text comes from the transcript the host proxied.
@@ -1585,7 +1637,8 @@ async function drainQueueInner(sessionId: string): Promise<void> {
         broadcastToSession(sessionId, {
           type: "notice",
           sessionId,
-          message: `Holding ${claim.heldCount} queued message${claim.heldCount === 1 ? "" : "s"} until the agent fully completes (worker sessions still running). Steer sends one in sooner.`,
+          message: `Holding ${claim.heldCount} queued message${claim.heldCount === 1 ? "" : "s"} until workers finish`,
+          tone: "info",
         });
       }
       watchExternalRunAndDrain(sessionId);
@@ -1593,55 +1646,62 @@ async function drainQueueInner(sessionId: string): Promise<void> {
     }
     queueHoldNotified.delete(sessionId);
     const { batch, promptEntryId, interrupted } = claim;
-    await broadcastQueue(sessionId);
-    let combined = batch
-      .map((m) =>
-        batch.length > 1 && m.user ? `[${m.user}] ${m.content}` : m.content,
-      )
-      .join("\n\n");
-    // Interrupt delivery (busy-send aborted the turn to land this batch):
-    // append the fenced steer note so the model resumes the interrupted work
-    // instead of acknowledge-and-parking. Fenced, so the transcript shows
-    // only the user's text.
-    if (interrupted) {
-      combined = `${combined}\n\n${wrapContext(INTERRUPT_STEER_NOTE, "steer-note")}`;
-    }
-    // Attachments queued alongside the text ride the drained turn: images are
-    // decoded to ImageInput, files handed through as staged/inline refs.
-    const combinedImages = await parseImageDataUrls(
-      batch.flatMap((m) => m.images ?? []),
-    );
-    const combinedFiles = batch.flatMap((m) =>
-      Array.isArray(m.files) ? m.files : [],
-    );
-    const contextSessions = [
-      ...new Set(batch.flatMap((m) => m.contextSessions ?? [])),
-    ];
-    // A queued Slack-thread reply carries its origin thread — the turn's answer
-    // mirrors back there. Last one wins if a batch somehow spans threads.
-    const slackReplyTo = [...batch]
-      .reverse()
-      .find((m) => m.slackReplyTo)?.slackReplyTo;
     const sourceMessageIds = batch.flatMap((item) =>
       item.id ? [item.id] : [],
     );
+    // The batch has left the queue: a viewer that watches from here on sees
+    // it as running (feed_snapshot.activePromptIds) until its turn ends.
+    const endPromptRun = beginPromptRun(sessionId, sourceMessageIds);
     try {
-      await runSessionPrompt(
-        sessionId,
-        combined,
-        batch[0].user,
-        combinedImages,
-        combinedFiles.length ? combinedFiles : undefined,
-        contextSessions.length ? contextSessions : undefined,
-        slackReplyTo,
-        promptEntryId,
-        sourceMessageIds,
+      await broadcastQueue(sessionId);
+      let combined = batch
+        .map((m) =>
+          batch.length > 1 && m.user ? `[${m.user}] ${m.content}` : m.content,
+        )
+        .join("\n\n");
+      // Interrupt delivery (busy-send aborted the turn to land this batch):
+      // append the fenced steer note so the model resumes the interrupted work
+      // instead of acknowledge-and-parking. Fenced, so the transcript shows
+      // only the user's text.
+      if (interrupted) {
+        combined = `${combined}\n\n${wrapContext(INTERRUPT_STEER_NOTE, "steer-note")}`;
+      }
+      // Attachments queued alongside the text ride the drained turn: images are
+      // decoded to ImageInput, files handed through as staged/inline refs.
+      const combinedImages = await parseImageDataUrls(
+        batch.flatMap((m) => m.images ?? []),
       );
-    } catch (e) {
-      // The batch was already spliced out and persisted away — put it back at
-      // the front of the queue so a throw doesn't lose the messages.
-      await failPromptDispatch(sessionId, promptEntryId);
-      throw e;
+      const combinedFiles = batch.flatMap((m) =>
+        Array.isArray(m.files) ? m.files : [],
+      );
+      const contextSessions = [
+        ...new Set(batch.flatMap((m) => m.contextSessions ?? [])),
+      ];
+      // A queued Slack-thread reply carries its origin thread — the turn's answer
+      // mirrors back there. Last one wins if a batch somehow spans threads.
+      const slackReplyTo = [...batch]
+        .reverse()
+        .find((m) => m.slackReplyTo)?.slackReplyTo;
+      try {
+        await runSessionPrompt(
+          sessionId,
+          combined,
+          batch[0].user,
+          combinedImages,
+          combinedFiles.length ? combinedFiles : undefined,
+          contextSessions.length ? contextSessions : undefined,
+          slackReplyTo,
+          promptEntryId,
+          sourceMessageIds,
+        );
+      } catch (e) {
+        // The batch was already spliced out and persisted away — put it back at
+        // the front of the queue so a throw doesn't lose the messages.
+        await failPromptDispatch(sessionId, promptEntryId);
+        throw e;
+      }
+    } finally {
+      endPromptRun();
     }
   }
 }
@@ -1687,8 +1747,16 @@ export function sessionQueueOwnerActive(sessionId: string): boolean {
   return drainWatchers.has(sessionId) || queueDrains.has(sessionId);
 }
 
-function drainWatcherDelay(failures: number): number {
-  const base = Math.min(60_000, 3_000 * 2 ** Math.min(failures, 5));
+// A queue that cannot start (its repo is gone, a sandbox reservation lapsed)
+// keeps its messages and keeps retrying, but backs off to one try every 15
+// minutes instead of a full session setup and stack trace every minute.
+const DRAIN_WATCHER_MAX_DELAY_MS = 15 * 60_000;
+
+export function drainWatcherDelay(failures: number): number {
+  const base = Math.min(
+    DRAIN_WATCHER_MAX_DELAY_MS,
+    3_000 * 2 ** Math.min(failures, 9),
+  );
   return Math.round(base * (0.8 + Math.random() * 0.4));
 }
 
@@ -1829,6 +1897,13 @@ export function foldSessionUsage(
     cacheCreationTokens: base.cacheCreationTokens + turn.cacheCreationTokens,
     contextTokens: turn.contextTokens || base.contextTokens,
     contextWindow: contextWindowFor(model) || base.contextWindow,
+    // The breakdown describes `contextTokens`, so it moves only with it: a
+    // run that reported no prompt size keeps the last one that did.
+    ...(turn.contextTokens && turn.context
+      ? { context: turn.context }
+      : !turn.contextTokens && base.context
+        ? { context: base.context }
+        : {}),
     turns: base.turns + 1,
     updatedAt: new Date().toISOString(),
   };
@@ -1958,6 +2033,7 @@ export function sandboxRunSecuritySpec(
   | "user"
   | "mcpGrantUser"
   | "accountUser"
+  | "automationAccounts"
   | "journalKind"
   | "trustProfile"
 > {
@@ -2010,6 +2086,7 @@ export function sandboxRunSecuritySpec(
     // The person pressing send may spend their own subscription even in an
     // automation-owned session; the identity stops at account selection.
     accountUser: opts.accountUser,
+    automationAccounts: opts.isAutomationSession || undefined,
     journalKind: opts.isAutomationSession ? "automation" : "prompt",
     trustProfile: opts.isAutomationSession ? "automation" : "interactive",
   };
@@ -2031,6 +2108,46 @@ function sessionReadRepos(
   return repos.length ? repos : undefined;
 }
 
+/**
+ * The in-process servers a sandboxed turn mounts when it runs inside this
+ * process: exactly the `names` a detached host would proxy, built by the
+ * caller's `inProcessMcp` or, for the opening turn, from the session's own
+ * kind. An automation-owned turn without a caller-built set gets nothing.
+ */
+export function sandboxFallbackInProcessMcp(
+  session: UnifiedSession,
+  opts: {
+    isAutomationSession: boolean;
+    user?: string;
+    promptEntryId?: string;
+    inProcessMcp?: () => Record<string, unknown>;
+  },
+  names: readonly string[],
+): Record<string, unknown> | undefined {
+  if (!names.length) return undefined;
+  const servers = opts.inProcessMcp
+    ? opts.inProcessMcp()
+    : opts.isAutomationSession
+      ? {}
+      : session.plainDiscussionId
+        ? plainDiscussionSessionMcp(session.id, session.plainDiscussionId)
+        : {
+            ...interactiveMcpServers(opts.user, session.id, opts.promptEntryId),
+            ...(session.goalId
+              ? {
+                  "opensession-goal-self": createGoalSelfMcpServer(
+                    session.goalId,
+                  ),
+                }
+              : {}),
+          };
+  return Object.fromEntries(
+    names.flatMap((name) =>
+      name in servers ? [[name, servers[name]] as const] : [],
+    ),
+  );
+}
+
 export async function maybeLaunchSandboxedRun(
   session: UnifiedSession,
   opts: {
@@ -2049,6 +2166,9 @@ export async function maybeLaunchSandboxedRun(
     /** The person who sent this turn themselves (RunInputs.humanPrompter);
      *  undefined for machine turns and scheduled ticks. Run-rpc only. */
     humanPrompter?: string;
+    /** RunInputs.steeredBy. A Sandbox run never holds that person's token;
+     *  pi-runner says so in the session context instead. */
+    steeredBy?: string;
     images?: ImageInput[];
     /** Server-staged file attachments; a remote sandbox gets their bytes in
      *  the spec because it cannot read the server's uploads dir. */
@@ -2058,6 +2178,10 @@ export async function maybeLaunchSandboxedRun(
     isAutomationSession: boolean;
     /** See sandboxRunSecuritySpec. */
     automationProxyMcpServers?: string[];
+    /** Builds this turn's in-process server set (the caller's
+     *  inProcessMcpForTurn). Only mounted when the platform has no detached
+     *  run host, and then only the names the host would proxy. */
+    inProcessMcp?: () => Record<string, unknown>;
     mcpRunAs?: McpRunAs;
     startToken?: string;
   },
@@ -2148,7 +2272,9 @@ export async function maybeLaunchSandboxedRun(
     const sandbox = await ensureSandboxWaitingForCapacity(
       provider,
       {
-        sessionId: session.id,
+        // A tab sharing another tab's machine reaches it through the
+        // session the provider keys it by (sandbox/shared-machine.ts).
+        sessionId: sandboxHostSessionId(session),
         repo: owningAutomation
           ? getRepo(owningAutomation.repo).id
           : session.repo,
@@ -2276,6 +2402,14 @@ export async function maybeLaunchSandboxedRun(
           lastLifecycleError: undefined,
         },
       });
+      // The other tabs on this machine show it awake too, and follow it when
+      // this ensure had to replace a lost one.
+      void mirrorSandboxToPeers(session, {
+        sandboxId: sandbox.id,
+        workspace: sandbox.workspace,
+        lifecycle: "awake",
+        lastLifecycleError: undefined,
+      });
     }
     // The loop runs here, in an ordinary detached run host; the Sandbox is
     // its workspace. Every file and shell tool becomes a command there
@@ -2322,6 +2456,14 @@ export async function maybeLaunchSandboxedRun(
       // they do for any session here; an automation keeps its allowlist.
       mcpServers: opts.mcpServers ?? "all",
       proxyMcpServers: security.proxyMcpServers,
+      // Without a detached run host (macOS) the run stays in this process and
+      // mounts the servers directly instead of proxying them by name.
+      fallbackInProcessMcp: () =>
+        sandboxFallbackInProcessMcp(
+          session,
+          opts,
+          security.proxyMcpServers ?? [],
+        ),
       reposNote: opts.isAutomationSession
         ? undefined
         : await buildSessionNote(session, opts.user),
@@ -2336,6 +2478,8 @@ export async function maybeLaunchSandboxedRun(
       ),
       user: security.user,
       accountUser: opts.accountUser,
+      steeredBy: opts.steeredBy,
+      automationAccounts: security.automationAccounts,
       fallbackModel: opts.isAutomationSession
         ? undefined
         : isFixedSubscription(session)
@@ -2345,6 +2489,7 @@ export async function maybeLaunchSandboxedRun(
       fastMode: session.fastMode,
       speed: session.speed,
       pstackMode: session.pstackMode,
+      ...(session.desk ? { compaction: DESK_COMPACTION } : {}),
       // A disposable automation resume carries the automation's hard pin for
       // its own turns; a person's takeover turn carries none (runAccountSpec).
       ...runAccountSpec(session, opts, owningAutomation),
@@ -2403,7 +2548,7 @@ export async function maybeLaunchSandboxedRun(
         (await (async () => {
           try {
             return await getSandboxProvider(sbProvider).machineFor?.(
-              session.id,
+              sandboxHostSessionId(session),
             );
           } catch {
             return undefined;
@@ -2444,7 +2589,11 @@ export async function maybeLaunchSandboxedRun(
     );
     broadcastToSession(session.id, {
       type: "notice",
-      message: `Sandbox unavailable (${reason}) — the prompt was not run. Retry when ${sbProvider} is healthy or explicitly choose another environment for a new session.${dialBackHint}`,
+      message: noticeText(
+        "Sandbox unavailable · prompt not run",
+        `${reason}. Retry when ${sbProvider} is healthy, or pick another environment for a new session.${dialBackHint}`,
+      ),
+      tone: "error",
     });
     throw new Error(`Sandbox unavailable: ${reason}`);
   }
@@ -2548,8 +2697,8 @@ export async function maybeQueueAutoContinue(opts: {
         });
         broadcastToSession(sessionId, {
           type: "notice",
-          message:
-            "The interrupted turn never read the latest message(s) — auto-continuing so they're addressed.",
+          message: "Catching up on unread messages",
+          tone: "info",
         });
         await enqueuePrompt(
           sessionId,
@@ -2577,8 +2726,8 @@ export async function maybeQueueAutoContinue(opts: {
           });
           broadcastToSession(sessionId, {
             type: "notice",
-            message:
-              "Turn was cut short by an engine stall — auto-continuing (state preserved).",
+            message: "Engine stalled · continuing",
+            tone: "warn",
           });
           await enqueuePrompt(
             sessionId,
@@ -2617,10 +2766,11 @@ export async function maybeQueueAutoContinue(opts: {
   broadcastToSession(sessionId, {
     type: "notice",
     message: endedOnFabricatedTranscript
-      ? "Turn ended on a narrated (never-executed) tool call — auto-continuing with a correction."
+      ? "Last step never ran · continuing"
       : queuedBehind > 0
-        ? `Still mid-task — auto-continuing first; ${queuedBehind} queued message${queuedBehind === 1 ? "" : "s"} deliver once the agent fully finishes.`
-        : "Turn ended on an announced next step without doing it — auto-continuing.",
+        ? `Continuing first · ${queuedBehind} queued`
+        : "Continuing unfinished step",
+    tone: "info",
   });
   // Fenced so the transcript never shows it as a user bubble: the parsers
   // strip <opensession:context> from user text and skip the then-empty entry,
@@ -2648,6 +2798,17 @@ class RunPreparationDeferredError extends Error {
   }
 }
 
+/**
+ * A tab sharing another tab's Sandbox machine also waits for the host
+ * session's lane, where a sleep of the shared machine may be running.
+ */
+async function settleSandboxHostLifecycle(sessionId: string): Promise<void> {
+  const session = await findSessionAsync(sessionId);
+  if (!session?.sandboxHost) return;
+  const host = sandboxHostSessionId(session);
+  if (host !== sessionId) await settleSessionLifecycle(host);
+}
+
 /** Run a prompt against an existing session, broadcasting to all watchers. */
 export async function runSessionPrompt(
   sessionId: string,
@@ -2668,6 +2829,7 @@ export async function runSessionPrompt(
   // is. Waiting here, before the reservation below, keeps the reservation
   // from making that operation refuse.
   await settleSessionLifecycle(sessionId);
+  await settleSandboxHostLifecycle(sessionId);
   // A direct send to a sandbox can spend minutes provisioning before its run
   // journal exists. Give it the same durable dispatch record as a queue drain,
   // so a restart during provisioning requeues the complete prompt.
@@ -2728,6 +2890,7 @@ export async function runSessionPrompt(
   // let it land its final session update before this turn reads the session
   // it runs in.
   await settleSessionLifecycle(sessionId);
+  await settleSandboxHostLifecycle(sessionId);
   const finishDeskNavigation = deskTextNavigation.begin(
     sessionId,
     durablePromptEntryId,
@@ -3021,7 +3184,8 @@ async function runSessionPromptInner(
     if (session.branch) {
       broadcastToSession(sessionId, {
         type: "notice",
-        message: `Worktree missing. Recreating it from ${session.branch}…`,
+        message: "Worktree missing · recreating it",
+        tone: "info",
       });
       let revived = false;
       try {
@@ -3030,7 +3194,11 @@ async function runSessionPromptInner(
       } catch (e) {
         broadcastToSession(sessionId, {
           type: "notice",
-          message: `Couldn't recreate the worktree: ${e instanceof Error ? e.message : e}. Running in the main checkout.`,
+          message: noticeText(
+            "Couldn't recreate worktree · using main checkout",
+            e instanceof Error ? e.message : String(e),
+          ),
+          tone: "warn",
         });
         cwd = repo.repo;
       }
@@ -3051,8 +3219,8 @@ async function runSessionPromptInner(
     } else {
       broadcastToSession(sessionId, {
         type: "notice",
-        message:
-          "This session's worktree is gone; running in the main checkout.",
+        message: "Worktree gone · using main checkout",
+        tone: "warn",
       });
       cwd = repo.repo;
     }
@@ -3175,8 +3343,23 @@ async function runSessionPromptInner(
       user,
       await sessionRepoIds(session),
       session.id,
+      sessionWorkspaceIsRemote(session),
     );
     if (memoryContext) prompt = `${memoryContext}\n\n${prompt}`;
+  }
+
+  // Where the company is going (Library → Roadmap), and the plan of the
+  // product whose repository this is, so the agent can weigh its work
+  // against it. Sent when it changed since this session last saw
+  // it, not every turn. Not for automation or Plain discussion runs, whose
+  // replies can reach outside the team.
+  if (!isAutomationSession && !session.plainDiscussionId) {
+    const roadmapNote = await roadmapNoteForTurn(
+      session.id,
+      session.mode === "scratch" ? [] : await sessionRepoIds(session),
+    );
+    if (roadmapNote)
+      prompt = `${wrapContext(roadmapNote, "roadmap")}\n\n${prompt}`;
   }
 
   // @session:<id> mentions → footer resolving them for the agent's
@@ -3214,6 +3397,28 @@ async function runSessionPromptInner(
     }
   }
 
+  // First engine turn of a session in a workspace: list the workspace's other
+  // sessions (title, state, last ask, outcome) so a new chat starts knowing
+  // its siblings without the person attaching any (workspace-siblings.ts).
+  // Worker sub-sessions get their brief from the parent instead.
+  if (
+    !isAutomationSession &&
+    session.workspaceId &&
+    !session.parentSessionId &&
+    !session.claudeSessionId &&
+    !session.codexThreadId &&
+    !session.piSessionId
+  ) {
+    try {
+      const { workspaceSiblingsNoteFor } = await import("./workspace-siblings");
+      const siblingsNote = await workspaceSiblingsNoteFor(session);
+      if (siblingsNote)
+        prompt = `${wrapContext(siblingsNote, "workspace-siblings")}\n\n${prompt}`;
+    } catch (e) {
+      console.error("[run-session] workspace siblings note failed:", e);
+    }
+  }
+
   // Sidebar name: make sure this session has a short generated summary title.
   // Covers tab-strip "New session" sessions (never named at creation — this is
   // their first prompt) and retries sessions whose creation-time Haiku call
@@ -3227,6 +3432,8 @@ async function runSessionPromptInner(
   // prompts, renamed sessions and sessions judged in the last 30 minutes).
   // Automation and goal sessions carry deliberate titles; a manual rename
   // wins anyway.
+  // This prompt opened an empty session: its first reply settles the title.
+  let settleTitleFrom: string | null = null;
   if (
     session.source === "opensession" &&
     !isAutomationSession &&
@@ -3244,6 +3451,7 @@ async function runSessionPromptInner(
       const titleSource = await nameKnownSessionReferencesForTitle(
         provisional ? content : session.title,
       );
+      if (provisional) settleTitleFrom = titleSource;
       const firstLine = titleSource.trim().split("\n")[0].slice(0, 80);
       if (provisional && firstLine)
         touchNativeSession(session.id, { title: firstLine });
@@ -3369,6 +3577,31 @@ async function runSessionPromptInner(
   const attachedGhRepos = session.automationDescendantPolicy
     ? undefined
     : await sessionGithubRepos(session);
+  // The in-process opensession-* set this turn carries, rebuilt per call
+  // because an McpServer holds exactly one transport. Self-management tools
+  // for normal sessions; withheld from automation sessions (and their
+  // interactive resumes), same gate as deniedTools above. Automation-owned
+  // sessions keep their automation-bar set (papercuts + report/workflows
+  // rebuild + the selfImprove pair, plus a person's own spawn suite — the
+  // same fail-closed set the hosted path proxies and run-rpc's fallback
+  // builder serves, resolved once above as automationMcp) so a Slack thread
+  // reply reaches a session with the same tools its unattended run had. A
+  // Plain discussion session gets only its approval server: it reads
+  // untrusted ticket text. A goal-driven session also gets its own
+  // opensession-goal-self controls, so an interactive turn (a human steering
+  // it in the UI) can set the next wake, append to the ledger, or
+  // pause/finish — the same tools the headless wake has.
+  const inProcessMcpForTurn = (): Record<string, unknown> =>
+    isAutomationSession
+      ? automationMcp
+      : session.plainDiscussionId
+        ? plainDiscussionSessionMcp(sessionId, session.plainDiscussionId)
+        : session.goalId
+          ? {
+              ...interactiveMcpServers(user, sessionId, durablePromptEntryId),
+              "opensession-goal-self": createGoalSelfMcpServer(session.goalId),
+            }
+          : interactiveMcpServers(user, sessionId, durablePromptEntryId);
   const runnerRun = fixedSubscriptionRefusal
     ? null
     : await maybeLaunchRunnerRun(session, {
@@ -3398,12 +3631,14 @@ async function runSessionPromptInner(
           user,
           accountUser: runInputs.accountUser,
           humanPrompter: runInputs.humanPrompter,
+          steeredBy: runInputs.steeredBy,
           images,
           attachments,
           mcpServers: mcpServers ?? "all",
           deniedTools,
           isAutomationSession,
           automationProxyMcpServers,
+          inProcessMcp: inProcessMcpForTurn,
           mcpRunAs: runInputs.mcpRunAs,
           startToken,
         });
@@ -3460,31 +3695,6 @@ async function runSessionPromptInner(
   // scoping intact: proxy names come from the same fail-closed automation
   // set the run-rpc fallback builder serves, while the repos note and MCP
   // grant identity are withheld.
-  // The in-process opensession-* set this turn carries, rebuilt per call
-  // because an McpServer holds exactly one transport. Self-management tools
-  // for normal sessions; withheld from automation sessions (and their
-  // interactive resumes), same gate as deniedTools above. Automation-owned
-  // sessions keep their automation-bar set (papercuts + report/workflows
-  // rebuild + the selfImprove pair, plus a person's own spawn suite — the
-  // same fail-closed set the hosted path proxies and run-rpc's fallback
-  // builder serves, resolved once above as automationMcp) so a Slack thread
-  // reply reaches a session with the same tools its unattended run had. A
-  // Plain discussion session gets only its approval server: it reads
-  // untrusted ticket text. A goal-driven session also gets its own
-  // opensession-goal-self controls, so an interactive turn (a human steering
-  // it in the UI) can set the next wake, append to the ledger, or
-  // pause/finish — the same tools the headless wake has.
-  const inProcessMcpForTurn = (): Record<string, unknown> =>
-    isAutomationSession
-      ? automationMcp
-      : session.plainDiscussionId
-        ? plainDiscussionSessionMcp(sessionId, session.plainDiscussionId)
-        : session.goalId
-          ? {
-              ...interactiveMcpServers(user, sessionId, durablePromptEntryId),
-              "opensession-goal-self": createGoalSelfMcpServer(session.goalId),
-            }
-          : interactiveMcpServers(user, sessionId, durablePromptEntryId);
   const hostedRun =
     !fixedSubscriptionRefusal &&
     !runnerRun &&
@@ -3535,6 +3745,10 @@ async function runSessionPromptInner(
           author: commitAuthorFor(user, sessionPrincipal(session)),
           user: runInputs.user,
           accountUser: runInputs.accountUser,
+          // A person steering an automation-owned session acts on GitHub as
+          // themselves; the automation's own turns keep its credential.
+          steeredBy: runInputs.steeredBy,
+          automationAccounts: isAutomationSession || undefined,
           fallbackModel: isFixedSubscription(session)
             ? "none"
             : interactiveFallbackModel(session.model, session.autoFallback),
@@ -3542,6 +3756,7 @@ async function runSessionPromptInner(
           fastMode: session.fastMode,
           speed: session.speed,
           pstackMode: session.pstackMode,
+          ...(session.desk ? { compaction: DESK_COMPACTION } : {}),
           // Session pin, except for a person's turn in an automation-owned
           // session: they pay personal-first with the pool as backup.
           ...runAccountSpec(session, runInputs),
@@ -3599,6 +3814,7 @@ async function runSessionPromptInner(
       fastMode: session.fastMode,
       speed: session.speed,
       pstackMode: session.pstackMode,
+      ...(session.desk ? { compaction: DESK_COMPACTION } : {}),
       // Pinned subscription for this session (claude-runner prefers it, pool
       // fallback on exhaustion). Ignored by Codex models. A person's turn in
       // an automation-owned session carries no pin, so their own subscription
@@ -3614,7 +3830,7 @@ async function runSessionPromptInner(
       // with the prior history (same entries the handoff note was built from)
       // so the UI transcript stays continuous. Everything dispatches onto the
       // pi engine, so no provider gate — the picker id's provider can be
-      // "codex"/"claude" (bare gpt-6.1-sol) while the run still lands on
+      // "codex"/"claude" (bare gpt-6.2-sol) while the run still lands on
       // pi; the old `provider === "pi"` guard silently dropped the
       // seed for exactly those switches.
       seedTranscriptEntries:
@@ -3655,6 +3871,11 @@ async function runSessionPromptInner(
       // The person who sent the prompt may spend their own subscription even
       // when the session is automation-owned (the pool stays the backup).
       accountUser: runInputs.accountUser,
+      // A person steering an automation-owned session acts on GitHub as
+      // themselves (pi-runner resolveRunGithubActor).
+      steeredBy: runInputs.steeredBy,
+      // An automation's own turns draw from its Automations accounts first.
+      automationAccounts: runInputs.isAutomationSession || undefined,
       // The creator grant also gives provider routing a safe human identity for
       // synthetic continuations such as worker reports and restart recovery.
       mcpGrantUser: runInputs.mcpGrantUser,
@@ -3740,7 +3961,8 @@ async function runSessionPromptInner(
         if (to && !persistSwitch) {
           broadcastToSession(sessionId, {
             type: "notice",
-            message: `${modelLabel(event.fromModel)} ${event.switchReason || "fell back"} — using ${modelLabel(to)} for this turn only.`,
+            message: `Using ${modelLabel(to)} this turn · ${modelLabel(event.fromModel)} ${switchReasonLabel(event.switchReason)}`,
+            tone: "warn",
           });
         }
         if (persistSwitch && session.source === "opensession") {
@@ -3837,8 +4059,19 @@ async function runSessionPromptInner(
         // Exact engine acknowledgement, consumed internally. Context-only
         // system steers are intentionally absent from the visible transcript,
         // so transcript matching alone cannot retire their receipts.
-        if (event.steerId)
+        if (event.steerId) {
           await acknowledgeSteerDelivery(sessionId, event.steerId);
+          notePromptDelivered(sessionId, event.steerId);
+        }
+        break;
+      case "activity":
+        // Live-only: which phase the run is in. Nothing is persisted; a
+        // viewer that joins later reads it from the feed snapshot.
+        broadcastToSession(sessionId, {
+          type: "stream_activity",
+          sessionId,
+          activity: event.activity ?? null,
+        });
         break;
       case "usage_snapshot":
         // Live mid-run cost/context — same fold as `done`, recomputed from
@@ -3898,6 +4131,7 @@ async function runSessionPromptInner(
               await appendTranscriptEntries(ocId, [
                 transcriptLineRunnerNotice(
                   cacheMissNotice(event.usage?.cacheCreationTokens),
+                  { tone: "info" },
                 ),
               ]);
             } catch {}
@@ -3917,8 +4151,8 @@ async function runSessionPromptInner(
           watchExternalRunAndDrain(sessionId);
           broadcastToSession(sessionId, {
             type: "notice",
-            message:
-              "Session was busy — message queued; it sends when the current run finishes.",
+            message: "Queued · sends after this run",
+            tone: "info",
           });
           return;
         }
@@ -4158,6 +4392,14 @@ async function runSessionPromptInner(
     // choice as chips above the composer. Generated only for a watcher who is
     // actually there; anyone arriving later gets them on watch instead
     // (reply-suggestions.ts).
+    if (!endedWithError && settleTitleFrom && finalReply.value.trim())
+      void settleGeneratedTitle(sessionId, settleTitleFrom, finalReply.value, {
+        user: user || session.startedBy || undefined,
+      })
+        .then((t) => {
+          if (t) return publishSessionChange(sessionId);
+        })
+        .catch(() => {});
     if (!endedWithError && assistantText.trim()) {
       maybeSuggestReplies(sessionId, user || session.startedBy || undefined);
       // The predicted next message in the empty composer's placeholder

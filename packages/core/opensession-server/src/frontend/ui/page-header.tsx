@@ -1,25 +1,62 @@
 import * as React from "react";
-import { cn } from "./cn";
+import * as stylex from "@stylexjs/stylex";
+import { SELECTABLE } from "./dialog-styles";
+import { SettingsInSheet } from "./settings";
+import { sx } from "./sx";
+import {
+  color,
+  geometry,
+  leading,
+  media,
+  space,
+  text,
+  tracking,
+  weight,
+} from "./tokens.stylex";
+
+const styles = stylex.create({
+  header: {
+    marginBottom: geometry.pageHeaderGap,
+    display: "flex",
+    alignItems: "flex-start",
+    justifyContent: "space-between",
+    flexDirection: { default: null, [media.phone]: "column" },
+    gap: { default: space.s16, [media.phone]: space.s10 },
+  },
+  // A place's page title: the weight and tracking of a Settings page's
+  // (ui/settings.tsx `pageTitle`), a size up, since it is the page's only
+  // heading. Tight leading so the line under it stays close.
+  title: {
+    margin: space.s0,
+    fontSize: text.pageDisplay,
+    lineHeight: leading.title,
+    fontWeight: weight.title,
+    letterSpacing: tracking.title,
+    color: color.fg,
+  },
+  description: {
+    marginTop: space.s6,
+    fontSize: text.itemTitle,
+    fontWeight: weight.regular,
+    color: color.faint,
+  },
+});
 
 export function PageHeader({
   className,
   ...props
 }: React.ComponentPropsWithoutRef<"div">) {
-  return (
-    <div
-      className={cn(
-        "mb-[22px] flex items-start justify-between gap-4 phone:flex-col phone:gap-2.5",
-        className,
-      )}
-      {...props}
-    />
-  );
+  return <div {...sx(styles.header, className)} {...props} />;
 }
 
 export function PageTitle({
   className,
   ...props
 }: React.ComponentPropsWithoutRef<"h2">) {
+  // Inside the phone Settings sheet the sheet's own bar names the page, the
+  // same rule SettingsHeader keeps, so the name is never printed twice.
+  const inSheet = React.useContext(SettingsInSheet);
+  if (inSheet) return null;
   return (
     <h2
       // The anchor for the iOS large-title handoff: while this heading is on
@@ -28,10 +65,7 @@ export function PageTitle({
       // by hooks/useLargeTitle.ts, which the app's top bar and the Analytics
       // range bar both call. Nothing else reads it, and it styles nothing.
       data-large-title=""
-      className={cn(
-        "m-0 text-section-title font-title tracking-[-0.01em] text-fg",
-        className,
-      )}
+      {...sx(styles.title, className)}
       {...props}
     />
   );
@@ -43,7 +77,7 @@ export function PageDescription({
 }: React.ComponentPropsWithoutRef<"div">) {
   return (
     <div
-      className={cn("mt-1 text-supporting text-faint", className)}
+      {...sx(styles.description, `${SELECTABLE} ${className ?? ""}`)}
       {...props}
     />
   );

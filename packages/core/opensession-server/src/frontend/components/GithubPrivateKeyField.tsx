@@ -1,7 +1,60 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
+import { pickFiles } from "../lib/file-picker";
 import { Badge } from "../ui/badge";
+import { InlineAlert } from "../ui/state";
 import { Button } from "../ui/button";
 import { IconArrowUpToLine } from "./icons";
+import * as stylex from "@stylexjs/stylex";
+import { SELECTABLE } from "../ui/dialog-styles";
+import { sx } from "../ui/sx";
+import {
+  color,
+  leading,
+  media,
+  space,
+  text,
+  weight,
+} from "../ui/tokens.stylex";
+
+const styles = stylex.create({
+  field: { display: "flex", flexDirection: "column", gap: space.s4 },
+  head: {
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: space.s8,
+  },
+  label: { fontSize: text.label, fontWeight: weight.medium, color: color.dim },
+  state: {
+    flexShrink: 0,
+    fontSize: text.meta,
+    fontWeight: weight.regular,
+    color: color.green,
+  },
+  picker: {
+    marginTop: space.s2,
+    display: "flex",
+    flexDirection: { default: "row", [media.phone]: "column" },
+    alignItems: { default: "center", [media.phone]: "stretch" },
+    gap: space.s12,
+  },
+  keep: { flexShrink: 0 },
+  fileName: {
+    minWidth: 0,
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+    fontSize: text.label,
+    fontWeight: weight.regular,
+    color: color.dim,
+  },
+  hint: {
+    fontSize: text.meta,
+    fontWeight: weight.regular,
+    lineHeight: leading.snug,
+    color: color.faint,
+  },
+});
 
 export function GithubPrivateKeyField({
   configured,
@@ -18,7 +71,6 @@ export function GithubPrivateKeyField({
   onChange: (value: string) => void;
   description?: React.ReactNode;
 }) {
-  const inputRef = useRef<HTMLInputElement>(null);
   const [fileName, setFileName] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -26,14 +78,14 @@ export function GithubPrivateKeyField({
     if (!value) setFileName(null);
   }, [value]);
 
-  async function selectFile(event: React.ChangeEvent<HTMLInputElement>) {
-    const input = event.currentTarget;
-    const file = input.files?.[0];
+  async function selectFile() {
+    const [file] = await pickFiles({
+      multiple: false,
+      accept: ".pem,application/x-pem-file,text/plain",
+    });
     if (!file) return;
 
     setError(null);
-    // Let choosing the same file again fire another change event.
-    input.value = "";
     try {
       onChange(await file.text());
       setFileName(file.name);
@@ -47,34 +99,24 @@ export function GithubPrivateKeyField({
   const selected = Boolean(value && fileName);
 
   return (
-    <div className="flex flex-col gap-1">
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-label font-medium text-dim">
-          Private key (PEM)
-        </span>
+    <div {...stylex.props(styles.field)}>
+      <div {...stylex.props(styles.head)}>
+        <span {...stylex.props(styles.label)}>Private key (PEM)</span>
         {selected ? (
-          <span className="shrink-0 text-meta text-green">Selected</span>
+          <span {...stylex.props(styles.state)}>Selected</span>
         ) : configured ? (
-          <span className="shrink-0 text-meta text-green">Saved</span>
+          <span {...stylex.props(styles.state)}>Saved</span>
         ) : required ? (
           <Badge tone="warning">Required</Badge>
         ) : null}
       </div>
-      <input
-        ref={inputRef}
-        type="file"
-        accept=".pem,application/x-pem-file,text/plain"
-        className="hidden"
-        disabled={saving}
-        onChange={(event) => void selectFile(event)}
-      />
-      <div className="mt-0.5 flex items-center gap-3 phone:flex-col phone:items-stretch">
+      <div {...stylex.props(styles.picker)}>
         <Button
           type="button"
           icon={<IconArrowUpToLine size={20} />}
           disabled={saving}
-          className="shrink-0 phone:min-h-11 phone:justify-center"
-          onClick={() => inputRef.current?.click()}
+          xstyle={styles.keep}
+          onClick={() => void selectFile()}
         >
           {selected
             ? "Choose another PEM"
@@ -83,25 +125,18 @@ export function GithubPrivateKeyField({
               : "Choose PEM file"}
         </Button>
         {fileName && (
-          <span
-            className="min-w-0 truncate text-supporting text-dim"
-            title={fileName}
-          >
+          <span {...sx(styles.fileName, SELECTABLE)} title={fileName}>
             {fileName}
           </span>
         )}
       </div>
-      <span className="text-meta leading-snug text-faint">
+      <span {...stylex.props(styles.hint)}>
         {description ??
           (configured
             ? "Choose a .pem file to replace the saved private key, or leave it unchanged."
             : "Choose the .pem private key downloaded from GitHub.")}
       </span>
-      {error && (
-        <span className="text-meta leading-snug text-red" role="alert">
-          {error}
-        </span>
-      )}
+      {error && <InlineAlert appearance="plain">{error}</InlineAlert>}
     </div>
   );
 }

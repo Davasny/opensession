@@ -8,7 +8,12 @@ import {
 import { fetchGitStatus } from "../lib/api";
 import { blockingOverlayOpen } from "../lib/blocking-overlay";
 import { PHONE_QUERY } from "../lib/breakpoints";
+import { useRoomAfterResize } from "../lib/shell-resize";
 import { matchesShortcut } from "../lib/shortcuts";
+import {
+  contentWidth,
+  workspaceSummaryRoomElement,
+} from "../lib/workspace-summary-open";
 import { editableOwnsCaretChord } from "../lib/sidebar-swipe";
 
 interface ShippedShareIdentity {
@@ -54,6 +59,13 @@ export function useSessionHeaderLayout(identity: HeaderLayoutIdentity) {
     useState<HTMLDivElement | null>(null);
   const desktopChangesRef = useRef<HTMLDivElement>(null);
   const [headerW, setHeaderW] = useState(0);
+  // The pane's width, for the summary card's room. The header's own width
+  // stopped answering that in the new layout (workspaceSummaryRoomElement).
+  const [paneW, setPaneW] = useState(0);
+  // From the pane's left edge to the window's right edge: the pane's width
+  // with the side panel shut, which is whether the panel can fold back into
+  // the card without the card covering the chat.
+  const [paneReachW, setPaneReachW] = useState(0);
   // Whether the header's workspace-summary card is up. The transcript and
   // composer shift out from under it while it is, and the header's own PR
   // strip and preview globe stand down, so this lives here rather than inside
@@ -68,22 +80,31 @@ export function useSessionHeaderLayout(identity: HeaderLayoutIdentity) {
     // lands after it, and this width decides whether the summary card has room
     // to stand open. A frame late is a frame of a card lying across a narrow
     // transcript. Content box, to match what the observer reports below.
-    const box = getComputedStyle(el);
-    setHeaderW(
-      el.clientWidth -
-        parseFloat(box.paddingLeft) -
-        parseFloat(box.paddingRight),
-    );
+    const room = workspaceSummaryRoomElement(el);
+    const measureReach = () =>
+      setPaneReachW(window.innerWidth - room.getBoundingClientRect().left);
+    setHeaderW(contentWidth(el));
+    setPaneW(contentWidth(room));
+    measureReach();
     const observer = new ResizeObserver((entries) => {
-      for (const entry of entries) setHeaderW(entry.contentRect.width);
+      for (const entry of entries) {
+        if (entry.target === el) setHeaderW(entry.contentRect.width);
+        if (entry.target === room) {
+          setPaneW(entry.contentRect.width);
+          measureReach();
+        }
+      }
     });
     observer.observe(el);
+    if (room !== el) observer.observe(room);
     return () => observer.disconnect();
   }, [identity.topbarEl]);
-  // Collapse before the inline row can overrun: the title's non-shrinkable
-  // floor (source chip + Working pill) plus the inline actions (facepile,
-  // links, Share) needs ~740px, so below that Share moves into the ⋯ menu.
-  const compactHeader = headerW > 0 && headerW < 740;
+  // Collapse before the inline row can overrun. The session's name lives in
+  // a tab that shrinks, and the header box only wraps the actions, so the
+  // pane's width decides: Share moves into the ⋯ menu once the pane is narrow.
+  // Dragging a shell edge across that width folds Share away once and brings
+  // it back on release, not on every pointer wobble.
+  const compactHeader = !useRoomAfterResize(paneW === 0 || paneW >= 560);
   // Phone layout (same 720px breakpoint as the CSS page-stack): the header
   // actions portal into the top bar next to the centered title, and every
   // secondary action folds into the ⋯ menu so the bar holds just ⋯ + Workspace.
@@ -106,7 +127,7 @@ export function useSessionHeaderLayout(identity: HeaderLayoutIdentity) {
       setReviewSessionActionTarget,
       desktopChangesRef,
     },
-    width: { headerW, compactHeader },
+    width: { headerW, paneW, paneReachW, compactHeader },
     summary: { summaryOpen, setSummaryOpen },
     viewport: { isPhone },
   };
@@ -132,8 +153,6 @@ export function useSessionOverflowState(identity: OverflowIdentity) {
   const [branchConfirmMode, setBranchConfirmMode] = useState<"move" | "create">(
     "move",
   );
-  const [mobileActionMenuEl, setMobileActionMenuEl] =
-    useState<HTMLDivElement | null>(null);
   // PR actions are tucked into the overflow menu. Fetch once when the session
   // branch changes so the menu does not open first and add its actions later.
   useEffect(() => {
@@ -165,7 +184,6 @@ export function useSessionOverflowState(identity: OverflowIdentity) {
   }, [identity.sessionId]);
 
   return {
-    menu: { mobileActionMenuEl, setMobileActionMenuEl },
     git: { overflowGit },
     branch: {
       branchActionBusy,

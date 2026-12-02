@@ -1,9 +1,14 @@
 import {
+  forwardRef,
+  useRef,
+  useState,
   useSyncExternalStore,
+  type ComponentPropsWithoutRef,
   type CSSProperties,
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
+import * as stylex from "@stylexjs/stylex";
 import type {
   SidePanelDockable,
   SidePanelPage,
@@ -11,30 +16,55 @@ import type {
 } from "../../lib/side-panel-open";
 import {
   getSidePanelState,
+  setSidePanelMainDropHover,
   subscribeSidePanel,
 } from "../../lib/side-panel-store";
+import { trackPointerDrag } from "../../lib/pointer-drag";
 import {
-  PANEL_BODY,
   PANEL_DROP_PREVIEW,
   PANEL_ENTER,
-  PANEL_NEW_ROW,
   PANEL_NEW_ROWS,
   PANEL_OVERLAY,
   PANEL_SHELL,
+  PANEL_SHELL_HOOK,
   PANEL_TAB,
   PANEL_TAB_ACTIVE,
-  PANEL_TAB_CLOSE,
-  PANEL_TAB_CLOSE_ACTIVE,
   PANEL_TAB_SELECT,
   PANEL_TABS,
 } from "../../lib/session-panel-classes";
+import {
+  sidePanelQuery,
+  sidePanelTabMarker,
+} from "../../lib/transcript.stylex";
+import { stepRow, stepRowStyles } from "../../lib/transcript-rows";
+import { tabStyle, tabStyles } from "../../lib/session-tab-classes";
+import { tabScale } from "../../lib/shell.stylex";
+import { usePanelIsColumn } from "../../hooks/usePanelIsColumn";
+import { classString as sx } from "../../ui/sx";
 import { cn } from "../../ui/cn";
-import { ContextMenu, MENU_ICON } from "../../ui/menu";
+import {
+  color,
+  controlHeight,
+  corner,
+  layer,
+  media,
+  motion,
+  opacity,
+  radius,
+  shadow,
+  space,
+  text,
+  weight,
+} from "../../ui/tokens.stylex";
+import { ContextMenu, MENU_ICON, MenuLabel } from "../../ui/menu";
+import { ListRow } from "../../ui/list-row";
 import { Tooltip } from "../../ui/tooltip";
 import {
+  IconCollapse,
   IconExpand,
   IconFile,
   IconGlobe,
+  IconHash,
   IconMessages,
   IconPlus,
   IconPullRequest,
@@ -43,6 +73,9 @@ import {
   IconX,
 } from "../icons";
 import { ShellPanel } from "../TerminalPanel";
+import { Button } from "../../ui/button";
+import { TabSelect } from "../../ui/tabs";
+import { PanelEdgeHandle, PanelGap } from "./PanelGap";
 import { SidePanelToggle } from "./SidePanelToggle";
 
 interface SidePanelHostProps {
@@ -51,9 +84,17 @@ interface SidePanelHostProps {
   available: boolean;
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  /**
+   * The new layout's summary card and this panel are one surface at two
+   * widths. Set there: closing also puts the card away, so it does not
+   * spring back over the chat, and Changes can fold back into the card.
+   */
+  onShowAsCard?: () => void;
+  onClose?: () => void;
   portalTarget?: HTMLElement | null;
   style?: CSSProperties;
-  resizeHandle: ReactNode;
+  /** Starts a drag of the panel's width (useSidePanel). */
+  onResizeStart: (e: React.MouseEvent<HTMLElement>) => void;
   hasWorkspace: boolean;
   page: SidePanelPage;
   onPageChange: (page: SidePanelPage) => void;
@@ -62,10 +103,12 @@ interface SidePanelHostProps {
   /** Tabs this session has something to show in. Others stay out of the strip. */
   availableTabs: readonly SidePanelTab[];
   onCloseTab: (tab: SidePanelTab) => void;
-  /** Hand Review or Browser to the main tab strip. */
+  /** Hand a tab's page to the main tab strip. */
   onMoveToMain?: (tab: SidePanelDockable) => void;
-  /** The Browser tab's name: the Portal it shows, else "Browser". */
-  browserLabel?: string;
+  /** The tabs onMoveToMain takes right now. */
+  movableTabs?: readonly SidePanelDockable[];
+  /** The Portals tab's name: the Portal it shows, else "Portals". */
+  portalsLabel?: string;
   /** An action just opened the panel: slide it in (PANEL_ENTER). */
   entering?: boolean;
   livePortals: number;
@@ -80,11 +123,13 @@ interface SidePanelHostProps {
   agents: ReactNode;
   /** The Threads tab's page, for a conversation with threads. */
   threads?: ReactNode;
+  /** The Slack tab's page: the thread a Slack mention started this from. */
+  slack?: ReactNode;
   /** A coordinating session's Threads tab cannot be closed. */
   pinnedThreads?: boolean;
 }
 
-const ICON = 15;
+const ICON = 20;
 
 /** The new-tab page is a short list of names, so the panel stays at its
  *  narrowest there whatever width the tabs were dragged to. */
@@ -95,23 +140,26 @@ const NEW_TAB_STYLE: CSSProperties & { "--panel-w": string } = {
 function tabIcon(tab: SidePanelTab) {
   switch (tab) {
     case "threads":
-      return <IconMessages size={ICON} className="shrink-0" />;
+      return <IconMessages size={ICON} {...stylex.props(styles.tabIcon)} />;
+    case "slack":
+      return <IconHash size={ICON} {...stylex.props(styles.tabIcon)} />;
     case "changes":
-      return <IconFile size={ICON} className="shrink-0" />;
+      return <IconFile size={ICON} {...stylex.props(styles.tabIcon)} />;
     case "review":
-      return <IconPullRequest size={ICON} className="shrink-0" />;
+      return <IconPullRequest size={ICON} {...stylex.props(styles.tabIcon)} />;
     case "browser":
     case "portals":
-      return <IconGlobe size={ICON} className="shrink-0" />;
+      return <IconGlobe size={ICON} {...stylex.props(styles.tabIcon)} />;
     case "agents":
-      return <IconStack size={ICON} className="shrink-0" />;
+      return <IconStack size={ICON} {...stylex.props(styles.tabIcon)} />;
     case "terminal":
-      return <IconTerminal size={ICON} className="shrink-0" />;
+      return <IconTerminal size={ICON} {...stylex.props(styles.tabIcon)} />;
   }
 }
 
 const TAB_LABELS: Record<SidePanelTab, string> = {
   threads: "Threads",
+  slack: "Slack thread",
   changes: "Changes",
   review: "Review",
   browser: "Browser",
@@ -120,14 +168,88 @@ const TAB_LABELS: Record<SidePanelTab, string> = {
   terminal: "Terminal",
 };
 
-function isDockable(tab: SidePanelTab): tab is SidePanelDockable {
-  return tab === "review" || tab === "browser";
+/**
+ * One tab's plate in the strip: its select button and its close ride on it.
+ * The tab's context menu renders its trigger as this. `group/ptab` reveals
+ * the close on hover.
+ *
+ * `attached`: while the panel is a column of the window, the main strip's
+ * tab (lib/session-tab-classes), so the window row has one kind of tab. The
+ * open one is a piece of the panel's page, its foot curving into the
+ * panel's top edge. The flares ride on the tab itself: it never clips, and
+ * its select button is the `[aria-selected]` child they key on. `lead`: the
+ * first tab stands on the panel's left edge, so it has no left flare.
+ */
+const PanelTab = forwardRef<
+  HTMLDivElement,
+  ComponentPropsWithoutRef<"div"> & {
+    active: boolean;
+    attached?: boolean;
+    lead?: boolean;
+    xstyle?: stylex.StyleXStyles;
+  }
+>(function PanelTab(
+  { active, attached = false, lead = false, xstyle, className, ...props },
+  ref,
+) {
+  return (
+    <div
+      ref={ref}
+      {...props}
+      className={cn(
+        attached
+          ? sx([
+              tabStyles.itemAttached,
+              tabStyle({ attached, active, waiting: false, colored: false }),
+              styles.tabAttachedShrink,
+              lead && styles.tabAttachedLead,
+            ])
+          : cn(PANEL_TAB, active && PANEL_TAB_ACTIVE),
+        // Marks the tab for its close button's hover reveal.
+        stylex.props(sidePanelTabMarker, xstyle).className,
+        className,
+      )}
+    />
+  );
+});
+
+/** Changes stays in the panel; its full-width form opens beside it. */
+function moveLabel(tab: SidePanelDockable): string {
+  return tab === "changes" ? "Open full width" : "Move to main tabs";
+}
+
+/** How far a press travels before it is a drag rather than a click. */
+const DRAG_SLOP = 4;
+
+/** A panel tab being dragged toward the main pane. */
+interface TabDrag {
+  tab: SidePanelDockable;
+  /** The ghost's box, following the pointer from where the tab was held. */
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+/** Whether a point is over the main pane, clear of the panel. */
+function overMainPane(x: number, y: number, panel: Element | null): boolean {
+  const shell = panel?.closest("[data-workspace-shell]");
+  const pane = shell?.querySelector(":scope > main")?.getBoundingClientRect();
+  const edge = panel?.getBoundingClientRect().left ?? Infinity;
+  return (
+    !!pane &&
+    x >= pane.left &&
+    x < Math.min(pane.right, edge) &&
+    y >= pane.top &&
+    y <= pane.bottom
+  );
 }
 
 /**
  * The right side panel: its own tab strip over its own page. Tabs open and
  * close like the main strip's, "+" opens a new-tab page listing what the panel
- * can hold, and Review and Browser can move over to the main strip.
+ * can hold, and a tab with a full-width form moves to the main strip by its
+ * menu, the strip's expand button, or a drag onto the main pane.
  */
 export function SidePanelHost({
   hidden,
@@ -135,9 +257,11 @@ export function SidePanelHost({
   available,
   open,
   onOpenChange,
+  onShowAsCard,
+  onClose,
   portalTarget,
   style,
-  resizeHandle,
+  onResizeStart,
   hasWorkspace,
   page,
   onPageChange,
@@ -145,7 +269,8 @@ export function SidePanelHost({
   availableTabs,
   onCloseTab,
   onMoveToMain,
-  browserLabel,
+  movableTabs = [],
+  portalsLabel,
   entering = false,
   livePortals,
   runningAgents,
@@ -158,6 +283,7 @@ export function SidePanelHost({
   portals,
   agents,
   threads,
+  slack,
   pinnedThreads,
 }: SidePanelHostProps) {
   const dropHover = useSyncExternalStore(
@@ -165,7 +291,61 @@ export function SidePanelHost({
     () => getSidePanelState().dropHover,
     () => false,
   );
+  // Only a column of the window has a row to attach to; from 920px down the
+  // panel floats over the conversation and keeps its pill tabs.
+  const attached = usePanelIsColumn() && !isPhone;
+  const [drag, setDrag] = useState<TabDrag | null>(null);
+  // The click that ends a drag is not a select.
+  const dragged = useRef(false);
   if (hidden) return null;
+
+  const movable = (tab: SidePanelPage): tab is SidePanelDockable =>
+    !!onMoveToMain && movableTabs.some((other) => other === tab);
+
+  /** Press on a movable tab: past the slop it follows the pointer as a
+   *  ghost, and letting go over the main pane moves it there. */
+  const startDrag = (tab: SidePanelDockable, event: React.PointerEvent) => {
+    if (isPhone || event.button !== 0 || event.pointerType === "touch") return;
+    if (
+      event.target instanceof Element &&
+      event.target.closest("[data-panel-tab-close]")
+    )
+      return;
+    const box = event.currentTarget.getBoundingClientRect();
+    const panel = event.currentTarget.closest(`.${PANEL_SHELL_HOOK}`);
+    const start = { x: event.clientX, y: event.clientY };
+    let over = false;
+    let moving = false;
+    const finish = (drop: boolean) => {
+      setDrag(null);
+      setSidePanelMainDropHover(false);
+      if (!moving) return;
+      dragged.current = true;
+      setTimeout(() => {
+        dragged.current = false;
+      }, 0);
+      if (drop && over) onMoveToMain?.(tab);
+    };
+    trackPointerDrag({
+      move: (move) => {
+        const dx = move.clientX - start.x;
+        const dy = move.clientY - start.y;
+        if (!moving && Math.hypot(dx, dy) < DRAG_SLOP) return;
+        moving = true;
+        over = overMainPane(move.clientX, move.clientY, panel);
+        setSidePanelMainDropHover(over);
+        setDrag({
+          tab,
+          left: box.left + dx,
+          top: box.top + dy,
+          width: box.width,
+          height: box.height,
+        });
+      },
+      end: () => finish(true),
+      cancel: () => finish(false),
+    });
+  };
 
   const shown = tabs.filter((tab) => availableTabs.includes(tab));
   // A selected tab this session cannot show (a Review tab over a session
@@ -173,140 +353,204 @@ export function SidePanelHost({
   const current: SidePanelPage =
     page === "new" || shown.includes(page) ? page : (shown[0] ?? "new");
   const label = (tab: SidePanelTab) =>
-    tab === "browser" && browserLabel ? browserLabel : TAB_LABELS[tab];
+    tab === "portals" && portalsLabel ? portalsLabel : TAB_LABELS[tab];
   const select = (next: SidePanelPage) => {
     if (next === "terminal") onTerminalMount();
     onPageChange(next);
   };
   const count = (tab: SidePanelTab) =>
-    tab === "portals" && livePortals > 0 ? (
-      <span className="shrink-0 tabular-nums text-faint @max-[380px]:hidden">
-        {livePortals}
-      </span>
+    // Named after the app it shows, the tab needs no count beside it.
+    tab === "portals" && livePortals > 0 && !portalsLabel ? (
+      <span {...stylex.props(styles.count, styles.faint)}>{livePortals}</span>
     ) : tab === "agents" && runningAgents > 0 ? (
-      <span className="shrink-0 tabular-nums text-yellow @max-[380px]:hidden">
+      <span {...stylex.props(styles.count, styles.running)}>
         {runningAgents}
       </span>
     ) : null;
 
   const strip = (
-    <div className={PANEL_TABS} role="tablist" aria-label="Side panel">
-      <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto [scrollbar-width:none]">
-        {shown.map((tab) => {
+    <div
+      className={PANEL_TABS}
+      role="tablist"
+      aria-label="Side panel"
+      data-panel-tabs
+    >
+      <div
+        {...stylex.props(
+          styles.tabs,
+          attached && tabStyles.scrollAttached,
+          attached && styles.tabsAttached,
+        )}
+      >
+        {shown.map((tab, index) => {
           const active = current === tab;
           const name = label(tab);
+          // Changes is the overview the panel opens on, and a coordinator's
+          // Threads tab is the work: neither closes.
+          const closable =
+            tab !== "changes" && !(tab === "threads" && pinnedThreads);
+          const canMove = movable(tab);
           return (
-            <ContextMenu.Root key={tab}>
+            <ContextMenu.Root key={tab} disabled={!closable && !canMove}>
               <ContextMenu.Trigger
                 render={
-                  <div
-                    className={cn(
-                      PANEL_TAB,
-                      "group/ptab",
-                      active && PANEL_TAB_ACTIVE,
-                    )}
+                  <PanelTab
+                    active={active}
+                    attached={attached}
+                    lead={index === 0}
+                    xstyle={drag?.tab === tab ? styles.tabDragged : undefined}
+                    onPointerDown={
+                      canMove ? (event) => startDrag(tab, event) : undefined
+                    }
                   />
                 }
               >
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
+                <TabSelect
+                  selected={active}
                   className={PANEL_TAB_SELECT}
-                  onClick={() => select(tab)}
+                  onClick={() => {
+                    if (!dragged.current) select(tab);
+                  }}
                   title={name}
                 >
                   {tabIcon(tab)}
-                  <span className="truncate @max-[380px]:hidden">{name}</span>
-                  {count(tab)}
-                </button>
-                {/* A coordinator's Threads tab stays: it is the work. */}
-                {!(tab === "threads" && pinnedThreads) && (
-                  <button
-                    type="button"
-                    className={cn(
-                      PANEL_TAB_CLOSE,
-                      active && PANEL_TAB_CLOSE_ACTIVE,
+                  <span
+                    {...stylex.props(
+                      // An attached tab keeps its word in a narrow panel, as
+                      // the main strip's do.
+                      attached ? styles.tabNameAttached : styles.tabName,
                     )}
-                    aria-label={`Close ${name}`}
-                    onClick={() => onCloseTab(tab)}
                   >
-                    <IconX size={13} dense aria-hidden="true" />
-                  </button>
+                    {name}
+                  </span>
+                  {count(tab)}
+                </TabSelect>
+                {closable && (
+                  // Shown on hover, like the main strip's close, and keeping
+                  // its slot otherwise so tabs do not shift under the
+                  // pointer. Always shown on the open tab and on touch.
+                  <span
+                    data-panel-tab-close
+                    {...stylex.props(
+                      styles.close,
+                      !active && styles.closeHidden,
+                    )}
+                  >
+                    <Button
+                      variant="ghost"
+                      size="xs"
+                      icon={<IconX size={14} dense aria-hidden="true" />}
+                      aria-label={`Close ${name}`}
+                      onClick={() => onCloseTab(tab)}
+                    />
+                  </span>
                 )}
               </ContextMenu.Trigger>
-              <ContextMenu.Popup className="min-w-[220px]" finalFocus={false}>
-                {onMoveToMain && isDockable(tab) && (
-                  <ContextMenu.Item onClick={() => onMoveToMain(tab)}>
+              <ContextMenu.Popup finalFocus={false}>
+                {canMove && (
+                  <ContextMenu.Item onClick={() => onMoveToMain?.(tab)}>
                     <IconExpand size={20} className={MENU_ICON} />
-                    <span className="grow">Move to main tabs</span>
+                    <MenuLabel>{moveLabel(tab)}</MenuLabel>
                   </ContextMenu.Item>
                 )}
-                <ContextMenu.Item onClick={() => onCloseTab(tab)}>
-                  <IconX size={20} className={MENU_ICON} />
-                  <span className="grow">Close tab</span>
-                </ContextMenu.Item>
+                {closable && (
+                  <ContextMenu.Item onClick={() => onCloseTab(tab)}>
+                    <IconX size={20} className={MENU_ICON} />
+                    <MenuLabel>Close tab</MenuLabel>
+                  </ContextMenu.Item>
+                )}
               </ContextMenu.Popup>
             </ContextMenu.Root>
           );
         })}
         {current === "new" && (
-          <div className={cn(PANEL_TAB, PANEL_TAB_ACTIVE)}>
-            <span role="tab" aria-selected className={PANEL_TAB_SELECT}>
-              <IconPlus size={ICON} className="shrink-0" />
-              <span className="truncate @max-[380px]:hidden">New tab</span>
+          <PanelTab active attached={attached} lead={shown.length === 0}>
+            <span
+              role="tab"
+              aria-selected
+              // Laid out like TabSelect: the + beside the word, centred.
+              className={cn(sx(styles.newTabSelect), PANEL_TAB_SELECT)}
+            >
+              <IconPlus size={ICON} {...stylex.props(styles.tabIcon)} />
+              <span
+                {...stylex.props(
+                  attached ? styles.tabNameAttached : styles.tabName,
+                )}
+              >
+                New tab
+              </span>
             </span>
-          </div>
+          </PanelTab>
         )}
         {current !== "new" && (
           <Tooltip label="New tab">
-            <button
-              type="button"
-              className={cn(
-                PANEL_TAB,
-                "shrink-0 px-1.5 @max-[380px]:flex-none",
-              )}
+            <Button
+              variant="ghost"
+              size="sm"
+              icon={<IconPlus size={ICON} />}
               aria-label="New tab"
+              // Centred on the row's line with the tab labels, as the main
+              // strip's + is.
+              xstyle={
+                attached
+                  ? [tabStyles.controlPlace, tabStyles.controlAttached]
+                  : undefined
+              }
               onClick={() => select("new")}
-            >
-              <IconPlus size={ICON} />
-            </button>
+            />
           </Tooltip>
         )}
       </div>
-      {onMoveToMain && current !== "new" && isDockable(current) && (
-        <Tooltip label="Move to main tabs">
-          <button
-            type="button"
-            className={cn(PANEL_TAB, "shrink-0 px-1.5 @max-[380px]:flex-none")}
-            aria-label="Move to main tabs"
-            onClick={() => onMoveToMain(current)}
-          >
-            <IconExpand size={ICON} />
-          </button>
+      {movable(current) && (
+        <Tooltip label={moveLabel(current)}>
+          <Button
+            variant="ghost"
+            size="sm"
+            icon={<IconExpand size={ICON} />}
+            aria-label={moveLabel(current)}
+            onClick={() => onMoveToMain?.(current)}
+          />
         </Tooltip>
       )}
       {/* The header's toggle moves here while the panel is open, so it keeps
           its top-right spot instead of riding the main area's edge. */}
-      <SidePanelToggle inPanel onClick={() => onOpenChange(false)} />
+      {onShowAsCard && current === "changes" && (
+        <Tooltip label="Show as card">
+          <Button
+            variant="ghost"
+            size="md"
+            icon={<IconCollapse size={22} />}
+            aria-label="Show as card"
+            onClick={onShowAsCard}
+          />
+        </Tooltip>
+      )}
+      <SidePanelToggle
+        inPanel
+        onClick={() => (onClose ? onClose() : onOpenChange(false))}
+      />
     </div>
   );
 
   const newTabPage = (
-    <div className="px-3 pt-4">
-      <div className="px-3 pb-2 text-label font-semibold text-faint">Open</div>
+    <div {...stylex.props(styles.newTab)}>
+      <div {...stylex.props(styles.newTabTitle)}>Open</div>
       <div className={PANEL_NEW_ROWS}>
         {availableTabs.map((tab) => (
-          <button
+          <ListRow
             key={tab}
-            type="button"
-            className={PANEL_NEW_ROW}
+            variant="bare"
+            {...stepRow(
+              styles.plainRow,
+              stepRowStyles.center,
+              styles.newTabRow,
+            )}
             onClick={() => select(tab)}
           >
-            <span className="text-dim">{tabIcon(tab)}</span>
-            <span className="grow truncate">{label(tab)}</span>
+            <span {...stylex.props(styles.dim)}>{tabIcon(tab)}</span>
+            <MenuLabel>{label(tab)}</MenuLabel>
             {count(tab)}
-          </button>
+          </ListRow>
         ))}
       </div>
     </div>
@@ -315,52 +559,83 @@ export function SidePanelHost({
   const region = (
     <>
       {!isPhone && available && open && (
-        <div className={PANEL_OVERLAY} onClick={() => onOpenChange(false)} />
+        <>
+          <div className={PANEL_OVERLAY} onClick={() => onOpenChange(false)} />
+          <PanelGap
+            squareTopLeft={attached && current === shown[0]}
+            onResizeStart={current !== "new" ? onResizeStart : undefined}
+          />
+        </>
       )}
       {!isPhone && available && open ? (
         <div
           className={cn(PANEL_SHELL, entering && PANEL_ENTER)}
           style={current === "new" ? NEW_TAB_STYLE : style}
         >
-          {current !== "new" && resizeHandle}
+          {current !== "new" && (
+            <PanelEdgeHandle onResizeStart={onResizeStart} />
+          )}
           {dropHover && (
             <div className={PANEL_DROP_PREVIEW} aria-hidden="true" />
           )}
           {strip}
+          {drag &&
+            createPortal(
+              <div
+                {...stylex.props(styles.ghost)}
+                style={{
+                  left: drag.left,
+                  top: drag.top,
+                  width: drag.width,
+                  height: drag.height,
+                }}
+                aria-hidden="true"
+              >
+                {tabIcon(drag.tab)}
+                <span {...stylex.props(styles.tabNameAttached)}>
+                  {label(drag.tab)}
+                </span>
+              </div>,
+              document.body,
+            )}
           <div
-            className={cn(
-              PANEL_BODY,
-              // Review and Browser bring their own scrollers and toolbars.
-              (current === "review" || current === "browser") &&
-                "flex flex-col overflow-hidden",
+            {...stylex.props(
+              styles.body,
+              // Review, Browser and Portals bring their own scrollers and
+              // toolbars.
+              (current === "review" ||
+                current === "browser" ||
+                current === "portals" ||
+                current === "slack") &&
+                styles.bodyClipped,
             )}
           >
             {current === "new"
               ? newTabPage
               : current === "threads"
                 ? threads
-                : current === "changes"
-                  ? changes
-                  : current === "review"
-                    ? review
-                    : current === "browser"
-                      ? browser
-                      : current === "portals"
-                        ? portals
-                        : current === "agents"
-                          ? agents
-                          : null}
+                : current === "slack"
+                  ? slack
+                  : current === "changes"
+                    ? changes
+                    : current === "review"
+                      ? review
+                      : current === "browser"
+                        ? browser
+                        : current === "portals"
+                          ? portals
+                          : current === "agents"
+                            ? agents
+                            : null}
             {/* Keep terminals mounted while switching panel tabs so their PTYs
                 survive. Closing the panel or its Terminal tab ends them. */}
             {hasWorkspace && terminalMounted && tabs.includes("terminal") && (
               <div
-                className={
-                  current === "terminal"
-                    ? "flex h-full min-h-0 flex-col"
-                    : "hidden"
-                }
+                {...stylex.props(
+                  current === "terminal" ? styles.terminal : styles.hidden,
+                )}
               >
-                <div className="min-h-0 flex-1">
+                <div {...stylex.props(styles.terminalBody)}>
                   <ShellPanel
                     sessionId={sessionId}
                     visible={current === "terminal"}
@@ -376,3 +651,137 @@ export function SidePanelHost({
 
   return portalTarget ? createPortal(region, portalTarget) : region;
 }
+
+const styles = stylex.create({
+  tabIcon: { flexShrink: 0 },
+  /** The tab left behind while its ghost follows the pointer. */
+  tabDragged: { opacity: opacity.disabled },
+  /** The dragged tab, over everything, where the pointer holds it. */
+  ghost: {
+    pointerEvents: "none",
+    position: "fixed",
+    zIndex: layer.dragGhost,
+    display: "flex",
+    alignItems: "center",
+    gap: space.s6,
+    paddingInline: space.s10,
+    borderRadius: radius.control,
+    ["cornerShape"]: corner.squircle,
+    backgroundColor: color.panel,
+    boxShadow: shadow.ringMd,
+    fontSize: text.label,
+    fontWeight: weight.medium,
+    color: color.fg,
+    cursor: "grabbing",
+  },
+  count: {
+    flexShrink: 0,
+    fontVariantNumeric: "tabular-nums",
+    display: { default: null, [sidePanelQuery.narrow]: "none" },
+  },
+  faint: { color: color.faint },
+  running: { color: color.yellow },
+  dim: { color: color.dim },
+  tabs: {
+    display: "flex",
+    minWidth: 0,
+    flex: 1,
+    alignItems: "center",
+    gap: space.s4,
+    overflowX: "auto",
+    scrollbarWidth: "none",
+  },
+  tabName: {
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+    display: { default: null, [sidePanelQuery.narrow]: "none" },
+  },
+  tabNameAttached: {
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+  },
+  /** Added to the scroll for attached tabs: from the tab's top to the row's
+   *  bottom line, so the open tab reaches it, starting on the panel's left
+   *  edge (the strip's own inset taken back). The open tab and its flares
+   *  fill with `--bg`, which here is the panel's page. */
+  tabsAttached: {
+    alignSelf: "stretch",
+    gap: space.s2,
+    marginInlineStart: `calc(-1 * ${space.s8})`,
+    paddingTop: "var(--tab-top)",
+    "--tab-top": tabScale.top,
+    "--bg": color.panelSurface,
+  },
+  /** Unlike the main strip's, these give way in a narrow panel (its new-tab
+   *  page is 320px), truncating their labels rather than scrolling the open
+   *  tab out of sight. */
+  tabAttachedShrink: { minWidth: 0, flexShrink: 1 },
+  /** The first tab stands on the panel's left edge: no flare before it. */
+  tabAttachedLead: { "::before": { display: "none" } },
+  newTabSelect: {
+    display: "flex",
+    minWidth: 0,
+    alignItems: "center",
+    gap: space.s6,
+  },
+  // Shown on hover, like the main strip's close, and keeping its slot
+  // otherwise so tabs do not shift under the pointer. Always shown on the
+  // open tab and on touch.
+  close: {
+    marginInlineEnd: `-${space.s4}`,
+    display: "inline-flex",
+    flexShrink: 0,
+    opacity: 1,
+    transitionProperty: "opacity",
+    transitionTimingFunction: motion.ease,
+    transitionDuration: motion.micro,
+  },
+  closeHidden: {
+    // ui-audit-keep: a tab's close button shows on hover, as browser tabs do; the active tab always shows it.
+    opacity: {
+      default: 0,
+      [stylex.when.ancestor(":hover", sidePanelTabMarker)]: {
+        default: 0,
+        [media.hover]: 1,
+      },
+      ":has(:focus-visible)": 1,
+      [media.touch]: 1,
+    },
+  },
+  newTab: { paddingInline: space.s12, paddingTop: space.s16 },
+  newTabTitle: {
+    paddingInline: space.s12,
+    paddingBottom: space.s8,
+    fontSize: text.label,
+    fontWeight: weight.strong,
+    color: color.faint,
+  },
+  /** ListRow's plain look, which the step row family composes on. */
+  plainRow: {
+    gap: space.s10,
+    borderRadius: radius.md,
+    paddingInline: space.s8,
+    paddingBlock: space.s6,
+    minHeight: { default: null, [media.phone]: controlHeight.touch },
+  },
+  newTabRow: { fontSize: text.label, color: color.fg },
+  // PANEL_BODY's scroller, here so the clipped form below replaces its
+  // overflow in the same call.
+  body: { isolation: "isolate", minHeight: 0, flex: 1, overflowY: "auto" },
+  bodyClipped: {
+    display: "flex",
+    flexDirection: "column",
+    overflowX: "hidden",
+    overflowY: "hidden",
+  },
+  terminal: {
+    display: "flex",
+    height: "100%",
+    minHeight: 0,
+    flexDirection: "column",
+  },
+  hidden: { display: "none" },
+  terminalBody: { minHeight: 0, flex: 1 },
+});

@@ -1,3 +1,10 @@
+import { ControlScaleScope } from "../ui/control-scale-scope";
+import { chromeGlyph } from "../ui/control-scale";
+import * as stylex from "@stylexjs/stylex";
+import { color, geometry, media, space } from "../ui/tokens.stylex";
+import { workspacePane } from "../lib/workspace.stylex";
+import { FullPageFileDropOverlay } from "./FullPageFileDropOverlay";
+import type { TabStripPlacement } from "../lib/split-tabs";
 import { AGENT_NAME } from "../lib/brand";
 import {
   workspaceBranchList,
@@ -13,7 +20,6 @@ import React, {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
-import { motion } from "motion/react";
 import type {
   UnifiedSession,
   Workspace,
@@ -42,7 +48,6 @@ import { useIsPhone } from "../hooks/useIsPhone";
 import { useSidePanel } from "../hooks/useSidePanel";
 import {
   IconArchive,
-  IconArrowUpToLine,
   IconChevronLeft,
   IconChevronRight,
   IconDotsHorizontal,
@@ -54,7 +59,7 @@ import {
 } from "./icons";
 import { Button } from "../ui/button";
 import { useConfirm } from "../ui/confirm";
-import { Menu, MENU_ICON } from "../ui/menu";
+import { Menu, MENU_ICON, MenuLabel, MenuSubmenuArrow } from "../ui/menu";
 import { CopyCheck, useCopy } from "../ui/copy";
 import { toast } from "../ui/toast";
 import { Tooltip } from "../ui/tooltip";
@@ -62,25 +67,22 @@ import { SidePanelToggle } from "./session/SidePanelToggle";
 import { OverflowFadeText } from "../ui/overflow-fade-text";
 import { cn } from "../ui/cn";
 import {
+  HEADER_NAME,
+  HEADER_NAME_EDITABLE,
+  headerTitle,
+} from "../ui/header-title";
+import { Input } from "../ui/input";
+import {
   PhoneTopBarAction,
   TopBar,
   TopBarActions,
   TopBarLeading,
 } from "../ui/top-bar";
+import { PANEL_SHELL_HOOK, sessionPanel } from "../lib/session-panel-classes";
+import { sx } from "../ui/sx";
 import {
-  PANEL_BODY,
-  PANEL_TABS,
-  PANEL_OVERLAY,
-  PANEL_ENTER,
-  PANEL_SHELL,
-} from "../lib/session-panel-classes";
-import {
-  VIEWER_BRANCH,
-  VIEWER_BRANCH_EDITABLE,
-  VIEWER_BRANCH_RENAME,
   VIEWER_HEADER,
   VIEWER_HEADER_ACTIONS,
-  VIEWER_OVERFLOW,
   VIEWER_TITLE,
 } from "../lib/session-viewer-classes";
 import {
@@ -109,13 +111,18 @@ import {
   resolveNewSessionModel,
 } from "../lib/default-model-pref";
 import { InlineAlert } from "../ui/state";
-import { duration, ease } from "../ui/motion";
 import { mainSession } from "../lib/landing-session";
 import { sessionCarriesPr } from "../lib/session-prs";
+import { useRoomAfterResize } from "../lib/shell-resize";
 import type { NewTabMorphOrigin } from "../lib/session-tabs-types";
 import { ArchivedSessionItems } from "./ArchivedSessionItems";
+import { PanelEdgeHandle, PanelGap } from "./session/PanelGap";
 import { RenameDialog } from "./RenameDialog";
-import { WS_SUMMARY_ROOM_W } from "../lib/workspace-summary-open";
+import {
+  contentWidth,
+  workspaceSummaryRoomElement,
+  WS_SUMMARY_ROOM_W,
+} from "../lib/workspace-summary-open";
 
 interface Props {
   workspace: Workspace;
@@ -147,7 +154,7 @@ interface Props {
   focusPr?: PrFocus & { workspaceId?: string };
   /** Whether the workspace has a real choice of tabs. A lone Review pane keeps
    *  the strip hidden and moves its + into the header, like a lone Chat. */
-  tabStripVisible: boolean;
+  tabStripVisible: TabStripPlacement;
   /** Start a sibling session from the header when the lone-tab strip is hidden. */
   onNewSession?: (origin?: NewTabMorphOrigin) => void;
   /** The app's top-bar slot. The header row portals in here, the same slot and
@@ -170,17 +177,94 @@ interface Props {
   rightPanelEl?: HTMLElement | null;
 }
 
-/**
- * Top clearance for a view-tab pane on a phone. Unlike the transcript, these
- * panes don't self-pad for the fixed header + docked tab bar, so their own top
- * chrome (the PR header rows, the ticket title) hid underneath it. Their inner
- * scrollers then clip cleanly at the opaque bar's bottom edge.
- * `--strip-clearance` is only set when the docked bar is shown; the
- * `--pane-header-h` term covers the floating pills when it isn't. Desktop has
- * neither, which is why this is phone-only.
- */
-const VIEW_MAIN =
-  "phone:pt-[calc(var(--pane-header-h)+var(--strip-clearance,0px))]";
+/** Over the pane's top-row tabs, the header's own title steps aside. */
+const BESIDE_TABS = ":is([data-pane-top-row-tabs] ~ * *)";
+
+const styles = stylex.create({
+  tabsEnd: { justifyContent: "flex-end" },
+  repo: {
+    display: { default: "flex", [BESIDE_TABS]: "none" },
+    minWidth: 0,
+    flexShrink: 0,
+    alignItems: "center",
+    gap: space.s6,
+  },
+  crumbChevron: {
+    marginInline: `-${space.s4}`,
+    flexShrink: 0,
+    color: color.faint,
+  },
+  hiddenBesideTabs: { display: { default: null, [BESIDE_TABS]: "none" } },
+  branchSelect: { maxWidth: workspacePane.branchSelectMaxWidth },
+  newTab: { flex: "none" },
+  startError: { marginTop: space.s8, paddingInline: space.s16 },
+  /**
+   * A pane below the phone's floating header pills. Session-less workspace
+   * panes don't self-pad for the fixed header + docked tab bar, so their own
+   * top chrome hid underneath it. `--strip-clearance` is only set when the
+   * docked bar is shown; the `--pane-header-h` term covers the floating
+   * pills when it isn't. Desktop has neither, which is why this is
+   * phone-only.
+   */
+  viewMain: {
+    paddingTop: { default: null, [media.phone]: geometry.belowPaneHeader },
+  },
+  viewMainNoStrip: {
+    paddingTop: { default: null, [media.phone]: geometry.headerSafeTop },
+  },
+  review: { height: "100%", minHeight: 0, backgroundColor: color.page },
+  column: {
+    display: "flex",
+    flexDirection: "column",
+    height: "100%",
+    minHeight: 0,
+  },
+  infoBody: {
+    paddingInline: space.s4,
+  },
+  repoName: {
+    maxWidth: workspacePane.repoMaxWidth,
+    translate: workspacePane.repoNudge,
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+  },
+  reviewActions: {
+    marginLeft: `-${space.s4}`,
+    display: "flex",
+    flex: "none",
+    alignItems: "center",
+    gap: space.s2,
+  },
+  reviewActionSlot: {
+    display: "contents",
+  },
+  withPanel: {
+    display: "flex",
+    height: "100%",
+    minHeight: 0,
+  },
+  main: {
+    minHeight: 0,
+    minWidth: 0,
+    flex: 1,
+  },
+  homeScroll: {
+    minHeight: 0,
+    flex: 1,
+    overflowY: "auto",
+  },
+  home: {
+    marginInline: "auto",
+    width: "100%",
+    maxWidth: geometry.pageNarrow,
+    flexShrink: 0,
+    paddingInline: space.s20,
+    paddingBottom: space.s20,
+  },
+  /** The ⋯ menu's anchor. */
+  overflow: { position: "relative", display: "inline-flex" },
+});
 
 /**
  * The session-less workspace container: what a /workspace/<id> route renders when
@@ -311,6 +395,10 @@ export function WorkspacePane({
   }, [prompt, parksServerDraft, pushServerDraft]);
   const [starting, setStarting] = useState(false);
   const [startError, setStartError] = useState<string | null>(null);
+  // Try again resends what the failed start sent, pasted text included.
+  const lastStartOpts = useRef<{ pastedTexts?: string[] } | undefined>(
+    undefined,
+  );
   const startingRef = useRef(false);
   const startTimer = useRef<ReturnType<typeof setTimeout> | undefined>(
     undefined,
@@ -333,6 +421,11 @@ export function WorkspacePane({
   const [defaultModel, setDefaultModel] = useState("");
   const [model, setModel] = useState(""); // "" = default
   const isPhone = useIsPhone();
+  // On desktop Review is a tab in the window row, which keeps a
+  // session tab's trailing controls: the workspace's actions are on its
+  // sidebar row, the strip's + starts a session, and the side panel button
+  // opens the summary's rows, so none of them repeat in the bar.
+  const reviewInNewRow = !isPhone && tab === "review";
   const sidePanel = useSidePanel(`workspace:${workspace.id}`);
   // Review gets a quiet first paint without changing the browser-wide panel
   // preference. If someone opens it here, keep that choice while this pane stays
@@ -551,6 +644,7 @@ export function WorkspacePane({
   function handleStart(_text: string, opts?: { pastedTexts?: string[] }) {
     const q = prompt.trim();
     const pastedTexts = opts?.pastedTexts ?? [];
+    lastStartOpts.current = opts;
     if (
       (!q &&
         images.length === 0 &&
@@ -569,9 +663,7 @@ export function WorkspacePane({
       if (!startingRef.current) return;
       startingRef.current = false;
       setStarting(false);
-      setStartError(
-        `${AGENT_NAME} didn't respond. Check your connection and try again.`,
-      );
+      setStartError(`${AGENT_NAME} didn't respond.`);
     }, 15_000);
     // PR-backed workspaces keep their existing branch. A parked draft with a
     // repo starts in Code on a fresh branch, matching the New session palette
@@ -617,19 +709,29 @@ export function WorkspacePane({
   // beside it holds.
   const infoPanel = !isPhone && panelOpen && (
     <>
-      <div className={PANEL_OVERLAY} onClick={() => setPanelOpen(false)} />
+      <div
+        {...stylex.props(sessionPanel.overlay)}
+        onClick={() => setPanelOpen(false)}
+      />
+      <PanelGap onResizeStart={sidePanel.onResizeStart} />
       <aside
-        className={cn(PANEL_SHELL, sidePanel.entering && PANEL_ENTER)}
+        {...sx(
+          [sessionPanel.shell, sidePanel.entering && sessionPanel.enter],
+          PANEL_SHELL_HOOK,
+        )}
         style={sidePanel.style}
       >
-        {sidePanel.resizeHandle}
+        <PanelEdgeHandle onResizeStart={sidePanel.onResizeStart} />
         {/* The header's toggle moves here while the panel is open, so it
             keeps its top-right spot instead of riding the main area's edge. */}
-        <div className={cn(PANEL_TABS, "justify-end")}>
+        <div
+          {...stylex.props(sessionPanel.tabs, styles.tabsEnd)}
+          data-panel-tabs
+        >
           <SidePanelToggle inPanel onClick={() => setPanelOpen(false)} />
         </div>
-        <div className={PANEL_BODY}>
-          <div className="px-1">
+        <div {...stylex.props(sessionPanel.body)}>
+          <div {...stylex.props(styles.infoBody)}>
             <WorkspaceInfo
               sessionId={anchorSession?.id || ""}
               workspaceId={workspace.id}
@@ -657,23 +759,21 @@ export function WorkspacePane({
   const headerActionsRef = useRef<HTMLDivElement>(null);
   const [reviewSessionActionTarget, setReviewSessionActionTarget] =
     useState<HTMLDivElement | null>(null);
-  const [headerW, setHeaderW] = useState(0);
+  const [paneW, setPaneW] = useState(0);
   useLayoutEffect(() => {
-    const el = headerRef.current;
-    if (!el) return;
-    const box = getComputedStyle(el);
-    setHeaderW(
-      el.clientWidth -
-        parseFloat(box.paddingLeft) -
-        parseFloat(box.paddingRight),
-    );
+    const header = headerRef.current;
+    if (!header) return;
+    const el = workspaceSummaryRoomElement(header);
+    setPaneW(contentWidth(el));
     const observer = new ResizeObserver(([entry]) => {
-      setHeaderW(entry.contentRect.width);
+      setPaneW(entry.contentRect.width);
     });
     observer.observe(el);
     return () => observer.disconnect();
   }, [topbarEl]);
-  const reviewSummaryHasRoom = headerW === 0 || headerW >= WS_SUMMARY_ROOM_W;
+  const reviewSummaryHasRoom = useRoomAfterResize(
+    paneW === 0 || paneW >= WS_SUMMARY_ROOM_W,
+  );
 
   function commitWorkspaceRename() {
     const name = renameDraft?.trim();
@@ -687,7 +787,7 @@ export function WorkspacePane({
   // the foreground tab changes from a session to a workspace-wide pane.
   const workspaceMenu = (
     <Menu.Root open={overflowOpen} onOpenChange={setOverflowOpen}>
-      <div className={VIEWER_OVERFLOW}>
+      <div {...stylex.props(styles.overflow)}>
         <Menu.Trigger
           render={
             <Button
@@ -696,24 +796,14 @@ export function WorkspacePane({
               icon={<IconDotsHorizontal size={22} />}
             />
           }
-          className={cn(
-            "[corner-shape:squircle]",
-            isPhone &&
-              "size-11 min-h-11 rounded-control border-transparent text-dim shadow-none [corner-shape:squircle]",
-            overflowOpen && "bg-hover text-fg",
-          )}
           title="More actions"
           aria-label="More actions"
         />
-        <Menu.Popup
-          align={isPhone ? "end" : "start"}
-          sideOffset={6}
-          className="min-w-[240px] max-w-[min(300px,calc(100vw-24px))]"
-        >
+        <Menu.Popup align={isPhone ? "end" : "start"} sideOffset={6}>
           {onRenameWorkspace && (
             <Menu.Item onClick={() => setRenameDraft(workspace.name)}>
               <IconPencil size={20} className={MENU_ICON} />
-              <span className="grow">Rename workspace</span>
+              <MenuLabel>Rename workspace</MenuLabel>
             </Menu.Item>
           )}
           <Menu.Item onClick={() => workspaceCopy.copy(window.location.href)}>
@@ -723,16 +813,16 @@ export function WorkspacePane({
               size={20}
               className={MENU_ICON}
             />
-            <span className="grow">
+            <MenuLabel>
               {workspaceCopy.copied ? "Copied" : "Share workspace"}
-            </span>
+            </MenuLabel>
           </Menu.Item>
           {isPhone && onNewSession && (
             <>
               <Menu.Separator />
               <Menu.Item onClick={() => onNewSession()}>
                 <IconPlus size={20} className={MENU_ICON} />
-                <span className="grow">New session in workspace</span>
+                <MenuLabel>New session in workspace</MenuLabel>
               </Menu.Item>
             </>
           )}
@@ -740,10 +830,10 @@ export function WorkspacePane({
             <Menu.SubmenuRoot>
               <Menu.SubmenuTrigger title="Closed sessions in this workspace">
                 <IconHistory size={20} className={MENU_ICON} />
-                <span className="grow">Archived sessions</span>
-                <IconChevronRight size={16} className="text-faint" />
+                <MenuLabel>Archived sessions</MenuLabel>
+                <MenuSubmenuArrow />
               </Menu.SubmenuTrigger>
-              <Menu.Popup className="min-w-[240px] max-w-[320px]">
+              <Menu.Popup>
                 <ArchivedSessionItems
                   sessions={archivedSessions}
                   onSelect={(session) => {
@@ -759,12 +849,12 @@ export function WorkspacePane({
           {onArchiveWorkspace && workspaceSessions.length > 0 && (
             <Menu.Item onClick={onArchiveWorkspace}>
               <IconArchive size={20} className={MENU_ICON} />
-              <span className="grow">Archive workspace</span>
+              <MenuLabel>Archive workspace</MenuLabel>
             </Menu.Item>
           )}
           {onDeleteWorkspace && (
             <Menu.Item
-              className="text-red data-[highlighted]:bg-red-soft data-[highlighted]:text-red"
+              tone="danger"
               onClick={() =>
                 confirm({
                   title: `Delete workspace "${workspace.name}"?`,
@@ -778,7 +868,7 @@ export function WorkspacePane({
               }
             >
               <IconTrash size={20} />
-              <span className="grow">Delete workspace</span>
+              <MenuLabel>Delete workspace</MenuLabel>
             </Menu.Item>
           )}
         </Menu.Popup>
@@ -789,129 +879,141 @@ export function WorkspacePane({
   const showWorkspaceNewSessionAction =
     !tabStripVisible && onNewSession && !(tab === "review" && reviewTarget);
   const header = !isPhone && (
-    <TopBar ref={headerRef} className={VIEWER_HEADER}>
-      <TopBarLeading className={VIEWER_TITLE}>
-        {workspace.repo && (
-          <span className="flex min-w-0 shrink-0 items-center gap-[7px]">
-            <RepoTile name={workspace.repo} />
-            <span className="max-w-[180px] -translate-y-px truncate">
-              {repoLabel(workspace.repo)}
+    // The new layout's 30px row (ui/control-scale), as the session header.
+    <ControlScaleScope scale="header" glyph={chromeGlyph.header}>
+      <TopBar ref={headerRef} className={VIEWER_HEADER}>
+        <TopBarLeading className={VIEWER_TITLE}>
+          {workspace.repo && (
+            <span {...stylex.props(styles.repo)}>
+              <RepoTile name={workspace.repo} />
+              <span {...stylex.props(styles.repoName)}>
+                {repoLabel(workspace.repo)}
+              </span>
             </span>
-          </span>
-        )}
-        {workspace.repo && (
-          <IconChevronRight
-            size={18}
-            className="-mx-1 shrink-0 text-faint"
-            aria-hidden="true"
-          />
-        )}
-        {renameDraft !== null ? (
-          <input
-            className={VIEWER_BRANCH_RENAME}
-            value={renameDraft}
-            autoFocus
-            onChange={(event) => setRenameDraft(event.target.value)}
-            onFocus={(event) => event.target.select()}
-            onBlur={commitWorkspaceRename}
-            onKeyDown={(event) => {
-              if (event.key === "Enter") commitWorkspaceRename();
-              else if (event.key === "Escape") setRenameDraft(null);
-              event.stopPropagation();
-            }}
-          />
-        ) : (
-          <OverflowFadeText
-            className={cn(
-              VIEWER_BRANCH,
-              onRenameWorkspace && VIEWER_BRANCH_EDITABLE,
-            )}
-            title={
-              onRenameWorkspace
-                ? `${workspace.name} · double-click to rename`
-                : workspace.name
-            }
-            onDoubleClick={
-              onRenameWorkspace
-                ? () => setRenameDraft(workspace.name)
-                : undefined
-            }
-          >
-            {workspace.name}
-          </OverflowFadeText>
-        )}
-        <div className="-ml-1 flex flex-none items-center gap-0.5">
-          {workspaceMenu}
-          {tab === "review" && reviewTarget && (
-            <div ref={setReviewSessionActionTarget} className="contents" />
           )}
-          {tab === "review" && !focusedBranch && branchList.length > 1 && (
-            <OptionSelect
-              label="Branch to review"
-              size="sm"
-              className="max-w-[240px]"
-              value={shownBranch ? branchKey(shownBranch) : ""}
-              options={branchList.map((b) => ({
-                value: branchKey(b),
-                label: b.branch,
-              }))}
-              onChange={(key) =>
-                setPickedBranch({ workspaceId: workspace.id, key })
-              }
+          {workspace.repo && (
+            <IconChevronRight
+              size={20}
+              {...stylex.props(styles.crumbChevron, styles.hiddenBesideTabs)}
+              aria-hidden="true"
             />
           )}
-          {showWorkspaceNewSessionAction && (
-            <Tooltip label="New tab in this workspace">
-              <Button
-                variant="ghost"
-                size="md"
-                className="flex-none rounded-control"
-                onClick={(event) => {
-                  const reduceMotion = window.matchMedia(
-                    "(prefers-reduced-motion: reduce)",
-                  ).matches;
-                  const rect =
-                    event.detail > 0 && !reduceMotion
-                      ? event.currentTarget.getBoundingClientRect()
-                      : null;
-                  onNewSession(
-                    rect
-                      ? {
-                          left: rect.left,
-                          top: rect.top,
-                          width: rect.width,
-                          height: rect.height,
-                        }
-                      : undefined,
-                  );
-                }}
-                aria-label="New tab"
-                icon={<IconPlus size={22} />}
-              />
-            </Tooltip>
+          {renameDraft !== null ? (
+            <Input
+              size="inline"
+              xstyle={headerTitle.rename}
+              value={renameDraft}
+              autoFocus
+              onChange={(event) => setRenameDraft(event.target.value)}
+              onFocus={(event) => event.target.select()}
+              onBlur={commitWorkspaceRename}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") commitWorkspaceRename();
+                else if (event.key === "Escape") setRenameDraft(null);
+                event.stopPropagation();
+              }}
+            />
+          ) : (
+            <OverflowFadeText
+              className={cn(
+                onRenameWorkspace ? HEADER_NAME_EDITABLE : HEADER_NAME,
+                stylex.props(styles.hiddenBesideTabs).className,
+              )}
+              title={
+                onRenameWorkspace
+                  ? `${workspace.name} · double-click to rename`
+                  : workspace.name
+              }
+              onDoubleClick={
+                onRenameWorkspace
+                  ? () => setRenameDraft(workspace.name)
+                  : undefined
+              }
+            >
+              {workspace.name}
+            </OverflowFadeText>
           )}
-        </div>
-      </TopBarLeading>
-      <TopBarActions ref={headerActionsRef} className={VIEWER_HEADER_ACTIONS}>
-        {tab === "review" && presentationSession && !panelOpen && (
-          <WorkspaceSummary
-            session={presentationSession}
-            anchor={headerActionsRef}
-            onOpenPanelTab={() => setPanelOpen(true)}
-            onOpenPr={() => setReviewPage("overview")}
-            onOpenStackPr={onOpenPr}
-            onOpenChecks={() => setReviewPage("overview")}
-            onOpenSession={onOpenSession}
-            send={connected && !presentationSession.archived ? send : undefined}
-            tabStripVisible={tabStripVisible}
-            reviewMode
-            forcePopover
-            hasRoom={reviewSummaryHasRoom}
-          />
-        )}
-        {!panelOpen && <SidePanelToggle onClick={() => setPanelOpen(true)} />}
-      </TopBarActions>
-    </TopBar>
+          <div {...stylex.props(styles.reviewActions)}>
+            {!reviewInNewRow && workspaceMenu}
+            {tab === "review" && reviewTarget && !reviewInNewRow && (
+              <div
+                ref={setReviewSessionActionTarget}
+                {...stylex.props(styles.reviewActionSlot)}
+              />
+            )}
+            {tab === "review" && !focusedBranch && branchList.length > 1 && (
+              <OptionSelect
+                label="Branch to review"
+                size="sm"
+                className={stylex.props(styles.branchSelect).className}
+                value={shownBranch ? branchKey(shownBranch) : ""}
+                options={branchList.map((b) => ({
+                  value: branchKey(b),
+                  label: b.branch,
+                }))}
+                onChange={(key) =>
+                  setPickedBranch({ workspaceId: workspace.id, key })
+                }
+              />
+            )}
+            {showWorkspaceNewSessionAction && (
+              <Tooltip label="New tab in this workspace">
+                <Button
+                  variant="ghost"
+                  size="md"
+                  xstyle={styles.newTab}
+                  onClick={(event) => {
+                    const reduceMotion = window.matchMedia(
+                      "(prefers-reduced-motion: reduce)",
+                    ).matches;
+                    const rect =
+                      event.detail > 0 && !reduceMotion
+                        ? event.currentTarget.getBoundingClientRect()
+                        : null;
+                    onNewSession(
+                      rect
+                        ? {
+                            left: rect.left,
+                            top: rect.top,
+                            width: rect.width,
+                            height: rect.height,
+                          }
+                        : undefined,
+                    );
+                  }}
+                  aria-label="New tab"
+                  icon={<IconPlus size={22} />}
+                />
+              </Tooltip>
+            )}
+          </div>
+        </TopBarLeading>
+        <TopBarActions ref={headerActionsRef} className={VIEWER_HEADER_ACTIONS}>
+          {tab === "review" &&
+            presentationSession &&
+            !panelOpen &&
+            !reviewInNewRow && (
+              <WorkspaceSummary
+                session={presentationSession}
+                anchor={headerActionsRef}
+                onOpenPanelTab={() => setPanelOpen(true)}
+                onOpenPr={() => setReviewPage("overview")}
+                onOpenStackPr={onOpenPr}
+                onOpenChecks={() => setReviewPage("overview")}
+                onOpenSession={onOpenSession}
+                send={
+                  connected && !presentationSession.archived ? send : undefined
+                }
+                tabStripVisible={tabStripVisible}
+                reviewMode
+                forcePopover
+                hasRoom={reviewSummaryHasRoom}
+              />
+            )}
+          {!panelOpen && <SidePanelToggle onClick={() => setPanelOpen(true)} />}
+        </TopBarActions>
+      </TopBar>
+    </ControlScaleScope>
   );
 
   // Everything on this pane — the PR body, review comments, the info panel —
@@ -924,8 +1026,8 @@ export function WorkspacePane({
       {isPhone && headerActionsEl
         ? createPortal(workspaceMenu, headerActionsEl)
         : null}
-      <div className="flex h-full min-h-0">
-        <div className="flex-1 min-w-0 min-h-0">{main}</div>
+      <div {...stylex.props(styles.withPanel)}>
+        <div {...stylex.props(styles.main)}>{main}</div>
       </div>
       {rightPanelEl && infoPanel ? createPortal(infoPanel, rightPanelEl) : null}
       {isPhone && (
@@ -944,12 +1046,10 @@ export function WorkspacePane({
   if (tab === "review" && reviewTarget) {
     return withPanel(
       <div
-        className={cn(
-          VIEW_MAIN,
-          "h-full min-h-0 bg-surface",
-          isPhone &&
-            !tabStripVisible &&
-            "phone:pt-[env(safe-area-inset-top,0px)]",
+        {...stylex.props(
+          styles.viewMain,
+          styles.review,
+          isPhone && !tabStripVisible && styles.viewMainNoStrip,
         )}
       >
         <PrPanel
@@ -991,7 +1091,7 @@ export function WorkspacePane({
 
   if (tab === "conversation" && workspace.plainThreadId) {
     return withPanel(
-      <div className={`${VIEW_MAIN} flex flex-col h-full min-h-0`}>
+      <div {...stylex.props(styles.viewMain, styles.column)}>
         <ConversationPane
           threadId={workspace.plainThreadId}
           onOpenSession={onOpenSession}
@@ -1007,7 +1107,7 @@ export function WorkspacePane({
   const webPanel = webRef ? refWebPanel(webRef) : null;
   if (tab === "video" && webPanel) {
     return withPanel(
-      <div className={`${VIEW_MAIN} flex flex-col h-full min-h-0`}>
+      <div {...stylex.props(styles.viewMain, styles.column)}>
         {webPanel.component === "slack-channel" ? (
           <SlackChannelPane channelId={webPanel.refId} />
         ) : (
@@ -1028,34 +1128,10 @@ export function WorkspacePane({
   // it doesn't narrate that there are no sessions yet, and the header row and
   // info panel already say which workspace it belongs to.
   return withPanel(
-    <div className={`${VIEW_MAIN} flex flex-col h-full min-h-0`}>
-      {fileDragActive &&
-        createPortal(
-          <>
-            <motion.div
-              className="pointer-events-none fixed inset-0 z-[12000] flex flex-col items-center justify-center bg-[color-mix(in_srgb,var(--bg-panel)_68%,transparent)] px-6 text-center"
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              transition={{ type: "tween", duration: duration.base, ease }}
-              aria-hidden="true"
-              data-file-drop-overlay
-            >
-              <IconArrowUpToLine size={40} className="text-fg" />
-              <div className="mt-4 text-title font-semibold text-fg">
-                Add files
-              </div>
-              <div className="mt-1 text-label text-dim">
-                Drop here to attach them to your message.
-              </div>
-            </motion.div>
-            <span className="sr-only" role="status">
-              Drop files to attach
-            </span>
-          </>,
-          document.body,
-        )}
-      <div className="flex-1 min-h-0 overflow-y-auto" />
-      <div className="w-full max-w-[760px] mx-auto px-5 pb-5 shrink-0">
+    <div {...stylex.props(styles.viewMain, styles.column)}>
+      <FullPageFileDropOverlay active={fileDragActive} />
+      <div {...stylex.props(styles.homeScroll)} />
+      <div {...stylex.props(styles.home)}>
         <Composer
           value={prompt}
           onChange={setPrompt}
@@ -1089,7 +1165,14 @@ export function WorkspacePane({
           }}
         />
         {startError && (
-          <InlineAlert className="mt-2.5">{startError}</InlineAlert>
+          <InlineAlert
+            appearance="plain"
+            xstyle={styles.startError}
+            onRetry={() => handleStart(prompt, lastStartOpts.current)}
+            onDismiss={() => setStartError(null)}
+          >
+            {startError}
+          </InlineAlert>
         )}
       </div>
     </div>,

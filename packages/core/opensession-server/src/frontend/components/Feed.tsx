@@ -1,5 +1,20 @@
+import * as stylex from "@stylexjs/stylex";
+import {
+  color,
+  controlHeight,
+  corner,
+  geometry,
+  leading,
+  media,
+  motion,
+  radius,
+  space,
+  text,
+  weight,
+} from "../ui/tokens.stylex";
+import { feedScale } from "../lib/pages.stylex";
+import { focusStyles } from "../ui/focus-styles";
 import { useEffect, useState } from "react";
-import { createPortal } from "react-dom";
 import type { UnifiedSession } from "../lib/types";
 import {
   fetchRecentCommits,
@@ -14,13 +29,17 @@ import {
   dateGroup,
   personLabel,
 } from "../lib/pr-rows";
-import { buildFeedRows, type FeedOwner, type FeedRow } from "../lib/feed-rows";
 import {
-  PR_FEED_GROUP_LABEL,
-  PR_FEED_ROW,
-  PR_LIST,
-} from "../lib/pr-list-classes";
+  buildFeedRows,
+  clusterFeedRows,
+  feedOwnerName,
+  type FeedCluster,
+  type FeedRow,
+} from "../lib/feed-rows";
+import { FEED_DAY_LABEL, PR_LIST } from "../lib/pr-list-classes";
+import { feedItemMarker } from "../ui/markers.stylex";
 import { RepoTile, repoLabel } from "./RepoTile";
+import { Page } from "../ui/page";
 import { useCurrentUser } from "./UserPicker";
 import { usePeople } from "../lib/people";
 import { UserAvatar } from "./UserAvatar";
@@ -28,10 +47,16 @@ import { presenceState, StatusDot, useTeamPresence } from "./TeamPresence";
 import { EmptyState, InlineAlert, ListSkeleton } from "../ui/state";
 import { Button } from "../ui/button";
 import { Menu } from "../ui/menu";
-import { cn } from "../ui/cn";
-import { IconFeed, IconRepo, IconRobot } from "./icons";
-import { PEOPLE_SECTION_LABEL } from "../lib/people-classes";
+import {
+  IconFeed,
+  IconGitCommit,
+  IconGitMerge,
+  IconMessage,
+  IconRepo,
+  IconRobot,
+} from "./icons";
 import { errorMessage } from "../lib/error-message";
+import { ListRow } from "../ui/list-row";
 
 /**
  * What the team has been shipping.
@@ -55,8 +80,6 @@ interface Props {
   sessions: UnifiedSession[];
   /** Who's viewing what right now (global presence), for the face dots. */
   teamViewing?: Array<{ user: string; sessionId: string }>;
-  /** The app-level title bar's actions slot. */
-  headerActionsEl?: HTMLElement | null;
   /** By id, not by row: most of what the feed can open is archived, and an
    *  archived session is not in `sessions`. */
   onSelect: (sessionId: string) => void;
@@ -78,35 +101,68 @@ const RENDER_CEILING = 1500;
 /** Everyone, or one person. */
 type Scope = { kind: "everyone" } | { kind: "person"; key: string };
 
+/** How many of a cluster's titles show before "Show N more". A day of docs
+ *  syncs from one automation would otherwise be the whole page. */
+const CLUSTER_PREVIEW = 4;
+
 /**
- * The owner of a row, in the same 24px slot whoever they are. A teammate wears
- * their face; an automation wears a glyph in the avatar's own shape, so the
- * column reads as one column of owners rather than faces and something else.
- *
- * The repo is not here. It rode this corner for a while, which put a second
- * picture on the one mark the column exists to carry, and the repo already has
- * a place of its own beside its name on the line below.
+ * Who shipped a cluster, in a 24px slot beside their name. A teammate wears
+ * their face; an automation a bare faint glyph, so the faces are what the eye
+ * lands on. Older work that recorded no author wears its repo's tile.
  */
-function FeedOwnerMark({ owner }: { owner: FeedOwner }) {
-  if (owner.person) {
-    return <UserAvatar name={owner.label} size={24} title={owner.label} />;
-  }
+function FeedClusterLead({ cluster }: { cluster: FeedCluster }) {
+  const owner = cluster.owner;
   return (
-    <span
-      className="flex size-[24px] shrink-0 items-center justify-center rounded-avatar bg-active text-dim shadow-[var(--avatar-edge)]"
-      title={owner.label}
-    >
-      <IconRobot size={14} />
+    <span {...stylex.props(styles.lead)} aria-hidden>
+      {owner?.person ? (
+        <UserAvatar name={owner.label} size={24} edge={false} />
+      ) : owner ? (
+        <IconRobot size={20} />
+      ) : (
+        <RepoTile name={cluster.repo} size={22} />
+      )}
     </span>
   );
 }
 
-export function Feed({
-  sessions,
-  teamViewing,
-  headerActionsEl,
-  onSelect,
-}: Props) {
+/**
+ * How much a change moved, as the app writes a diffstat everywhere else:
+ * "+N −M" in the diff colours, at the size of the time above it. A side that
+ * moved no lines is left off rather than written as a zero.
+ */
+function FeedSize({
+  additions = 0,
+  deletions = 0,
+}: {
+  additions?: number;
+  deletions?: number;
+}) {
+  if (!additions && !deletions) return null;
+  return (
+    <span
+      {...stylex.props(styles.feedSizeRow)}
+      aria-label={[
+        additions ? `${additions} lines added` : "",
+        deletions ? `${deletions} removed` : "",
+      ]
+        .filter(Boolean)
+        .join(", ")}
+    >
+      {!!additions && (
+        <span aria-hidden {...stylex.props(styles.feedSizeText)}>
+          +{compactDiff(additions)}
+        </span>
+      )}
+      {!!deletions && (
+        <span aria-hidden {...stylex.props(styles.feedSizeText2)}>
+          −{compactDiff(deletions)}
+        </span>
+      )}
+    </span>
+  );
+}
+
+export function Feed({ sessions, teamViewing, onSelect }: Props) {
   const currentUser = useCurrentUser();
   const team = useTeamPresence({ sessions, teamViewing, currentUser });
   const people = usePeople();
@@ -116,6 +172,10 @@ export function Feed({
   // the page's own filter and touches nothing else, because a repo is not
   // something the sidebar can be turned to.
   const [repo, setRepo] = useState("all");
+  // Clusters opened past their first few titles, by cluster key.
+  const [openClusters, setOpenClusters] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
 
   // You first, then the team in the order `useTeamPresence` already sorted
   // them: working, then online, then whoever moved most recently.
@@ -260,23 +320,23 @@ export function Feed({
   const canWiden = !!nextStep && (hasOlder || scoped.length > shipped.length);
 
   const scopeName = scope.kind === "person" ? personLabel(scope.key) : null;
+  const showRepoMarks = repo === "all" && repoOptions.length > 1;
   const visibleMembers = showAllMembers ? chips : chips.slice(0, 5);
   const hiddenMemberCount = chips.length - visibleMembers.length;
   const renderMemberPicker = () => (
-    <div
-      className="flex shrink-0 items-center gap-px"
-      aria-label="Filter feed by person"
-    >
+    <div {...stylex.props(styles.feedRow)} aria-label="Filter feed by person">
       {visibleMembers.map((member) => {
         const selected = scope.kind === "person" && scope.key === member.key;
         return (
-          <button
+          <ListRow
+            variant="bare"
             key={member.key}
             type="button"
-            className={cn(
-              "focus-ring flex min-h-8 shrink-0 items-center gap-1 rounded-md p-1 text-supporting font-medium text-fg transition-[background-color,color,scale] duration-[var(--dur-micro)] ease-[var(--ease)] hover:bg-hover active:scale-[0.96] phone:min-h-11 motion-reduce:transform-none",
-              selected && "bg-selected pr-1.5 font-semibold hover:bg-pressed",
-            )}
+            xstyle={[
+              focusStyles.ring,
+              styles.member,
+              selected && styles.memberSelected,
+            ]}
             onClick={() =>
               pick(
                 selected
@@ -289,41 +349,37 @@ export function Feed({
               selected ? "Show everyone" : `Show ${member.person.name}`
             }
           >
-            <span className="relative flex">
+            <span {...stylex.props(styles.feedRow2)}>
               <UserAvatar name={member.person.name} size={24} edge={false} />
               <StatusDot
                 state={presenceState(member)}
                 ring="var(--bg-surface)"
-                size={7}
               />
             </span>
             <span
               aria-hidden={!selected}
-              className={cn(
-                "grid min-w-0 transition-[grid-template-columns,opacity] duration-[var(--dur)] ease-[var(--ease)] motion-reduce:transition-none",
-                selected
-                  ? "grid-cols-[1fr] opacity-100"
-                  : "grid-cols-[0fr] opacity-0",
+              {...stylex.props(
+                styles.memberName,
+                selected ? styles.memberNameShown : styles.memberNameHidden,
               )}
             >
-              <span className="min-w-0 max-w-24 overflow-hidden whitespace-nowrap">
+              <span {...stylex.props(styles.feedText)}>
                 {member.isYou ? "You" : personLabel(member.key)}
               </span>
             </span>
-          </button>
+          </ListRow>
         );
       })}
       {hiddenMemberCount > 0 && (
-        <button
+        <ListRow
+          variant="bare"
           type="button"
-          className="focus-ring flex min-h-8 shrink-0 items-center justify-center rounded-md p-1 hover:bg-hover phone:min-h-11"
+          xstyle={[focusStyles.ring, styles.more]}
           onClick={() => setShowAllMembers(true)}
           aria-label={`Show ${hiddenMemberCount} more people`}
         >
-          <span className="flex size-6 items-center justify-center rounded-md bg-active text-supporting font-semibold text-dim">
-            +{hiddenMemberCount}
-          </span>
-        </button>
+          <span {...stylex.props(styles.feedRow3)}>+{hiddenMemberCount}</span>
+        </ListRow>
       )}
     </div>
   );
@@ -333,32 +389,31 @@ export function Feed({
         render={
           <Button
             variant="ghost"
-            size="sm"
-            icon={<IconRepo size={18} />}
+            icon={<IconRepo size={20} />}
             caret
-            className="shrink-0 phone:min-h-11"
+            xstyle={styles.noShrink}
           >
-            <span className="max-w-[150px] truncate">
+            <span {...stylex.props(styles.feedText2)}>
               {repo === "all" ? "In all repos" : `In ${repoLabel(repo)}`}
             </span>
           </Button>
         }
       />
-      <Menu.Popup align={align} className="min-w-[200px]">
+      <Menu.Popup align={align}>
         <Menu.RadioGroup
           value={repo}
           onValueChange={(value) => setRepo(String(value))}
         >
           <Menu.RadioItem value="all" closeOnClick>
             {/* Sized to the tiles below so every label shares one edge. */}
-            <span className="size-[18px] shrink-0" />
-            <span className="min-w-0 flex-1 truncate">All repos</span>
+            <span {...stylex.props(styles.feedIcon)} />
+            <span {...stylex.props(styles.feedText3)}>All repos</span>
             <Menu.Check on={repo === "all"} />
           </Menu.RadioItem>
           {repoOptions.map((name) => (
             <Menu.RadioItem key={name} value={name} closeOnClick>
               <RepoTile name={name} size={18} />
-              <span className="min-w-0 flex-1 truncate">{repoLabel(name)}</span>
+              <span {...stylex.props(styles.feedText3)}>{repoLabel(name)}</span>
               <Menu.Check on={repo === name} />
             </Menu.RadioItem>
           ))}
@@ -374,204 +429,511 @@ export function Feed({
     dayGroups.length === 0 && (widening || personPrsLoading);
 
   return (
-    <div className="flex min-h-0 w-full flex-1 flex-col bg-surface">
-      {headerActionsEl &&
-        (repoOptions.length > 1 || team.length > 0) &&
-        createPortal(
-          <div className="flex min-w-0 items-center gap-1 phone:hidden">
+    <Page
+      title="Feed"
+      controls={
+        repoOptions.length > 1 || team.length > 0 ? (
+          <div {...stylex.props(styles.controls)}>
             {repoOptions.length > 1 && renderRepoPicker("end")}
             {team.length > 0 && renderMemberPicker()}
-          </div>,
-          headerActionsEl,
-        )}
-      <div data-page-scroll className="min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto w-full max-w-[920px] px-6 pb-15 pt-6 phone:px-4 phone:pb-12 phone:pt-[calc(var(--header-h)+18px)]">
-          {(repoOptions.length > 1 || team.length > 0) && (
-            <div className="mb-5 hidden min-w-0 items-center gap-1 overflow-x-auto phone:flex [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-              {repoOptions.length > 1 && renderRepoPicker("start")}
-              {team.length > 0 && renderMemberPicker()}
-            </div>
-          )}
-          {recentPrsError && (
-            <InlineAlert
-              className="mb-3"
-              onDismiss={() => setRecentPrsError(null)}
+          </div>
+        ) : undefined
+      }
+    >
+      {recentPrsError && (
+        <InlineAlert
+          xstyle={styles.alert}
+          onDismiss={() => setRecentPrsError(null)}
+        >
+          {recentPrsError}
+        </InlineAlert>
+      )}
+      {commitsError && (
+        <InlineAlert
+          xstyle={styles.alert}
+          onDismiss={() => setCommitsError(null)}
+        >
+          {commitsError}
+        </InlineAlert>
+      )}
+      {personPrsError && (
+        <InlineAlert
+          xstyle={styles.alert}
+          onDismiss={() => setPersonPrsError(null)}
+        >
+          {personPrsError}
+        </InlineAlert>
+      )}
+      {feedLoading ? (
+        <ListSkeleton
+          variant="bare"
+          rows={6}
+          label="Loading feed"
+          className={PR_LIST}
+          rowClassName={stylex.props(styles.skeletonRow).className}
+        />
+      ) : recentPrs.length === 0 && commits.length === 0 ? (
+        <EmptyState
+          placement="page"
+          icon={<IconFeed size={22} />}
+          title="Nothing yet"
+        >
+          Work shows up here as the team ships it.
+        </EmptyState>
+      ) : (
+        <>
+          {/* No "Shipped" heading over the list. The page is already
+						    called Feed and everything on it has shipped, so the day is
+						    the first heading, and a picked teammate is named by their
+						    own chip in the filter row rather than by a title. */}
+          {filteredFeedLoading ? (
+            <ListSkeleton
+              variant="bare"
+              rows={6}
+              label="Loading feed"
+              className={PR_LIST}
+              rowClassName={stylex.props(styles.skeletonRow).className}
+            />
+          ) : dayGroups.length === 0 ? (
+            // A picked teammate or repo with nothing shipped is an answer,
+            // so the sentence names the filter that emptied it. Both are
+            // on screen, so a sentence that names neither reads as "there
+            // is nothing", which is the one thing it does not mean.
+            <EmptyState
+              // Narrowed to a person or repo, nothing shipped is an
+              // answer to the filter rather than an empty page.
+              placement={
+                EMPTY_PLACEMENT[
+                  scopeName || repo !== "all" ? "narrowed" : "all"
+                ]
+              }
+              icon={<IconFeed size={22} />}
+              title="Nothing shipped yet"
             >
-              {recentPrsError}
-            </InlineAlert>
-          )}
-          {commitsError && (
-            <InlineAlert
-              className="mb-3"
-              onDismiss={() => setCommitsError(null)}
-            >
-              {commitsError}
-            </InlineAlert>
-          )}
-          {personPrsError && (
-            <InlineAlert
-              className="mb-3"
-              onDismiss={() => setPersonPrsError(null)}
-            >
-              {personPrsError}
-            </InlineAlert>
-          )}
-          {feedLoading ? (
-            <>
-              <div className="mb-2 flex min-h-[30px] items-center">
-                <h3 className={cn(PEOPLE_SECTION_LABEL, "mb-0")}>Shipped</h3>
-              </div>
-              <ListSkeleton
-                variant="bare"
-                rows={6}
-                label="Loading feed"
-                className={PR_LIST}
-                rowClassName="py-[18px]"
-              />
-            </>
-          ) : recentPrs.length === 0 && commits.length === 0 ? (
-            <EmptyState icon={<IconFeed size={22} />} title="Nothing yet">
-              Work shows up here as the team ships it.
+              {scopeName && repo !== "all"
+                ? `${scopeName} hasn't shipped anything in ${repoLabel(repo)} recently.`
+                : scopeName
+                  ? `${scopeName} hasn't shipped anything recently.`
+                  : repo !== "all"
+                    ? `Nothing has shipped in ${repoLabel(repo)} recently.`
+                    : "Merged pull requests and commits show up here."}
             </EmptyState>
-          ) : (
-            <>
-              <div className="mb-2 flex min-h-[30px] items-center">
-                <h3 className={cn(PEOPLE_SECTION_LABEL, "mb-0")}>
-                  {scopeName ? `${scopeName} shipped` : "Shipped"}
-                </h3>
-              </div>
-              {filteredFeedLoading ? (
-                <ListSkeleton
-                  variant="bare"
-                  rows={6}
-                  label="Loading feed"
-                  className={PR_LIST}
-                  rowClassName="py-[18px]"
-                />
-              ) : dayGroups.length === 0 ? (
-                // A picked teammate or repo with nothing shipped is an answer,
-                // so the header stays and the sentence names the filter that
-                // emptied it. Both are on screen, so a sentence that names
-                // neither reads as "there is nothing", which is the one thing
-                // it does not mean.
-                <EmptyState title="Nothing shipped yet">
-                  {scopeName && repo !== "all"
-                    ? `${scopeName} hasn't shipped anything in ${repoLabel(repo)} recently.`
-                    : scopeName
-                      ? `${scopeName} hasn't shipped anything recently.`
-                      : repo !== "all"
-                        ? `Nothing has shipped in ${repoLabel(repo)} recently.`
-                        : "Merged pull requests and commits show up here."}
-                </EmptyState>
-              ) : null}
-              <div className={PR_LIST}>
-                {dayGroups.map(([label, rows]) => (
-                  <div key={label} className="mb-5">
-                    <h4 className={PR_FEED_GROUP_LABEL}>
-                      {label}
-                      <span className="font-medium">{rows.length}</span>
-                    </h4>
-                    <div>
-                      {rows.map((row) => (
-                        <button
-                          key={row.key}
-                          className={PR_FEED_ROW}
-                          onClick={() =>
-                            row.sessionId
-                              ? onSelect(row.sessionId)
-                              : row.url &&
-                                window.open(row.url, "_blank", "noopener")
-                          }
-                          title={[
-                            repoLabel(row.repo),
-                            row.ref,
-                            row.owner && !row.owner.person
-                              ? row.owner.label
-                              : "",
-                          ]
-                            .filter(Boolean)
-                            .join(" · ")}
-                        >
-                          {/* Who shipped it. An automation is an owner too, so
-												    it gets the column rather than the repo standing in
-												    for a name. The bare tile is left for the older work
-												    that recorded no author at all. */}
-                          {row.owner ? (
-                            <FeedOwnerMark owner={row.owner} />
-                          ) : (
-                            <RepoTile name={row.repo} size={24} />
+          ) : null}
+          <div className={PR_LIST}>
+            {dayGroups.map(([label, rows]) => (
+              <section
+                key={label}
+                {...stylex.props(styles.feedBox2)}
+                aria-label={label}
+              >
+                <h4 className={FEED_DAY_LABEL}>{label}</h4>
+                {/* Who, once, over what they shipped. Each title is its own
+                    line with nothing else on it; the reference and size
+                    show on hover, and the repo sits by the name only while
+                    the feed mixes repos. */}
+                {clusterFeedRows(rows, showRepoMarks).map((cluster) => {
+                  const open = openClusters.has(cluster.key);
+                  const shown =
+                    open || cluster.rows.length <= CLUSTER_PREVIEW + 1
+                      ? cluster.rows
+                      : cluster.rows.slice(0, CLUSTER_PREVIEW);
+                  const hidden = cluster.rows.length - shown.length;
+                  return (
+                    <div key={cluster.key} {...stylex.props(styles.cluster)}>
+                      <FeedClusterLead cluster={cluster} />
+                      <div {...stylex.props(styles.clusterBody)}>
+                        <div {...stylex.props(styles.clusterHead)}>
+                          <span {...stylex.props(styles.owner)}>
+                            {cluster.owner
+                              ? feedOwnerName(cluster.owner)
+                              : repoLabel(cluster.repo)}
+                          </span>
+                          {showRepoMarks && cluster.owner && (
+                            <span {...stylex.props(styles.repo)}>
+                              {repoLabel(cluster.repo)}
+                            </span>
                           )}
-                          {/* One line. The repo rides in front of the title as
-												    its mark alone: it used to be a tile and its own name
-												    on a second line, which spent a whole row restating
-												    what the picture already said and made the feed twice
-												    as tall as it needed to be. The name is in the row's
-												    tooltip and in the repo filter above. */}
-                          <span className="flex min-w-0 items-baseline gap-2">
-                            <RepoTile
-                              name={row.repo}
-                              size={16}
-                              className="self-center"
-                            />
-                            <span className="truncate text-item-title font-medium leading-[1.3] text-fg">
+                          <time
+                            dateTime={new Date(
+                              cluster.rows[0]!.shippedAt,
+                            ).toISOString()}
+                            {...stylex.props(styles.age)}
+                          >
+                            {compactAge(cluster.rows[0]!.shippedAt)}
+                          </time>
+                        </div>
+                        {shown.map((row) => (
+                          <ListRow
+                            variant="bare"
+                            key={row.key}
+                            className={
+                              stylex.props(
+                                styles.item,
+                                focusStyles.ring,
+                                feedItemMarker,
+                              ).className
+                            }
+                            onClick={() =>
+                              row.sessionId
+                                ? onSelect(row.sessionId)
+                                : row.url &&
+                                  window.open(row.url, "_blank", "noopener")
+                            }
+                          >
+                            {/* While the feed mixes repos, the repo's tile;
+                                else what the entry opens, as the session and
+                                PR chips say it: the session's conversation
+                                when there is one, else the merge or commit.
+                                An ownerless cluster already leads with the
+                                tile, so its entries keep the glyph. */}
+                            <span
+                              {...stylex.props(styles.itemGlyph)}
+                              aria-hidden
+                            >
+                              {showRepoMarks && cluster.owner ? (
+                                <RepoTile name={row.repo} size={20} />
+                              ) : row.sessionId ? (
+                                <IconMessage size={20} />
+                              ) : row.kind === "pr" ? (
+                                <IconGitMerge size={20} />
+                              ) : (
+                                <IconGitCommit size={20} />
+                              )}
+                            </span>
+                            <span {...stylex.props(styles.itemTitle)}>
                               {row.title}
                             </span>
-                            {row.ref && (
-                              <span className="shrink-0 text-meta tabular-nums text-faint">
-                                {row.ref}
-                              </span>
-                            )}
-                            {/* Which automation shipped it is on the mark's own
-													    tooltip and on the row's. It used to sit here, but
-													    an owner name is as long as someone made it, and a
-													    third run of text truncating mid-word between the
-													    title and the diff read as damage rather than as a
-													    field. The glyph still says "not a person". */}
-                          </span>
-                          {/* A side that moved no lines is left off rather than
-												    written as a zero: every commit carries both counts. */}
-                          <span className="justify-self-end text-meta tabular-nums phone:hidden">
-                            {!!row.additions && (
-                              <span className="text-green">
-                                +{compactDiff(row.additions)}
-                              </span>
-                            )}
-                            {!!row.deletions && (
-                              <span className="ml-2 text-red">
-                                −{compactDiff(row.deletions)}
-                              </span>
-                            )}
-                          </span>
-                          <span className="justify-self-end text-meta tabular-nums text-faint">
-                            {compactAge(row.shippedAt)}
-                          </span>
-                        </button>
-                      ))}
+                            <span {...stylex.props(styles.itemAside)}>
+                              <FeedSize
+                                additions={row.additions}
+                                deletions={row.deletions}
+                              />
+                              {row.ref && <span>{row.ref}</span>}
+                            </span>
+                          </ListRow>
+                        ))}
+                        {hidden > 0 && (
+                          <ListRow
+                            variant="bare"
+                            className={
+                              stylex.props(styles.more2, focusStyles.ring)
+                                .className
+                            }
+                            onClick={() =>
+                              setOpenClusters((current) =>
+                                new Set(current).add(cluster.key),
+                              )
+                            }
+                          >
+                            Show {hidden} more
+                          </ListRow>
+                        )}
+                      </div>
                     </div>
-                  </div>
-                ))}
-              </div>
-              {/* The end of the window, not the end of the work: the feed
+                  );
+                })}
+              </section>
+            ))}
+          </div>
+          {/* The end of the window, not the end of the work: the feed
 						    reaches back a few days by default so the first page stays
 						    cheap, and this walks it out. It goes when the server says
 						    it holds nothing older, so the last page ends in the list
 						    rather than in a button that would do nothing. */}
-              {canWiden && (
-                <div className="mt-1 flex justify-center">
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => nextStep && setDays(nextStep)}
-                    disabled={widening}
-                  >
-                    {widening ? "Loading…" : "Show more"}
-                  </Button>
-                </div>
-              )}
-            </>
+          {canWiden && (
+            <div {...stylex.props(styles.feedRow5)}>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => nextStep && setDays(nextStep)}
+                disabled={widening}
+              >
+                {widening ? "Loading…" : "Show more"}
+              </Button>
+            </div>
           )}
-        </div>
-      </div>
-    </div>
+        </>
+      )}
+    </Page>
   );
 }
+
+/** A filtered-out feed is an answer in the page; an empty one is the page. */
+const EMPTY_PLACEMENT = { narrowed: "block", all: "page" } as const;
+
+const styles = stylex.create({
+  // Longhands, so they outrank the ghost row's own block padding.
+  skeletonRow: { paddingTop: space.s16, paddingBottom: space.s16 },
+  member: {
+    display: "flex",
+    minHeight: {
+      default: controlHeight.md,
+      [media.phone]: controlHeight.touch,
+    },
+    flexShrink: 0,
+    alignItems: "center",
+    gap: space.s4,
+    borderRadius: radius.md,
+    ["cornerShape"]: corner.squircle,
+    padding: space.s4,
+    fontSize: text.label,
+    fontWeight: weight.medium,
+    color: color.fg,
+    transitionProperty: "background-color, color, scale",
+    transitionTimingFunction: motion.ease,
+    transitionDuration: motion.micro,
+    backgroundColor: {
+      default: null,
+      ":hover": { default: null, [media.hover]: color.hover },
+    },
+    scale: { default: null, ":active": motion.pressScale },
+  },
+  memberSelected: {
+    backgroundColor: {
+      default: color.selected,
+      ":hover": { default: null, [media.hover]: color.pressed },
+    },
+    paddingRight: space.s6,
+    fontWeight: weight.strong,
+  },
+  // The selected person's name opens beside their face.
+  memberName: {
+    display: "grid",
+    minWidth: 0,
+    transitionProperty: {
+      default: "grid-template-columns, opacity",
+      [media.reducedMotion]: "none",
+    },
+    transitionTimingFunction: motion.ease,
+    transitionDuration: motion.standard,
+  },
+  memberNameShown: { gridTemplateColumns: "1fr", opacity: 1 },
+  memberNameHidden: { gridTemplateColumns: "0fr", opacity: 0 },
+  more: {
+    display: "flex",
+    minHeight: {
+      default: controlHeight.md,
+      [media.phone]: controlHeight.touch,
+    },
+    flexShrink: 0,
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: radius.md,
+    ["cornerShape"]: corner.squircle,
+    padding: space.s4,
+    backgroundColor: {
+      default: null,
+      ":hover": { default: null, [media.hover]: color.hover },
+    },
+  },
+  noShrink: { flexShrink: 0 },
+  alert: { marginBottom: space.s12 },
+  controls: {
+    marginInlineStart: "auto",
+    display: "flex",
+    minWidth: 0,
+    alignItems: "center",
+    gap: space.s4,
+  },
+  feedSizeRow: {
+    display: "flex",
+    gap: space.s6,
+  },
+  feedSizeText: {
+    color: "var(--diff-add)",
+  },
+  feedSizeText2: {
+    color: "var(--diff-del)",
+  },
+  feedRow: {
+    display: "flex",
+    flexShrink: 0,
+    alignItems: "center",
+    gap: geometry.hairline,
+  },
+  feedRow2: {
+    position: "relative",
+    display: "flex",
+  },
+  feedText: {
+    maxWidth: geometry.emptyArtWidth,
+    minWidth: 0,
+    overflow: "hidden",
+    whiteSpace: "nowrap",
+  },
+  feedRow3: {
+    display: "flex",
+    width: space.s24,
+    height: space.s24,
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: radius.md,
+    backgroundColor: color.active,
+    fontSize: text.label,
+    fontWeight: weight.strong,
+    color: color.dim,
+    ["cornerShape"]: corner.squircle,
+  },
+  feedText2: {
+    maxWidth: feedScale.repoMax,
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+  },
+  feedIcon: {
+    width: geometry.countBadgePhone,
+    height: geometry.countBadgePhone,
+    flexShrink: 0,
+  },
+  feedText3: {
+    minWidth: 0,
+    flex: 1,
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+  },
+  feedBox2: {
+    marginBottom: space.s24,
+  },
+  // A cluster: the owner's picture beside their name, their titles under it.
+  cluster: {
+    display: "flex",
+    gap: space.s12,
+    paddingInline: space.s12,
+    paddingBlock: space.s8,
+  },
+  // The picture is 24px, a step under the name line it centres on, so the
+  // names and titles lead rather than the faces.
+  lead: {
+    display: "flex",
+    width: space.s24,
+    height: controlHeight.md,
+    flexShrink: 0,
+    alignItems: "center",
+    justifyContent: "center",
+    color: color.faint,
+  },
+  clusterBody: {
+    display: "flex",
+    minWidth: 0,
+    flex: 1,
+    flexDirection: "column",
+  },
+  clusterHead: {
+    display: "flex",
+    minWidth: 0,
+    height: controlHeight.md,
+    alignItems: "center",
+    gap: space.s8,
+  },
+  owner: {
+    minWidth: 0,
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+    fontSize: text.itemTitle,
+    fontWeight: weight.strong,
+    color: color.fg,
+  },
+  repo: {
+    minWidth: 0,
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+    fontSize: text.label,
+    color: color.faint,
+  },
+  age: {
+    marginInlineStart: "auto",
+    flexShrink: 0,
+    fontSize: text.meta,
+    fontVariantNumeric: "tabular-nums",
+    color: color.faint,
+  },
+  // One title per line. The wash reaches a little past the text on either
+  // side, inside the gap the picture column leaves.
+  item: {
+    display: "flex",
+    width: `calc(100% + ${space.s16})`,
+    minHeight: { default: null, [media.phone]: controlHeight.touch },
+    marginInline: `calc(-1 * ${space.s8})`,
+    alignItems: "center",
+    gap: space.s8,
+    borderRadius: radius.control,
+    ["cornerShape"]: corner.squircle,
+    borderWidth: 0,
+    paddingInline: space.s8,
+    paddingBlock: space.s6,
+    cursor: "pointer",
+    textAlign: "left",
+    backgroundColor: {
+      default: color.transparent,
+      ":hover": { default: color.transparent, [media.hover]: color.hover },
+    },
+    transitionProperty: "background-color",
+    transitionDuration: motion.micro,
+    transitionTimingFunction: motion.ease,
+  },
+  itemGlyph: {
+    display: "flex",
+    flexShrink: 0,
+    color: color.dim,
+  },
+  itemTitle: {
+    display: { default: "block", [media.phone]: "-webkit-box" },
+    minWidth: 0,
+    flex: 1,
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: { default: "nowrap", [media.phone]: "normal" },
+    WebkitLineClamp: { default: null, [media.phone]: 2 },
+    WebkitBoxOrient: { default: null, [media.phone]: "vertical" },
+    fontSize: text.itemTitle,
+    lineHeight: leading.box20,
+    color: color.fg,
+  },
+  // The reference and size: on a pointer, only while the entry is hovered or
+  // focused; a phone leaves them to the PR or session the entry opens.
+  itemAside: {
+    display: { default: "flex", [media.phone]: "none" },
+    flexShrink: 0,
+    alignItems: "center",
+    gap: space.s8,
+    fontSize: text.meta,
+    fontVariantNumeric: "tabular-nums",
+    color: color.faint,
+    // ui-audit-keep: detail, not an action; the entry opens the same either way
+    opacity: {
+      default: 0,
+      [stylex.when.ancestor(":hover", feedItemMarker)]: 1,
+      [stylex.when.ancestor(":focus-visible", feedItemMarker)]: 1,
+    },
+    transitionProperty: "opacity",
+    transitionDuration: motion.micro,
+    transitionTimingFunction: motion.ease,
+  },
+  more2: {
+    display: "flex",
+    width: `calc(100% + ${space.s16})`,
+    minHeight: { default: null, [media.phone]: controlHeight.touch },
+    marginInline: `calc(-1 * ${space.s8})`,
+    alignItems: "center",
+    borderRadius: radius.control,
+    ["cornerShape"]: corner.squircle,
+    borderWidth: 0,
+    paddingInline: space.s8,
+    paddingBlock: space.s6,
+    cursor: "pointer",
+    fontSize: text.label,
+    color: color.dim,
+    backgroundColor: {
+      default: color.transparent,
+      ":hover": { default: color.transparent, [media.hover]: color.hover },
+    },
+  },
+  feedRow5: {
+    marginTop: space.s4,
+    display: "flex",
+    justifyContent: "center",
+  },
+});

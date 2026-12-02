@@ -1,19 +1,35 @@
 import type React from "react";
+import { createPortal } from "react-dom";
 import {
   createContext,
   useContext,
   useEffect,
+  useEffectEvent,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
+import { decorateCodeAnnotations } from "../lib/code-annotations";
 import { attachCodeCopy, decorateCodeBlocks } from "../lib/code-copy";
+import {
+  attachSmartTableCopy,
+  decorateMarkdownTables,
+} from "../lib/markdown-tables";
 import {
   FENCE_UPGRADERS,
   type FenceUpgrader,
   finalizeFenceUpgrades,
 } from "../lib/fence-upgraders";
 import type { MarkdownContext } from "../lib/markdown";
+import { MD } from "../lib/markdown-classes";
+import { observeSingleLine } from "../lib/single-line-bubble";
+import {
+  claimVideoSlots,
+  sameVideoSlots,
+  type VideoSlot,
+} from "../lib/markdown-video-slots";
+import { TranscriptVideo } from "./media/TranscriptVideo";
 import {
   MATH_PLACEHOLDER_MARK,
   upgradeMathPlaceholders,
@@ -61,6 +77,55 @@ export function useMarkdownRepo(): string | undefined {
   return useContext(MarkdownRepoContext);
 }
 
+type OwnPrs = NonNullable<MarkdownContext["ownPrs"]>;
+const NO_OWN_PRS: OwnPrs = [];
+
+/**
+ * The PR a session pane's conversation is about. A mention of it renders as
+ * a plain link rather than a status chip, since this pane already is that
+ * PR's conversation. A session with several PRs keeps every chip.
+ */
+const MarkdownOwnPrsContext = createContext<OwnPrs>(NO_OWN_PRS);
+
+export function MarkdownOwnPrsProvider({
+  prs,
+  children,
+}: {
+  prs: readonly { repo?: string; number?: number }[];
+  children: React.ReactNode;
+}) {
+  // Session objects are rebuilt on every poll; key the value on its content so
+  // a poll that changes nothing keeps every bubble's render context stable.
+  const entries = new Set(
+    prs.flatMap((pr) =>
+      pr.repo && pr.number !== undefined ? [`${pr.repo}#${pr.number}`] : [],
+    ),
+  );
+  const key = entries.size === 1 ? [...entries][0]! : "";
+  const value = useMemo<OwnPrs>(
+    () =>
+      key
+        ? [
+            {
+              repo: key.slice(0, key.lastIndexOf("#")),
+              number: Number(key.slice(key.lastIndexOf("#") + 1)),
+            },
+          ]
+        : NO_OWN_PRS,
+    [key],
+  );
+  return (
+    <MarkdownOwnPrsContext.Provider value={value}>
+      {children}
+    </MarkdownOwnPrsContext.Provider>
+  );
+}
+
+/** The PRs to pass as `renderMarkdown(src, { ownPrs })`. */
+export function useMarkdownOwnPrs(): OwnPrs {
+  return useContext(MarkdownOwnPrsContext);
+}
+
 /**
  * Rendered-markdown container that upgrades ```lang fences after mount:
  * every block kind in the registry (lib/fence-upgraders.ts: mermaid
@@ -75,6 +140,8 @@ export function MarkdownBody({
   className,
   enhance = true,
   markdown,
+  pillWhenSingleLine = false,
+  wrapCode = true,
 }: {
   html: string;
   className?: string;
@@ -85,6 +152,12 @@ export function MarkdownBody({
   /** The context `html` was rendered with, handed to a block that renders
    * markdown of its own (a slide deck) so its links resolve the same way. */
   markdown?: MarkdownContext;
+  /** Mark the body `data-single-line` while it fits on one line, so a
+   *  message bubble can round into a pill (lib/single-line-bubble.ts). */
+  pillWhenSingleLine?: boolean;
+  /** Whether code fences start soft-wrapped. Each block's settings switch
+   *  still toggles it. */
+  wrapCode?: boolean;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   // Read through a ref by the upgrade effect: callers build the context
@@ -109,6 +182,18 @@ export function MarkdownBody({
   // the lazy-upgrade window. Keyed on the element too: a React remount gives
   // a fresh node with pristine fences that must upgrade again.
   const upgradedRef = useRef<{ el: HTMLDivElement; key: string } | null>(null);
+  // The body's videos, each played in the app's player through a portal
+  // (lib/markdown-video-slots.ts). Claimed again whenever the html is
+  // written, by React or by the upgrade pass's reset below.
+  const [videoSlots, setVideoSlots] = useState<VideoSlot[]>([]);
+  const claimVideos = useEffectEvent((el: HTMLElement) => {
+    const next = html.includes("<video") ? claimVideoSlots(el) : [];
+    setVideoSlots((prev) => (sameVideoSlots(prev, next) ? prev : next));
+  });
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (el) claimVideos(el);
+  }, [html]);
   useEffect(() => {
     if (!enhance) return;
     return onThemeChanged(() => setTheme(effectiveTheme()));
@@ -157,6 +242,7 @@ export function MarkdownBody({
       // live view, so it is stopped before the DOM under it disappears.
       finalizeFenceUpgrades(el);
       el.innerHTML = html;
+      claimVideos(el);
       const isAlive = () => alive;
       const fences = Array.from(
         el.querySelectorAll('pre > code[class*="language-"]'),
@@ -217,9 +303,14 @@ export function MarkdownBody({
         tpl.innerHTML = out;
         const shikiPre = tpl.content.firstElementChild;
         if (shikiPre instanceof HTMLElement) {
-          shikiPre.classList.add("md-code");
+          // Shiki's pre and code wear the fence's own look (lib/markdown.ts
+          // gives marked's the same classes).
+          shikiPre.classList.add("md-code", ...MD.pre.split(" "));
+          shikiPre
+            .querySelector(":scope > code")
+            ?.classList.add(...MD.blockCode.split(" "));
           // Shiki writes its theme's editor background inline, which beats
-          // `.markdown pre`'s well: in light that's #ffffff, so a
+          // the fence's well: in light that's #ffffff, so a
           // highlighted fence read as a white card on the page while an
           // un-highlighted one read as sunk. (Dark hid it — #0d1117 against
           // #0c0c10.) The surface is the well's; keep only shiki's ink.
@@ -227,6 +318,7 @@ export function MarkdownBody({
           pre.replaceWith(shikiPre);
         }
       }
+      decorateCodeAnnotations(el);
     })().then(
       () => {
         // A cancelled pass may have skipped replacements (the alive-gated
@@ -258,17 +350,47 @@ export function MarkdownBody({
   useEffect(() => {
     if (!enhance) return;
     const el = ref.current;
-    if (!el || !html.includes("<pre")) return;
-    decorateCodeBlocks(el);
-  }, [enhance, html, theme, visible]);
+    if (!el) return;
+    if (html.includes("<pre")) {
+      decorateCodeBlocks(el, { wrap: wrapCode });
+      decorateCodeAnnotations(el);
+    }
+    if (html.includes("<table")) {
+      decorateMarkdownTables(el);
+    }
+  }, [enhance, html, theme, visible, wrapCode]);
 
   useEffect(() => {
     if (!enhance) return;
     const el = ref.current;
-    return el ? attachCodeCopy(el) : undefined;
+    if (!el) return;
+    const detachCode = attachCodeCopy(el);
+    const detachTable = attachSmartTableCopy(el);
+    return () => {
+      detachCode();
+      detachTable();
+    };
   }, [enhance]);
 
+  useEffect(() => {
+    const el = ref.current;
+    return pillWhenSingleLine && el ? observeSingleLine(el) : undefined;
+  }, [pillWhenSingleLine]);
+
   return (
-    <div ref={ref} className={className} dangerouslySetInnerHTML={innerHtml} />
+    <>
+      <div
+        ref={ref}
+        className={className}
+        dangerouslySetInnerHTML={innerHtml}
+      />
+      {videoSlots.map((slot, i) =>
+        createPortal(
+          <TranscriptVideo src={slot.src} flush={slot.flush} />,
+          slot.host,
+          `${i}:${slot.src}`,
+        ),
+      )}
+    </>
   );
 }

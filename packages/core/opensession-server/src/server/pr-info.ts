@@ -34,6 +34,12 @@ import { githubToken, githubInstallationCredential } from "./github-app";
 import { reviewRequestRemovalSpecs } from "./github-review-requests";
 import { noteGithubGraphqlCall } from "./github-budget";
 import { getPrStack, unmergedLayersBelow } from "./pr-stack";
+import { withProductionDeploy } from "./pr-production-deploy";
+import {
+  blockedOnlyForBot,
+  fetchBranchRules,
+  type PrBranchRules,
+} from "./pr-merge-readiness";
 import type {
   MergeMethod,
   MergePrOptions,
@@ -1398,7 +1404,7 @@ export async function mergePr(
         ).then((r) => ("error" in r ? r : { ...r, landed: true }));
       // Drop cached PR/diff so the UI reflects the change on the next poll.
       cache.delete(cacheKey(repo, branch));
-      if ("error" in result) return result;
+      if ("error" in result) return { error: shortMergeError(result.error) };
       const merged = mode === "now" || mode === "admin" || !!result.landed;
       if (merged) diffCache.delete(cacheKey(repo, branch));
       return {
@@ -1420,6 +1426,30 @@ export function parseAutoMerge(raw: any): PrAutoMerge | null {
     enabledBy: raw.enabledBy?.login || "",
     enabledAt: raw.enabledAt || undefined,
   };
+}
+
+/**
+ * gh's merge refusal, cut down to what a person reads in a status card. gh
+ * writes a paragraph of CLI advice (`--auto`, `--admin`) after the reason;
+ * the UI offers those as buttons, so the advice goes and the common reasons
+ * get one short sentence each.
+ */
+export function shortMergeError(raw: string): string {
+  const text = raw
+    .replace(/^\s*[X✗!]\s+/, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (/base branch policy prohibits the merge/i.test(text))
+    return "Branch protection is blocking the merge.";
+  if (/merge commit cannot be cleanly created/i.test(text))
+    return "The branch has merge conflicts.";
+  if (/not up to date with the base branch/i.test(text))
+    return "The branch is behind its base.";
+  const kept = text
+    .split(/(?<=\.)\s+/)
+    .filter((sentence) => !/`--[a-z-]+`/.test(sentence))
+    .join(" ");
+  return (kept || text).slice(0, 300);
 }
 
 /** The `gh pr merge` argv for one merge request. */
@@ -1618,7 +1648,9 @@ export async function getPrDetails(
   branch: string,
   repo: string = DEFAULT_REPO(),
 ): Promise<PrDetails | null> {
-  return withEmbeddable(await getCachedPrDetails(branch, repo));
+  return withEmbeddable(
+    await withProductionDeploy(await getCachedPrDetails(branch, repo), repo),
+  );
 }
 
 async function getCachedPrDetails(
@@ -1668,7 +1700,7 @@ export async function getPrDetailsFresh(
   const data = await fetchPrDetails(branch, repo);
   cache.set(cacheKey(repo, branch), { data, ts: Date.now() });
   schedulePersist();
-  return withEmbeddable(data);
+  return withEmbeddable(await withProductionDeploy(data, repo));
 }
 
 /** True for "this branch/number has no PR" — a real answer, not a failure. */
@@ -1748,6 +1780,59 @@ function isPermanentPrApiError(msg: string): boolean {
   );
 }
 
+// Base-branch rulesets change rarely, and only a BLOCKED PR needs them.
+const BRANCH_RULES_TTL_MS = 5 * 60_000;
+const branchRulesCache = new Map<
+  string,
+  { at: number; rules: Promise<PrBranchRules | null> }
+>();
+
+function cachedBranchRules(
+  repo: string,
+  branch: string,
+): Promise<PrBranchRules | null> {
+  const key = `${repo}#${branch}`;
+  const hit = branchRulesCache.get(key);
+  if (hit && Date.now() - hit.at < BRANCH_RULES_TTL_MS) return hit.rules;
+  const rules = resolveGithubCredential(serviceGithubCredential, { repo })
+    .then((credential) => fetchBranchRules(repo, branch, credential))
+    .catch(() => null);
+  setBounded(
+    branchRulesCache,
+    key,
+    { at: Date.now(), rules },
+    { maxEntries: 200 },
+  );
+  return rules;
+}
+
+/**
+ * GitHub answers mergeStateStatus for the token asking, and PR details are
+ * read as the bot. A ruleset that keeps the bot from updating the base makes
+ * every PR BLOCKED to it, while the person pressing Merge (whose credential
+ * the merge runs with) can land it. When nothing readable holds the PR, show
+ * the state that person would see.
+ */
+async function mergeStateForPeople(
+  repo: string,
+  data: PrDetails,
+): Promise<string> {
+  if (data.state !== "OPEN" || data.mergeStateStatus !== "BLOCKED")
+    return data.mergeStateStatus;
+  const rules = await cachedBranchRules(repo, data.baseRefName);
+  const blocked = !blockedOnlyForBot({
+    rules,
+    checks: data.checks,
+    reviewDecision: data.reviewDecision,
+    approvals: data.reviewers.filter((r) => r.state === "APPROVED").length,
+  });
+  if (blocked) return data.mergeStateStatus;
+  const settled = data.checks.every((c) =>
+    /^(SUCCESS|NEUTRAL|SKIPPED)$/i.test(c.conclusion || ""),
+  );
+  return settled ? "CLEAN" : "UNSTABLE";
+}
+
 // The App permission set includes Checks: read, so every PR details query asks
 // for the rollup and fails visibly if the installation is misconfigured.
 async function fetchPrDetails(
@@ -1776,7 +1861,7 @@ async function fetchPrDetails(
     let trustCached = true;
     for (let attempt = 1; ; attempt++) {
       const baseFields =
-        "number,title,url,state,isDraft,baseRefName,headRefName,headRefOid,additions,deletions,changedFiles,reviewDecision,author,body,mergeable,mergeStateStatus,autoMergeRequest,comments,commits,files,latestReviews,reviewRequests";
+        "number,title,url,state,isDraft,baseRefName,headRefName,headRefOid,mergeCommit,additions,deletions,changedFiles,reviewDecision,author,body,mergeable,mergeStateStatus,autoMergeRequest,comments,commits,files,latestReviews,reviewRequests";
       const fields = `${baseFields},statusCheckRollup`;
       const queryStarted = Date.now();
       try {
@@ -1826,6 +1911,7 @@ async function fetchPrDetails(
       baseRefName: pr.baseRefName,
       headRefName: pr.headRefName,
       headRefOid: pr.headRefOid,
+      ...(pr.mergeCommit?.oid ? { mergeCommitOid: pr.mergeCommit.oid } : {}),
       additions: pr.additions,
       deletions: pr.deletions,
       changedFiles: pr.changedFiles,
@@ -1882,6 +1968,7 @@ async function fetchPrDetails(
     // second call — paid once per cache miss, and never fatal: getPrStack
     // swallows its own failures and answers null.
     data.stack = await getPrStack(repo, pr.number);
+    data.mergeStateStatus = await mergeStateForPeople(repo, data);
   } catch (e: any) {
     const msg = String(e?.stderr || e?.message || e).slice(0, 300);
     if (!isNoPrError(msg)) {

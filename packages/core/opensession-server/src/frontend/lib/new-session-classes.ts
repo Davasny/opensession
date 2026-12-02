@@ -1,148 +1,246 @@
-import {
-  composerBox,
-  composerSend,
-  composerSendDefault,
-} from "./composer-classes";
-import { paletteIconBtn, palettePill } from "./palette-classes";
+import * as stylex from "@stylexjs/stylex";
+import { newSession } from "./composer.stylex";
 import { isApple } from "./platform";
-import { cn } from "../ui/cn";
+import {
+  color,
+  controlHeight,
+  geometry,
+  media,
+  opacity,
+  radius,
+  space,
+  stroke,
+  text,
+  weight,
+} from "../ui/tokens.stylex";
 
 /* ── Palette chrome ───────────────────────────────────────────────────────
-   Every class is written out in full: Tailwind scans source TEXT, so a name
-   assembled from a variable compiles to nothing. Variants that differ in
-   colour or corner carry a COMPLETE string rather than stacking a second
-   colour utility onto a shared base — two competing colour utilities on one
-   element don't compose, the compiled sheet's order picks the winner.
+   The new-session card's rows, shared by the palette and the inline card.
+   The icon button and the model pill are shared with the composer toolbar,
+   so they live in lib/palette-classes.ts rather than being restated here. */
+export const newSessionStyles = stylex.create({
+  /** The hairline is a cutoff for content passing under the header, so it
+   *  stays transparent until the prompt has actually scrolled beneath it. The
+   *  border itself is always present: switching the colour keeps the height
+   *  steady, where toggling a border would jog the layout by a pixel.
+   *
+   *  Padding is asymmetric for the same reason the footer's is: the top is
+   *  the card's own edge, the bottom only a hairline. On a phone the row is
+   *  the sheet's title bar, inset by `newSession.sheetInset` so its 44px discs sit
+   *  concentric with the sheet's corner.
+   *
+   *  One control wide on a desktop, since the branch moved into the footer's
+   *  overflow menu. On a phone this row IS the sheet's title bar: dismiss on
+   *  the left, the project in the middle, commit on the right. It used to be
+   *  a second row under that bar, and the two rows together pushed the sheet
+   *  taller than the strip a keyboard leaves visible, which cut the bar off
+   *  the top of the screen as soon as an attachment took its own space. */
+  header: {
+    display: "flex",
+    alignItems: "center",
+    gap: space.s8,
+    borderBottomStyle: "solid",
+    borderBottomWidth: stroke.hairline,
+    borderBottomColor: color.transparent,
+    height: { default: null, [media.phone]: "auto" },
+    paddingInline: { default: space.s16, [media.phone]: newSession.sheetInset },
+    paddingTop: { default: space.s16, [media.phone]: newSession.sheetInset },
+    paddingBottom: space.s12,
+  },
+  headerEdge: { borderBottomColor: color.line },
+  /** A pass-through on a desktop, where the picker is the header's one
+   *  control. On a phone it is the middle slot of the title bar: it takes the
+   *  space the two discs leave and centres the title inside it, so the row
+   *  reads as one balanced bar rather than a label pushed against the close
+   *  button. */
+  mobilePicker: {
+    display: { default: "contents", [media.phone]: "flex" },
+    minWidth: { default: null, [media.phone]: 0 },
+    flex: { default: null, [media.phone]: "1 1 0%" },
+    justifyContent: { default: null, [media.phone]: "center" },
+  },
+  /** The palette's title: full ink, where the ghost button's own label is
+   *  dim. */
+  title: {
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+    color: color.fg,
+  },
+  extraRepos: {
+    flexShrink: 0,
+    fontSize: text.label,
+    fontWeight: weight.medium,
+    color: color.dim,
+  },
+  body: {
+    position: "relative",
+    display: "flex",
+    minHeight: 0,
+    flexDirection: "column",
+  },
+  bodyInner: {
+    display: "flex",
+    minHeight: 0,
+    flex: "1 1 0%",
+    flexDirection: "column",
+  },
+  /** Picked services, folders and a PR, above the field. */
+  chips: {
+    display: "flex",
+    flexWrap: "wrap",
+    alignItems: "flex-start",
+    columnGap: space.s4,
+    paddingInline: { default: space.s16, [media.phone]: space.s12 },
+    paddingTop: { default: null, [media.phone]: space.s4 },
+  },
+  /** "Using", on a phone only, where the chips need the word. */
+  using: {
+    marginRight: space.s4,
+    alignSelf: "center",
+    fontSize: text.meta,
+    fontWeight: weight.medium,
+    color: color.faint,
+    display: { default: "none", [media.phone]: "block" },
+  },
+  alert: { marginInline: space.s16, marginBottom: space.s8 },
+  /* Single-line footer: the model pill is the only flexible item — it gives
+     way (its label ellipsizes) while the icon buttons and Create keep their
+     size. Phones let the row wrap instead of crushing every pill to one
+     letter.
 
-   The icon button and the model pill are shared with the composer toolbar, so
-   they live in lib/palette-classes.ts rather than being restated here. */
-
-/** The hairline is a cutoff for content passing under the header, so it stays
- *  transparent until the prompt has actually scrolled beneath it. The border
- *  itself is always present: switching the colour keeps the height steady,
- *  where toggling `border-b` would jog the layout by a pixel.
- *
- *  Padding is asymmetric for the same reason the footer's is: the top is the
- *  card's own edge, the bottom only a hairline. The picker is a 32px box that
- *  fills on hover, so 16px above it matches the 16px beside it.
- *
- *  One control wide on a desktop, since the branch moved into the footer's
- *  overflow menu. On a phone this row IS the sheet's title bar: dismiss on the
- *  left, the project in the middle, commit on the right. It used to be a
- *  second row under that bar, and the two rows together pushed the sheet taller
- *  than the strip a keyboard leaves visible, which cut the bar off the top of
- *  the screen as soon as an attachment took its own space. */
-export const HEADER =
-  "flex items-center gap-2 border-b border-transparent px-4 pt-4 pb-[11px] phone:h-auto phone:px-[18px] phone:pb-3 phone:pt-[18px]";
-/** Merged onto HEADER/FOOTER by `cn()`, which drops the transparent colour. */
-export const EDGE_DIVIDER = "border-line";
-/** The header's picker, which doubles as the palette's title: bigger, solid,
- *  heavier than a footer control.
- *
- *  `relative` is load-bearing — PaletteSelect's phone branch stacks an
- *  invisible native <select> over the trigger. So is `min-w-0`: the label
- *  already truncates, but a flex item whose own overflow is visible cannot be
- *  sized below its content, so a long repo name would push the row wider than
- *  the card instead of ellipsizing. */
-export const TRIGGER_STRONG =
-  "relative inline-flex min-w-0 max-w-full cursor-pointer items-center gap-1.5 rounded-control px-2 py-[5px] text-item-title font-semibold text-fg transition-colors hover:bg-hover disabled:cursor-default disabled:opacity-55";
-export const CHEVRON = "-ml-0.5 shrink-0 text-faint phone:size-4";
-/** A pass-through on a desktop, where the picker is the header's one control.
- *  On a phone it is the middle slot of the title bar: it takes the space the
- *  two discs leave and centres the title inside it, so the row reads as one
- *  balanced bar rather than a label pushed against the close button. */
-export const MOBILE_PICKER =
-  "desktop:contents phone:flex phone:min-w-0 phone:flex-1 phone:justify-center";
-/** On a phone the trigger is the sheet's title: the row's name, centred
- *  between the two discs that dismiss and commit. It carries no fill and no
- *  edge of its own. Those discs are the bar's only surfaces, and a third one
- *  between them read as an empty field rather than as the heading it is. The
- *  label and its chevron are the whole control; pressing it still paints the
- *  shared hover wash from `TRIGGER_STRONG`.
- *
- *  Smaller than the header's desktop title: between two 44px discs it is the
- *  quiet one of the three, so it drops to the label size and medium weight the
- *  rest of the chrome's chips wear. It keeps the full 44px height as a touch
- *  target, and it has to fit the row it shares, which is what `max-w-full`
- *  plus the label's own truncation buy. */
-export const MOBILE_TRIGGER =
-  "phone:min-h-11 phone:gap-1 phone:rounded-[999px] phone:px-2.5 phone:py-1.5 phone:text-label phone:font-medium phone:[&_svg:first-child]:size-4";
-/** The composer's own send disc, so the gesture that commits a prompt looks the
- *  same in the palette as it does in a session. Sized up to the 44px target the
- *  rest of this bar keeps. */
-export const PHONE_SEND = cn(
-  composerSend,
-  composerSendDefault,
-  "phone:size-11",
-);
-
-/* (The prompt's own surface — the scroller and the field — moved to
-   NewSessionPrompt, with the draft state it belongs to.) */
-export const ERROR =
-  "mx-4 mb-2 rounded-md bg-red-soft px-2.5 py-[7px] text-supporting text-red";
-
-/* Single-line footer: the model pill is the only flexible item — it gives way
-   (its label ellipsizes) while the icon buttons and Create keep their size.
-   Phones let the row wrap instead of crushing every pill to one letter.
-
-   The bottom pad is deeper than the top one because it is measured against a
-   different thing: the top is a hairline, the bottom is the card's own edge,
-   rounded at ~30px. Create is a 36px plate inside a 40px row, so 14px here
-   leaves it the same 16px clearance the side padding gives it. The safe-area
-   inset clears the home indicator at rest, but the keyboard covers that edge
-   while a field is focused, so the ordinary 12px pad takes over then. */
-export const FOOTER =
-  "flex items-center justify-between gap-x-2 gap-y-2 border-t border-transparent px-4 pt-[9px] pb-3.5 phone:flex-wrap phone:px-3 phone:pb-[calc(0.75rem+env(safe-area-inset-bottom))] phone:[body.kb-open_&]:pb-3 max-[560px]:gap-x-1.5";
-export const FOOTER_LEFT =
-  "flex min-w-0 items-center gap-1.5 phone:flex-1 max-[560px]:gap-1";
-export const FOOTER_RIGHT =
-  "flex min-w-0 items-center gap-1.5 phone:contents max-[560px]:gap-1";
-/** Round on a phone, where the bar's two controls are discs and the repo is a
- *  pill: a 12px corner among them is the one square thing on the card. The
- *  hover wash rides a pseudo-element, so it has to be rounded with them. */
-export const FOOTER_ICON_BTN = cn(
-  paletteIconBtn,
-  "shrink-0 phone:size-11 phone:rounded-[999px] phone:before:rounded-[999px]",
-);
-/** Ask mode's toggle. Off, it is one of the footer's quiet icon tools. On, it
- *  wears the same green marker the session composer's toolbar shows for the
- *  same mode, so one mode reads identically in both places — and it names
- *  itself, because the mode governs the whole session and an unlabelled glyph
- *  would leave read-only running silently.
- *
- *  A complete string rather than a variant stacked on FOOTER_ICON_BTN: the two
- *  states differ in width, height and colour, and the icon button's square
- *  `size-11` would crush the labelled chip on phones. 32px tall on a desktop,
- *  the size the icon buttons' hover wash paints, so the row keeps one rhythm;
- *  44px on a phone, where the whole row is thumb-sized. */
-export const ASK_BTN_ON =
-  "inline-flex min-h-8 shrink-0 items-center gap-1.5 rounded-control px-2.5 text-label font-medium transition-colors phone:min-h-11 phone:rounded-[999px] phone:px-3.5 bg-[color-mix(in_srgb,var(--green)_18%,transparent)] text-green hover:bg-[color-mix(in_srgb,var(--green)_26%,transparent)] disabled:cursor-default disabled:opacity-50";
-/** Ask mode paints the whole card, not just its toggle — the same thing the
- *  session composer does for ask and for note mode, because the mode governs
- *  everything you are about to type rather than one control in the corner.
- *
- *  A pseudo-element rather than a background on the card, because the palette
- *  is glass over a dimmed page: the tint has to sit ON the blur and fade in and
- *  out with it intact. Children are lifted above it, and the shell's own
- *  `overflow-hidden` clips it to the rounded corner. */
-export const ASK_SURFACE =
-  "isolate " +
-  "before:pointer-events-none before:absolute before:inset-0 before:z-0 before:rounded-[inherit] before:[corner-shape:inherit] before:bg-[var(--palette-ask-bg)] before:opacity-0 before:transition-opacity before:duration-150 before:ease-[cubic-bezier(0.32,0.72,0,1)] " +
-  "[&>*]:relative [&>*]:z-[1]";
-/** The one flexible footer item. The palette has room for the model's full
- *  name, so it opts out of palettePill's generic 180px cap. On phones the
- *  effort suffix steps aside first and leaves that room to the model. */
-export const MODEL_PILL = cn(
-  palettePill,
-  "shrink min-w-0 max-w-none phone:ml-auto phone:min-h-11 phone:[&_[data-effort]]:hidden max-[560px]:px-[9px]",
-);
-
-/* What a create does with the view behind the palette: "open" follows the new
-   session, "background" leaves you where you were, and "more" keeps the palette
-   up for the next task. The order is the dropdown's, so the cycle shortcut and
-   the menu step the same way. */
-export const CREATE_ACTIONS = ["open", "background", "more"] as const;
-export type CreateAction = (typeof CREATE_ACTIONS)[number];
+     The bottom pad is deeper than the top one because it is measured
+     against a different thing: the top is a hairline, the bottom is the
+     card's own edge, rounded at ~30px. Create is a 36px plate inside a 40px
+     row, so 14px here leaves it the same 16px clearance the side padding
+     gives it. The safe-area inset clears the home indicator at rest, but the
+     keyboard covers that edge while a field is focused, so the ordinary
+     12px pad takes over then (`footerKeyboard`). */
+  footer: {
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "space-between",
+    columnGap: { default: space.s8, [media.narrow]: space.s6 },
+    rowGap: space.s8,
+    borderTopStyle: "solid",
+    borderTopWidth: stroke.hairline,
+    borderTopColor: color.transparent,
+    paddingTop: space.s10,
+    paddingInline: { default: space.s16, [media.phone]: space.s12 },
+    paddingBottom: {
+      default: space.s14,
+      [media.phone]: newSession.footerPadPhone,
+    },
+    flexWrap: { default: null, [media.phone]: "wrap" },
+  },
+  footerEdge: { borderTopColor: color.line },
+  footerKeyboard: {
+    paddingBottom: { default: space.s14, [media.phone]: space.s12 },
+  },
+  footerLeft: {
+    display: "flex",
+    minWidth: 0,
+    alignItems: "center",
+    gap: { default: space.s6, [media.narrow]: space.s4 },
+    flex: { default: null, [media.phone]: "1 1 0%" },
+  },
+  footerRight: {
+    display: { default: "flex", [media.phone]: "contents" },
+    minWidth: 0,
+    alignItems: "center",
+    gap: { default: space.s6, [media.narrow]: space.s4 },
+  },
+  hidden: { display: "none" },
+  /** The one flexible footer item, last on the left beside the attach and
+   *  overflow buttons. The palette has room for the model's full name, so it
+   *  opts out of the pill's generic 180px cap. */
+  modelPill: {
+    flexShrink: 1,
+    minWidth: 0,
+    maxWidth: "none",
+    minHeight: {
+      default: controlHeight.md,
+      [media.phone]: controlHeight.touch,
+    },
+    paddingInline: { default: space.s12, [media.narrow]: space.s8 },
+  },
+  /** Create's key hint, quieter than its label. */
+  createKbd: { opacity: opacity.quiet },
+  createChord: { fontSize: text.label },
+  /** The card's corner, shared by the palette and the inline card. Round
+   *  enough to sit concentric with the pill-shaped Create and model controls
+   *  at its bottom edge: an 18px pill radius plus the 16px clearance around
+   *  it. */
+  cardRadius: { borderRadius: radius.sheet },
+  /**
+   * The same card rendered on the page rather than over a dimmed one: what
+   * the empty state shows when there is no session to open yet.
+   *
+   * Not the palette's glass: `--popup-glass` is mixed to composite over a
+   * backdrop, and on the pane's own surface there is little behind it to
+   * blur. So it takes the composer's box, the tokens for the surface you
+   * type into, which is also what the workspace home's first-session
+   * composer already wears.
+   *
+   * The layout half is the palette's and is load-bearing, not decoration:
+   * the prompt is `flex: 1` and only scrolls inside a bounded column, and the
+   * header and footer hairlines are keyed off that scroll. `relative`
+   * anchors the dictation HUD; `overflow: hidden` keeps the rows' dividers
+   * inside the rounded shell.
+   */
+  inlineCard: {
+    position: "relative",
+    display: "flex",
+    width: "100%",
+    flexDirection: "column",
+    overflow: "hidden",
+    maxHeight: newSession.inlineMaxHeight,
+  },
+  /** The palette: under the top inset on a desktop. A phone sheet carries a
+   *  rounder top corner than the floating palette does: it meets the
+   *  screen's own edge on three sides, so the two corners it keeps are the
+   *  whole of its shape. The keyboard cap (`paletteKeyboard`) keeps the
+   *  title bar on screen. */
+  palette: {
+    maxHeight: {
+      default: newSession.paletteMaxHeight,
+      [media.phone]: newSession.sheetMaxHeight,
+    },
+    borderTopLeftRadius: { default: null, [media.phone]: radius.sheet },
+    borderTopRightRadius: { default: null, [media.phone]: radius.sheet },
+    borderBottomLeftRadius: { default: null, [media.phone]: 0 },
+    borderBottomRightRadius: { default: null, [media.phone]: 0 },
+  },
+  /** A tall enough sheet (a prompt carrying an image) ran off the top and
+   *  took dismiss and send with it. 43dvh fits the strip left above an
+   *  iPhone keyboard and its suggestion bar, and the 100% holds the sheet
+   *  inside that strip on a client whose keyboard is taller than the one
+   *  43dvh was measured against. Past the cap the prompt scrolls. */
+  paletteKeyboard: {
+    maxHeight: {
+      default: newSession.paletteMaxHeight,
+      [media.phone]: newSession.sheetMaxHeightKeyboard,
+    },
+  },
+  /** The palette's viewport on a phone: the sheet rests on the bottom edge,
+   *  lifted by the keyboard's own height (lib/keyboard-inset). The sheet is
+   *  anchored to the bottom of the LAYOUT viewport, which iOS does not shrink
+   *  for the keyboard, so without it the composer sits behind the keys.
+   *
+   *  A later StyleX style replaces a property at every width, so each one
+   *  restates the desktop value Modal's viewport gives it. A `null` default
+   *  here would drop it: the palette then stretches to the window's height
+   *  and loses its top inset. */
+  viewport: {
+    alignItems: { default: "flex-start", [media.phone]: "flex-end" },
+    paddingInline: { default: space.s16, [media.phone]: 0 },
+    paddingBottom: {
+      default: space.s16,
+      [media.phone]: newSession.keyboardInset,
+    },
+    paddingTop: { default: geometry.paletteTop, [media.phone]: space.s12 },
+  },
+});
 
 // A dropped socket is recoverable: the same idempotent create is replayed as
 // soon as the connection returns. "failed" is reserved for a server response.
@@ -151,70 +249,5 @@ export type CreateStatus =
   | { kind: "creating" }
   | { kind: "reconnecting" }
   | { kind: "failed"; message: string };
-/** ⌘⌥↓ / ⌘⌥↑ (Ctrl+Alt elsewhere). Vertical rather than horizontal because
- *  Chrome and Safari own ⌘⌥← / ⌘⌥→ for tab switching. */
-export const CYCLE_SHORTCUT = isApple ? ["⌘", "⌥", "↓"] : ["Ctrl", "Alt", "↓"];
 /** Held while picking a repo, it adds one instead of replacing the choice. */
 export const MULTI_MODIFIER = isApple ? "⌘" : "Ctrl";
-
-export const CREATE_LABELS: Record<CreateAction, string> = {
-  open: "Create",
-  background: "Create in background",
-  more: "Create more",
-};
-
-/* Split button: primary Create action + a caret that opens a mode dropdown.
-   The two halves' corners are scoped to mutually exclusive media queries, so
-   no two radius utilities ever race: phones drop the caret and round the main
-   button out to a full pill.
-
-   Desktop rounds on `rounded-control`, the corner every other button in the
-   chrome shares (the Button primitive, the header CTAs). It used to be
-   `rounded-md` — one step down, 9.45px against 13.5px — which on a 36px-tall
-   plate read visibly square next to its neighbours. */
-export const CREATE_SPLIT =
-  "relative inline-flex shrink-0 items-stretch phone:order-2 phone:mt-0.5 phone:w-full";
-export const CREATE_MAIN =
-  "inline-flex cursor-pointer items-center gap-[7px] border-none bg-accent px-3.5 py-[7px] text-label font-semibold text-on-accent transition-[background-color,opacity] enabled:hover:bg-accent-hover disabled:cursor-default disabled:opacity-40 phone:min-h-11 phone:flex-1 phone:justify-center max-[560px]:px-3";
-/** The desktop corner, split between the two shapes the button takes: half of
- *  a split button beside its caret, or the whole button when there is no caret
- *  (inline). Written as two whole classes rather than one plus an override,
- *  because both set `border-top-left-radius`, and which one wins is decided by
- *  the compiled sheet's order rather than the order they are listed here.
- *
- *  The phone overlay moves Create into its title bar and does not render this
- *  pair. Only the inline card reaches these phone classes, where it has no
- *  caret and rounds the whole button. */
-export const CREATE_MAIN_SPLIT =
-  "desktop:rounded-l-control phone:rounded-l-[999px] phone:rounded-r-none";
-export const CREATE_MAIN_WHOLE =
-  "desktop:rounded-control phone:rounded-[999px]";
-export const CREATE_CARET =
-  "inline-flex cursor-pointer items-center gap-[7px] rounded-r-control phone:min-w-11 phone:justify-center phone:rounded-r-[999px] border-none bg-accent p-[7px] text-label font-semibold text-on-accent shadow-[inset_1px_0_0_rgba(0,0,0,0.14)] transition-[background-color,opacity] enabled:hover:bg-accent-hover disabled:cursor-default disabled:opacity-40";
-export const CREATE_KBD = "opacity-70";
-export const CREATE_MENU =
-  "absolute bottom-[calc(100%+6px)] right-0 z-20 min-w-[208px] rounded-control bg-popup-glass [backdrop-filter:var(--popup-blur)] [--smooth-ring-color:var(--popup-ring)] p-[5px] smooth-shadow-ring-md";
-export const CREATE_MENU_ITEM =
-  "flex w-full cursor-pointer items-start gap-[9px] rounded-md border-none bg-transparent px-[9px] py-[7px] text-left text-fg transition-colors hover:bg-hover";
-
-/**
- * The same card rendered on the page rather than over a dimmed one: what the
- * empty state shows when there is no session to open yet.
- *
- * Not the palette's glass: `--palette-glass` is mixed to composite over a
- * backdrop, and on the pane's own surface there is little behind it to blur
- * (nothing at all under the mac shell's vibrancy, where the app's layers go
- * transparent). So it takes the composer's lift instead, the tokens for the
- * surface you type into, which is also what the workspace home's first-session
- * composer already wears.
- *
- * The layout half is the palette's and is load-bearing, not decoration: BODY is
- * `min-h-0 flex-1` and only scrolls inside a bounded column, and the header and
- * footer hairlines are keyed off that scroll. `relative` anchors the dictation
- * HUD; `overflow-hidden` keeps the rows' dividers inside the rounded shell.
- */
-export const INLINE_CARD = cn(
-  "relative flex w-full flex-col overflow-hidden rounded-2xl",
-  "max-h-[min(560px,68dvh)]",
-  composerBox,
-);

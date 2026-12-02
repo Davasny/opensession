@@ -1,275 +1,852 @@
+import * as stylex from "@stylexjs/stylex";
 import type { Route } from "./app-route";
+import { appBodyMarker } from "../ui/markers.stylex";
+import { classString as sx } from "../ui/sx";
+import {
+  color,
+  geometry,
+  layer,
+  media,
+  motion,
+  shadow,
+  space,
+  stroke,
+  text,
+  tint,
+  weight,
+} from "../ui/tokens.stylex";
+import { chromeMaterial, paneScale, platform } from "./shell.stylex";
+import { panelGapScale } from "./pane-gap.stylex";
 
 /**
- * The application shell, as finished utility classes — what used to be
- * `.app-body`, `.workspace-shell`, `.detail-pane` and `.detail-topbar` in
- * legacy.css.
+ * The application shell, in StyleX: what used to be `.app-body`,
+ * `.workspace-shell`, `.detail-pane` and `.detail-topbar` in the old global stylesheet.
  *
- * These four are one object, not four components, and they had to move
- * together: every interesting rule in the family was keyed off an ancestor
- * (`.app-body.sidebar-collapsed .workspace-shell`,
- * `.app:not(:has(.app-header-overlay)) .detail-pane`,
- * `.detail-topbar:has(+ .session-tabs) .detail-topbar-title`), and a compound
- * legacy selector outranks a single utility — so migrating any one of them
- * alone would have left the others quietly winning their old values.
+ * The shell has two complete layouts rather than one with tweaks. On desktop
+ * it is two flush columns: the sidebar, then the workspace filling the rest
+ * of the window, with a hairline seam and, in light, a soft shadow falling
+ * back onto the sidebar. On phones the outer box dissolves (`display:
+ * contents`) and the pane becomes an iOS-style page stack, absolutely
+ * positioned and slid in from the right over the sidebar.
  *
- * The shell also has two complete layouts rather than one with tweaks. On
- * desktop it is two flush columns: the sidebar, then the workspace filling the
- * rest of the window, with a hairline seam and, in light, a soft shadow falling
- * back onto the sidebar. On phones the
- * outer box DISSOLVES — `.workspace-shell` was `display: contents`
- * — and the pane becomes an iOS-style page stack, absolutely positioned and
- * slid in from the right over the sidebar. The desktop form is unprefixed and
- * the phone form overrides it, because Tailwind emits every breakpoint variant
- * after every unprefixed utility.
+ * Class names that stay on the markup as bare hooks, because things outside
+ * this file name them:
  *
- * Three class names stay on the markup as bare hooks with no styling of their
- * own, because things outside this file name them:
- *
- *   · `app-body` + `sidebar-collapsed` — base.css hides the WCO nav pane with
- *     `.app-body.sidebar-collapsed .detail-pane .wco-nav-pane`, and
- *     lib/session-viewer-classes.ts insets the session header from the
- *     floating re-open control with `[.app-body.sidebar-collapsed_&]`;
- *   · `detail-pane` — the same base.css rule, and lib/session-tab-classes.ts
- *     reads `--strip-clearance` off `.detail-pane:has(.session-tab-reorder ~
- *     .session-tab-reorder)`;
- *   · `detail-topbar` / `detail-topbar-title` — base.css insets the title past
- *     the traffic lights and the floating nav cluster when the desktop sidebar
- *     is collapsed, a rule about an element in a platform state that cannot be
- *     a utility. The title row also wears `wco-chrome`, the one name that makes
- *     a top-of-pane row draggable in the desktop shell.
- *
- * `workspace-shell`, `right-panel-slot`, `turn-spacer` and `reviews` named
- * nothing outside their own rules, so those names are gone from the markup
- * entirely.
+ *   · `app-body` + `sidebar-collapsed`: the platform conditions below
+ *     (`:is(html.wco .app-body.sidebar-collapsed *)`) and the floating nav
+ *     cluster read them; the app body also carries the same state as
+ *     `data-*` attributes for StyleX (`appBodyMarker`);
+ *   · `detail-pane`: the floating nav cluster (TitleBar) shows only inside
+ *     it, and DETAIL_TOPBAR's divider stands down while a tab strip is in
+ *     the pane;
+ *   · `wco-chrome`: the one name that makes a top-of-pane row draggable in
+ *     the desktop shell (base-platform.css).
  */
 
-/**
- * The row under the top bar: sidebar + workspace. Desktop paints the shared
- * chrome material here so the sidebar sits on it, and an opaque sticky header
- * scrolls over the same colour instead of revealing a seam. Phones get the
- * page stack's positioning context instead, and the plain page colour.
- */
-export const APP_BODY =
-  "app-body flex min-h-0 flex-1 bg-sidebar " +
-  "desktop:[background:linear-gradient(var(--sidebar-material),var(--sidebar-material)),var(--sidebar-bg)] " +
-  "phone:relative phone:overflow-hidden phone:bg-surface";
+/* `stylex.when.ancestor(..., appBodyMarker)` below reads the app body's
+   state: `[data-new-layout]` (the minibar is showing), `[data-sidebar-
+   collapsed]` and `[data-mobile-detail]` (a phone is showing a page). StyleX
+   compiles it only written inline in `stylex.create`. */
 
-/**
- * The detail pane and its optional right panel as one object, flush to the
- * window: the workspace takes every pixel the sidebar leaves, and the only
- * thing between the two is the seam and, in light, a subtle shadow on its left
- * edge. No gutter and no corner: the shadow only gives the sidebar a little
- * depth against the workspace without turning the seam into a raised card
- * edge. `--content-edge-shadow` is `none` in dark, where a black cast on a
- * near-black column reads as a smudge rather than depth.
- *
- * `display: contents` on phones is load-bearing rather than tidy: dissolving
- * the box restores `.detail-pane` and the fixed panel portal to the layout
- * relationship their mobile positioning rules expect.
- */
-export const WORKSPACE_SHELL =
-  // Above the sidebar's pinned labels (z 20), so their scroll-under washes
-  // cannot cut the shadow. The resize grabber stays above both at z 30.
-  "relative z-[25] flex min-h-0 min-w-0 flex-1 overflow-hidden border-l border-divider bg-surface desktop:[box-shadow:var(--content-edge-shadow)] " +
-  // Collapsed sidebar: nothing to divide from or cast depth onto.
-  "[.app-body.sidebar-collapsed_&]:border-l-0 [.app-body.sidebar-collapsed_&]:[box-shadow:none] " +
-  "phone:contents";
+/** The new layout's panel under a window row that holds something: its
+ *  outline starts at the row's bottom edge. Without one (or with only a
+ *  page's own title, PaneTopRow's `inPanel`) the panel is the whole box. */
+const ROW =
+  ":is([data-new-layout] *):has([data-pane-top-row]:not([data-in-panel]) > :not(:empty))";
+const NO_ROW =
+  ":is([data-new-layout] *):not(:has([data-pane-top-row]:not([data-in-panel]) > :not(:empty)))";
+/** That panel over the desktop shell's translucent material, and with the
+ *  Glass look, whose chrome is a gradient no flat paint matches. */
+const ROW_BACKDROP =
+  ":is(html.material-backdrop [data-new-layout] *):has([data-pane-top-row]:not([data-in-panel]) > :not(:empty))";
+const ROW_SEE_THROUGH =
+  ":is(html:is(.material-backdrop, [data-material=glass]) [data-new-layout] *):has([data-pane-top-row]:not([data-in-panel]) > :not(:empty))";
+/** The same panel while no media viewer is open. Its cut-out corners are a
+ *  mask, and a mask makes a stacking context, which would keep the session
+ *  input under the viewer's scrim (LIGHTBOX_COMPOSER_SELECTOR) while the
+ *  viewer still leaves room for it. Under the scrim the corners cannot be
+ *  seen, so the cut goes while it is up. */
+const ROW_SEE_THROUGH_UNLIT =
+  ":is(html:is(.material-backdrop, [data-material=glass]):not([data-lightbox-composer]) [data-new-layout] *):has([data-pane-top-row]:not([data-in-panel]) > :not(:empty))";
 
-/**
- * The pane itself. `relative` anchors the floating re-open control that appears
- * when the desktop sidebar collapses.
- *
- * On phones it is a page pushed over the sidebar. `--pane-header-h` is how much
- * room the pane's OWN chrome (the docked tab strip, the transcript's top
- * padding) has to leave for the top bar: the pane is `inset: 0` inside
- * `.app-body`, so it starts wherever the bar leaves off. Under a floating
- * `.app-header-overlay` (home, a session) the bar covers the pane's first
- * `--header-h` pixels and pane-relative offsets must clear it; on every other
- * route the bar stays in flow ABOVE `.app-body`, the pane already starts below
- * it, and counting `--header-h` again would push the strip a full bar-height
- * down the screen. Only for pane-RELATIVE offsets — `position: fixed` chrome
- * inside the pane is viewport-relative and keeps using `--header-h`.
- */
-export const DETAIL_PANE =
-  "detail-pane relative flex min-h-0 min-w-0 flex-1 flex-col " +
-  "phone:absolute phone:inset-0 phone:z-10 phone:bg-surface " +
-  "phone:[--pane-header-h:var(--header-h)] " +
-  "phone:[.app:not(:has(.app-header-overlay))_&]:[--pane-header-h:0px] " +
-  // `transform`, not Tailwind's `translate` property, because that is what
-  // the transition beside it names — and what the header animates with.
-  "phone:[transform:translateX(100%)] " +
-  "phone:[transition:transform_var(--dur-lg)_var(--ease)] " +
-  // Pushed on top. The shadow rides the pushed state rather than the pane,
-  // or its left-side shadow bleeds back onto the sidebar while it rests just
-  // off the right edge.
-  "phone:[.app-body.mobile-detail_&]:[transform:translateX(0)] " +
-  "phone:[.app-body.mobile-detail_&]:shadow-[-10px_0_28px_rgba(0,0,0,0.35)] " +
-  // How much extra top room the phone's DOCKED tab bar takes, published to
-  // everything inside the pane that has to start below it — the transcript
-  // (VIEWER_MESSAGES), the view-tab panes, the review host. It is only set
-  // when a strip is really shown: a lone session with no view tabs hides the
-  // strip, and then the default 0 is the right answer. Two selectors because
-  // "a strip is shown" is either a view tab or a second session tab.
-  "phone:[&:has(.session-tab-view)]:[--strip-clearance:46px] " +
-  "phone:[&:has(.session-tab-reorder~.session-tab-reorder)]:[--strip-clearance:46px]";
+/** The window row's height beside the minibar, keyed on the platform the
+ *  way the desktop shell places its traffic lights. */
+const BROWSER_ROW = ":is(html:not(.wco) [data-minibar] ~ *)";
+const SHELL_ROW = ":is(html.wco [data-minibar] ~ *)";
+const SHELL_FOLLOWS_ROW =
+  ":is(html.wco.titlebar-follows-row [data-minibar] ~ *)";
 
-/**
- * The drop target outlined while a tab is dragged to the pane's edge to split
- * it. Absolutely placed inside the pane, below the header and the tab strip,
- * and inert — it is a hint, never a hit target.
- *
- * The width is the share the dropped column would take. Half the pane is right
- * only for the drop that CREATES a split; once one exists App.tsx overrides
- * `--split-preview-share` with the target column's real ratio. The 12px it
- * subtracts is the 8px inset on its own side plus the gutter to the divider.
- *
- * The 36px is where the desktop tab strip ends (a 40px band pulled 8px up into
- * the header, see `TAB_STRIP`) plus the same 4px gutter the other edges keep;
- * it moves with the band.
- */
-export const tabSplitDropPreviewClass = (side: "left" | "right" | "panel") =>
-  "pointer-events-none absolute top-[calc(var(--desktop-header-h)+36px)] bottom-2 z-[25] " +
-  "w-[calc(var(--split-preview-share,50%)-12px)] " +
-  "rounded-[calc(10px*var(--rf))] [corner-shape:var(--cs)] border-2 border-accent " +
-  "bg-[color-mix(in_srgb,var(--accent)_18%,transparent)] " +
-  // A hairline of white inside the accent edge, so the outline still reads
-  // against a light screenshot or a pale diff behind it.
-  "shadow-[inset_0_0_0_1px_color-mix(in_srgb,white_16%,transparent)] " +
-  (side === "left" ? "left-2" : "right-2");
+export const appShellStyles = stylex.create({
+  /**
+   * The row under the top bar: sidebar + workspace. Desktop paints the shared
+   * chrome material here so the sidebar sits on it, and an opaque sticky
+   * header scrolls over the same colour instead of revealing a seam. Phones
+   * get the page stack's positioning context instead, and the page colour.
+   */
+  body: {
+    display: "flex",
+    minHeight: 0,
+    flex: 1,
+    position: { default: null, [media.phone]: "relative" },
+    overflow: { default: null, [media.phone]: "hidden" },
+    // Over the desktop shell's native backdrop the body owns the material
+    // behind the sidebar and the window row. Until the app has something to
+    // draw (`app-ready`, set as the launch splash comes down) it stays
+    // opaque, or the desktop shows through where the window should be.
+    // Glass keeps only a trace of the grey under its thinned chrome there.
+    backgroundColor: {
+      default: color.sidebar,
+      [media.phone]: color.page,
+      [media.desktop]: {
+        default: color.sidebar,
+        ":is(html.material-backdrop:not(.app-ready) *)": color.sidebar,
+        ":is(html.material-backdrop.app-ready:not([data-material=glass]) *)": {
+          default: chromeMaterial.backdropFill,
+          [media.reducedTransparency]: color.sidebar,
+        },
+        ":is(html.material-backdrop.app-ready[data-material=glass] *)":
+          chromeMaterial.backdropGlassFill,
+      },
+    },
+    // Glass: the tinted chrome, fixed to the window so the body and the
+    // window row read as one sheet.
+    backgroundImage: {
+      default: null,
+      ":is(html[data-material=glass] *)": chromeMaterial.glassChrome,
+      [media.desktop]: {
+        default:
+          "linear-gradient(var(--sidebar-material), var(--sidebar-material))",
+        ":is(html[data-material=glass] *)": chromeMaterial.glassChrome,
+        ":is(html.material-backdrop:not(.app-ready):not([data-material=glass]) *)":
+          "none",
+        ":is(html.material-backdrop.app-ready:not([data-material=glass]) *)": {
+          default: chromeMaterial.backdropSheen,
+          [media.reducedTransparency]: "none",
+        },
+      },
+    },
+    backgroundAttachment: {
+      default: null,
+      ":is(html[data-material=glass] *)": "fixed",
+    },
+    // Glass: the workspace panel's shadow on the chrome. The panel clips
+    // what is inside it and carries the window row above its top edge, so it
+    // cannot cast its own; a layer anchored to it, just under it, does. It
+    // covers the panel from the row's foot (or its own top, with no row) and
+    // paints only outside itself. Without anchor positioning it draws
+    // nothing.
+    "::after": {
+      content: {
+        default: null,
+        [media.desktop]: {
+          default: null,
+          ":is(html[data-material=glass] *):has(> [data-minibar])": '""',
+        },
+      },
+      position: "fixed",
+      zIndex: chromeMaterial.paneShadowLayer,
+      pointerEvents: "none",
+      top: chromeMaterial.paneShadowTop,
+      right: chromeMaterial.paneShadowRight,
+      bottom: chromeMaterial.paneShadowBottom,
+      left: chromeMaterial.paneShadowLeft,
+      borderRadius: paneScale.radius,
+      ["cornerShape"]: "var(--cs)",
+      boxShadow: chromeMaterial.paneShadow,
+    },
+  },
 
-/**
- * The hairline a chrome row grows once content has scrolled underneath it.
- *
- * At rest a bar and the content below it share one fill, so there is no seam
- * to mark and no line is drawn — that is the resting top row the app settled
- * on. Content that has scrolled up under the row IS a seam, and this closes it
- * off for as long as it lasts. The sidebar's chrome strip and the pane's title
- * bar both take it, so the two halves of the top row answer their own scroller
- * on the same terms.
- *
- * `data-scrolled` is set by `hooks/useScrollEdge.ts`; the module doc there
- * says why it is an attribute rather than a scroll timeline.
- *
- * A pseudo-element rather than a border: a border that appears would jog
- * everything below it down a pixel, and a permanently-present transparent one
- * would grow `.detail-topbar` — which has no fixed height — past the 48px the
- * bars align on. It also keeps `empty:hidden` working, which a real child
- * would defeat. The flip is `desktop:` only; on phones the bar floats over the
- * content and dissolves it with a mask instead (see `appHeader`).
- */
-export const SCROLL_EDGE_DIVIDER =
-  "relative after:pointer-events-none after:absolute after:inset-x-0 " +
-  "after:bottom-0 after:h-px after:bg-divider after:opacity-0 " +
-  "after:transition-opacity after:content-[''] " +
-  "desktop:data-[scrolled]:after:opacity-100";
+  /**
+   * The new layout's window row is 38px, not 48: it holds tabs and a few
+   * controls, and the sheet under it is where the room should go. Set on
+   * the boxes beside the minibar because the variable is read all through
+   * them. The desktop shell's row is set by its traffic lights: 48px in a
+   * shell that cannot move them, 44px in one that can (PaneTopRow reports
+   * the height).
+   */
+  rowHeight: {
+    "--desktop-header-h": {
+      default: null,
+      [BROWSER_ROW]: paneScale.rowBrowser,
+      [SHELL_ROW]: paneScale.rowShell,
+      [SHELL_FOLLOWS_ROW]: paneScale.rowShellFollows,
+    },
+  },
 
-/** Top bar above the tab strip: the session's header portals in here on
- *  session routes, other views render a plain title. `empty:hidden` collapses
- *  it where there is neither (Home), so it costs no vertical space.
- *
- *  The desktop tab strip overlaps the bottom of this bar. Its active pill and
- *  short separators occupy that edge, so the scroll hairline stands down
- *  instead of cutting behind them. Written against the pane rather than as
- *  `:has(+ .session-tabs)`: a split gives each column its own strip, nested a
- *  level down from this row. */
-export const DETAIL_TOPBAR =
-  `detail-topbar flex min-w-0 shrink-0 flex-col items-stretch empty:hidden ${SCROLL_EDGE_DIVIDER} ` +
-  "[.detail-pane:has(.session-tabs)_&]:after:content-none";
+  /**
+   * The detail pane and its optional right panel as one object, flush to the
+   * window. The only thing between it and the sidebar is the seam and, in
+   * light, a subtle shadow (`--content-edge-shadow`, `none` in dark).
+   * Above the sidebar's pinned labels, so their scroll-under washes cannot
+   * cut the shadow.
+   *
+   * The new layout: the minibar, the sidebar and the window row are one grey
+   * chrome, and the workspace is the only panel on it. A quiet one: a
+   * hairline outline, one 4px gap to the window at the right and the bottom
+   * (and the top, without a row), and the window's own corner at all four of
+   * its corners. The outline is drawn over the content (`::before`) rather
+   * than as a border, because the window row is inside this box and a border
+   * would run up its sides; the active tab covers it. The top corners are
+   * under the row, so the chrome is painted back over the content outside
+   * each one (`::after`), or cut out of the box over a translucent window.
+   *
+   * `display: contents` on phones is load-bearing: dissolving the box gives
+   * the pane and the fixed panel portal the layout their phone rules expect.
+   */
+  workspace: {
+    position: "relative",
+    // Glass: the workspace panel's own shadow is a layer on the app body
+    // anchored to it (`body`'s `::after`).
+    anchorName: {
+      default: null,
+      [media.desktop]: {
+        default: null,
+        ":is(html[data-material=glass] [data-minibar] ~ *)": "--glass-pane",
+      },
+    },
+    zIndex: {
+      default: layer.shellPane,
+      // An open media viewer lifts the session input above its scrim,
+      // which this box's stacking context would otherwise keep below it.
+      ":is(html[data-lightbox-composer] *)": "auto",
+    },
+    display: { default: "flex", [media.phone]: "contents" },
+    minHeight: 0,
+    minWidth: 0,
+    flex: 1,
+    overflow: "hidden",
+    borderLeftStyle: "solid",
+    borderLeftColor: color.divider,
+    borderLeftWidth: {
+      default: stroke.hairline,
+      [stylex.when.ancestor(":is([data-sidebar-collapsed])", appBodyMarker)]: 0,
+      [stylex.when.ancestor(":is([data-new-layout])", appBodyMarker)]: 0,
+    },
+    backgroundColor: {
+      default: color.page,
+      [ROW_BACKDROP]: color.transparent,
+    },
+    backgroundImage: { default: null, [ROW_BACKDROP]: paneScale.backdropFill },
+    boxShadow: {
+      default: null,
+      [media.desktop]: {
+        default: geometry.contentEdgeShadow,
+        [stylex.when.ancestor(":is([data-sidebar-collapsed])", appBodyMarker)]:
+          "none",
+        [stylex.when.ancestor(":is([data-new-layout])", appBodyMarker)]: "none",
+      },
+    },
+    "--tab-edge": {
+      default: null,
+      [stylex.when.ancestor(":is([data-new-layout])", appBodyMarker)]:
+        paneScale.edge,
+    },
+    marginRight: {
+      default: null,
+      [stylex.when.ancestor(":is([data-new-layout])", appBodyMarker)]: space.s4,
+    },
+    marginBottom: {
+      default: null,
+      [stylex.when.ancestor(":is([data-new-layout])", appBodyMarker)]: space.s4,
+    },
+    marginTop: { default: null, [NO_ROW]: space.s4 },
+    borderBottomLeftRadius: {
+      default: null,
+      [stylex.when.ancestor(":is([data-new-layout])", appBodyMarker)]:
+        paneScale.radius,
+    },
+    borderBottomRightRadius: {
+      default: null,
+      [stylex.when.ancestor(":is([data-new-layout])", appBodyMarker)]:
+        paneScale.radius,
+    },
+    borderTopLeftRadius: { default: null, [NO_ROW]: paneScale.radius },
+    borderTopRightRadius: { default: null, [NO_ROW]: paneScale.radius },
+    ["cornerShape"]: "var(--cs)",
+    mask: { default: null, [ROW_SEE_THROUGH_UNLIT]: paneScale.backdropCut },
+    // The gaps between pages are chrome too (lib/pane-gap-classes): a
+    // split's (SessionSplit) and the side panel's (PanelGap). Each is cut out
+    // the same way: the gap itself, and the two pages' inner corners at
+    // either end of it, from the box useShellHole measures.
+    "--split-hole": {
+      default: null,
+      ":is([data-new-layout] *):has([data-tab-split])": paneScale.splitHole,
+    },
+    "--panel-hole": {
+      default: null,
+      ":is([data-new-layout] *):has([data-panel-gap])": paneScale.panelHole,
+    },
+    // While the side panel's gap handle is hovered or dragged, the cut
+    // leaves its lit line standing down the middle of the gap.
+    "--panel-hole-line": {
+      default: null,
+      ":has([data-panel-gap-handle]:hover)": {
+        default: null,
+        [media.hover]: panelGapScale.handleLine,
+      },
+      ":is(body.resizing-panel *)": panelGapScale.handleLine,
+    },
+    // The first tab stands on the panel's left edge. While it is the open
+    // one its side is that edge carried straight up, so the panel has no
+    // corner of its own there. Not with the sidebar collapsed, where the
+    // strip starts further in.
+    "--panel-tl": {
+      default: null,
+      [stylex.when.ancestor(":is([data-new-layout])", appBodyMarker)]:
+        paneScale.radius,
+      ":is(.app-body:not(.sidebar-collapsed) *):has([data-pane-top-row-tabs] [data-tab-strip]:not([data-trailing-strip]) .session-tab-reorder:first-child > [aria-selected=true])":
+        space.s0,
+    },
+    // The same for a split's right page under its own strip (SessionSplit).
+    "--split-tl": {
+      default: null,
+      [stylex.when.ancestor(":is([data-new-layout])", appBodyMarker)]:
+        paneScale.radius,
+      ":has([data-trailing-strip] .session-tab-reorder:first-child > [aria-selected=true])":
+        space.s0,
+    },
+    "::before": {
+      content: {
+        default: null,
+        [stylex.when.ancestor(":is([data-new-layout])", appBodyMarker)]: '""',
+      },
+      pointerEvents: "none",
+      position: "absolute",
+      inset: 0,
+      top: { default: 0, [ROW]: paneScale.rowLine },
+      zIndex: layer.shellOverlay,
+      borderRadius: paneScale.radius,
+      borderTopLeftRadius: "var(--panel-tl)",
+      ["cornerShape"]: "var(--cs)",
+      borderWidth: stroke.hairline,
+      borderStyle: "solid",
+      borderColor: "var(--tab-edge)",
+    },
+    "::after": {
+      content: { default: null, [ROW]: '""' },
+      display: { default: null, [ROW_SEE_THROUGH]: "none" },
+      pointerEvents: "none",
+      position: "absolute",
+      insetInline: 0,
+      top: paneScale.rowLine,
+      zIndex: layer.shellOverlay,
+      height: paneScale.radius,
+      backgroundColor: color.sidebar,
+      mask: paneScale.cornerPaint,
+    },
+  },
+  /** The pane's share of the window row in the desktop shell (see
+   *  `rowHeight`), and how far its line sits below the row's middle. */
+  workspaceRow: {
+    "--desktop-header-h": {
+      default: null,
+      [BROWSER_ROW]: paneScale.rowBrowser,
+      [SHELL_ROW]: paneScale.paneRowShell,
+      [SHELL_FOLLOWS_ROW]: paneScale.paneRowShellFollows,
+    },
+    "--row-drop": { default: null, [SHELL_ROW]: paneScale.rowDrop },
+  },
 
-/**
- * The plain title. Matches `.viewer-header` and the sidebar brand row's height
- * so the three line up across the top of the app at every width, including
- * under a tab strip.
- *
- * It takes the page's own fill rather than the lifted `--topbar-bg` chrome
- * tint, and draws no line under itself. That is the answer `.viewer-header`
- * settled on for the chat, and the reason is the same here: a bar and the
- * content below it sharing one fill means the top of a page reads as one
- * surface, and at the top of a list there is no seam to mark. It was a step of
- * grey with a hairline under it, which drew a boundary across a place nothing
- * was crossing. Once something IS passing underneath, `.detail-topbar` grows
- * the hairline back (SCROLL_EDGE_DIVIDER), which is why the line belongs to
- * that wrapper and not to this row.
- *
- * The row is always drawn on a route that has a name, whether or not the name
- * is showing in it (DETAIL_TOPBAR_TITLE_TEXT below decides that). Two things
- * depend on the box rather than on the word: in the desktop shell this row is
- * the window's titlebar, and a row that came and went with the scroll would
- * take the top edge's drag region with it; and `.detail-topbar:empty` collapses
- * the bar, so the pane's content would jump 52px up and down as you scrolled.
- */
-export const DETAIL_TOPBAR_TITLE =
-  "detail-topbar-title wco-chrome flex h-[var(--desktop-header-h)] items-center px-4 " +
-  "bg-surface " +
-  "text-item-title font-semibold text-fg " +
-  // Collapsed desktop sidebar: clear the floating re-open control and the
-  // fallback nav/search cluster beside it.
-  "desktop:[.app-body.sidebar-collapsed_&]:pl-[148px] " +
-  "phone:hidden";
+  /**
+   * The pane itself. `relative` anchors the floating re-open control that
+   * appears when the desktop sidebar collapses.
+   *
+   * On phones it is a page pushed over the sidebar. `--pane-header-h` is how
+   * much room the pane's own chrome (the docked tab strip, the transcript's
+   * top padding) leaves for the top bar: under a floating bar
+   * (`.app[data-header-overlay]`: home, a session) it covers the pane's first
+   * `--header-h` pixels; on every other route the bar stays in flow above
+   * the pane, which already starts below it. `position: fixed` chrome inside
+   * the pane is viewport-relative and keeps using `--header-h`.
+   */
+  pane: {
+    position: { default: "relative", [media.phone]: "absolute" },
+    display: "flex",
+    minHeight: 0,
+    minWidth: 0,
+    flex: 1,
+    flexDirection: "column",
+    inset: { default: null, [media.phone]: 0 },
+    zIndex: { default: null, [media.phone]: layer.sticky },
+    backgroundColor: { default: null, [media.phone]: color.page },
+    "--pane-header-h": {
+      default: null,
+      [media.phone]: {
+        default: geometry.headerHeight,
+        ":is(.app:not([data-header-overlay]) *)": space.s0,
+      },
+    },
+    // `transform`, which is what the transition beside it names, and what
+    // the header animates with. The shadow rides the pushed state, or it
+    // bleeds back onto the sidebar while the pane rests off the right edge.
+    transform: {
+      default: null,
+      [media.phone]: {
+        default: "translateX(100%)",
+        [stylex.when.ancestor(":is([data-mobile-detail])", appBodyMarker)]:
+          "translateX(0)",
+      },
+    },
+    transitionProperty: { default: null, [media.phone]: "transform" },
+    transitionDuration: { default: null, [media.phone]: motion.long },
+    transitionTimingFunction: { default: null, [media.phone]: motion.ease },
+    boxShadow: {
+      default: null,
+      [media.phone]: {
+        default: null,
+        [stylex.when.ancestor(":is([data-mobile-detail])", appBodyMarker)]:
+          shadow.lg,
+      },
+    },
+    // How much extra top room the phone's docked tab bar takes, for
+    // everything inside the pane that starts below it. Only set when a strip
+    // is really shown: a view tab, or a second session tab.
+    "--strip-clearance": {
+      default: null,
+      [media.phone]: {
+        default: null,
+        ":has(.session-tab-view)": paneScale.stripClearance,
+        ":has(.session-tab-reorder ~ .session-tab-reorder)":
+          paneScale.stripClearance,
+      },
+    },
+  },
 
-/**
- * The trailing slot of that row: a page's own controls, portaled up out of its
- * column so the bar naming the page also holds what you do to it.
- *
- * The bar spans the pane and holds nothing at rest, since the name only arrives
- * once the page's heading has gone under it, while the page below could be
- * paying two or three rows of its own before its first item. A page with
- * controls puts them here instead (Pull requests does), and what is left in the
- * body is the title and its one line of numbers.
- *
- * `font-normal` because the row is a heading: without it a search field in this
- * slot renders its placeholder semibold. `empty:hidden` because the slot is on
- * every named route and only one page fills it, and an empty box still spends
- * its own padding in the row.
- */
-export const DETAIL_TOPBAR_ACTIONS =
-  "ml-auto flex min-w-0 items-center gap-2 pl-4 font-normal empty:hidden";
+  /**
+   * The new layout's window row over the pane: the tab strip, then the
+   * page's header (components/shell/PaneTopRow.tsx). The grey of the minibar
+   * and the sidebar; over the desktop shell's translucent material it paints
+   * nothing, so the window shows through. A container, so a split's strips
+   * can line up with the columns under them. Hidden while it holds nothing.
+   * A page's own title and controls with no tabs beside them are the top of
+   * the panel, not chrome over it (`data-in-panel`).
+   */
+  paneTopRow: {
+    containerType: "inline-size",
+    position: "relative",
+    display: {
+      default: "flex",
+      ":not(:has(> :not(:empty)))": "none",
+    },
+    minWidth: 0,
+    flexShrink: 0,
+    alignItems: "stretch",
+    backgroundColor: {
+      default: color.sidebar,
+      ":is(html.material-backdrop *)": color.transparent,
+      ":is([data-in-panel])": color.transparent,
+    },
+    // Glass paints the chrome here too, unless the row is a page's own
+    // title inside the panel. Over the native backdrop it paints nothing of
+    // its own, or it would double over the body behind it.
+    backgroundImage: {
+      default: null,
+      ":is(html[data-material=glass] *):not([data-in-panel])":
+        chromeMaterial.glassChrome,
+      [media.desktop]: {
+        default: null,
+        ":is(html.material-backdrop[data-material=glass] *)": "none",
+      },
+    },
+    backgroundAttachment: {
+      default: null,
+      ":is(html[data-material=glass] *):not([data-in-panel])": "fixed",
+    },
+    // The window row is what the panel hangs from: its shadow starts here.
+    anchorName: {
+      default: null,
+      [media.desktop]: {
+        default: null,
+        ":is(html[data-material=glass] *):not([data-in-panel])": "--glass-row",
+      },
+    },
+  },
+  /** The strip's share of the row, which brings its own room at each end.
+   *  With the sidebar collapsed the floating re-open control sits over the
+   *  row's first 40px; the desktop shell adds its navigation cluster there
+   *  (below). A variable because a split's left strip takes it
+   *  out of its own width (SplitTabRow). */
+  paneTopRowTabs: {
+    display: "flex",
+    minWidth: 0,
+    flex: 1,
+    alignItems: "stretch",
+    "--tabs-inset": {
+      default: space.s0,
+      [stylex.when.ancestor(":is([data-sidebar-collapsed])", appBodyMarker)]:
+        space.s40,
+      // In the desktop shell it also clears what the minibar leaves of the
+      // traffic lights, then the floating controls.
+      ":is(html.wco .app-body.sidebar-collapsed *)": platform.tabsInsetMinibar,
+    },
+    paddingLeft: "var(--tabs-inset)",
+  },
+  /** The strip under the bar in the default layout. */
+  stripSlot: { flexShrink: 0 },
 
-/** List pages laid out in the pull request list's centred column: the bar's
- *  title takes the same column so it lines up with the list below. */
-export const LIST_COLUMN_VIEWS: ReadonlySet<Route["view"]> = new Set<
-  Route["view"]
->(["prs", "feed", "issues"]);
+  /** The floating re-open control while the desktop sidebar is collapsed,
+   *  at the size and the spot the toggle has in the open sidebar's row. */
+  reopen: {
+    position: "absolute",
+    top: {
+      default: paneScale.reopenTop,
+      [stylex.when.ancestor(":is([data-new-layout])", appBodyMarker)]:
+        paneScale.reopenTopNew,
+    },
+    // The open sidebar's brand row clears the traffic lights the same way,
+    // so collapsing does not move the panel icon sideways. Beside the
+    // minibar only what it leaves of them.
+    left: {
+      default: space.s8,
+      ":is(html.wco *):not(:is([data-minibar] ~ * *))": platform.reopenLeft,
+      ":is(html.wco [data-minibar] ~ * *)": platform.reopenLeftMinibar,
+    },
+    zIndex: layer.float,
+    display: "none",
+    // A sibling of the draggable header, not inside it, so it opts out of
+    // the window's drag region itself.
+    WebkitAppRegion: {
+      default: null,
+      ":is(html:is(.wco, .desktop-shell) *)": "no-drag",
+    },
+    appRegion: {
+      default: null,
+      ":is(html:is(.wco, .desktop-shell) *)": "no-drag",
+    },
+    ["cornerShape"]: "var(--cs)",
+  },
+  reopenShown: {
+    display: { default: "none", [media.desktop]: "inline-flex" },
+  },
+  /** In the new layout the toggle is one of the window row's 30px controls
+   *  with a 22px glyph (ui/control-scale `window`): a condition on the app
+   *  body, so it outranks the Button's own size. */
+  reopenButton: {
+    width: {
+      default: null,
+      [stylex.when.ancestor(":is([data-new-layout])", appBodyMarker)]:
+        paneScale.chromeControl,
+    },
+    height: {
+      default: null,
+      [stylex.when.ancestor(":is([data-new-layout])", appBodyMarker)]:
+        paneScale.chromeControl,
+    },
+    minHeight: {
+      default: null,
+      [stylex.when.ancestor(":is([data-new-layout])", appBodyMarker)]:
+        paneScale.chromeControl,
+    },
+  },
+  reopenGlyph: {
+    width: {
+      default: null,
+      [stylex.when.ancestor(":is([data-new-layout])", appBodyMarker)]:
+        paneScale.chromeGlyph,
+    },
+    height: {
+      default: null,
+      [stylex.when.ancestor(":is([data-new-layout])", appBodyMarker)]:
+        paneScale.chromeGlyph,
+    },
+  },
 
-/** Pages whose controls fill the actions slot beside the title. */
-export const TOPBAR_ACTION_VIEWS: ReadonlySet<Route["view"]> = new Set<
-  Route["view"]
->(["prs", "issues", "archived"]);
+  /**
+   * The drop target outlined while a tab is dragged to the pane's edge to
+   * split it: below the header and the strip, inert, as wide as the share
+   * the dropped column would take (`--split-preview-share`).
+   */
+  dropPreview: {
+    pointerEvents: "none",
+    position: "absolute",
+    top: paneScale.dropTop,
+    bottom: space.s8,
+    zIndex: layer.shellPane,
+    width: paneScale.dropWidth,
+    borderRadius: paneScale.radius,
+    ["cornerShape"]: "var(--cs)",
+    borderWidth: stroke.double,
+    borderStyle: "solid",
+    borderColor: color.accent,
+    backgroundColor: tint.accent16,
+    boxShadow: paneScale.dropInnerRing,
+  },
+  dropPreviewLeft: { left: space.s8 },
+  dropPreviewRight: { right: space.s8 },
+  /** A side panel tab dragged over the pane: the whole pane takes it. */
+  dropPreviewFull: { left: space.s8, right: space.s8, width: "auto" },
 
-/**
- * The word inside that row, which is only there once the page's own heading has
- * gone. `data-shown` is set by hooks/useLargeTitle.ts.
- *
- * It rises the last few pixels as it arrives, from the direction the heading it
- * replaces just left in, so the name reads as having moved up into the bar
- * rather than as a second copy switching on. Tailwind's default duration and
- * curve are the app's `--dur-micro` / `--ease`, which is the step for an
- * in-place state change and needs no value of its own here.
- *
- * Only the word fades. The row keeps its fill and its hairline throughout:
- * they belong to the bar, not to the title, and fading the box would take the
- * top of the window with it.
- */
-export const DETAIL_TOPBAR_TITLE_TEXT =
-  // It gives way first to whatever a page puts in the actions slot beside it,
-  // and gives way hard: at rest this word is invisible, so a narrow pane would
-  // otherwise be cutting a page's controls to hold room for a title nobody can
-  // see yet. Scrolled, it truncates, which is what a name in a bar does.
-  "min-w-0 shrink-[100] truncate translate-y-1 opacity-0 " +
-  "transition-[opacity,translate] " +
-  "data-[shown]:translate-y-0 data-[shown]:opacity-100";
+  /**
+   * The hairline a chrome row grows once content has scrolled underneath it
+   * (`data-scrolled`, hooks/useScrollEdge.ts). At rest a bar and the content
+   * below it share one fill and no line is drawn. A pseudo-element rather
+   * than a border, so it never jogs the content below it. Desktop only: on
+   * phones the bar floats over the content and dissolves it with a mask.
+   */
+  scrollEdge: {
+    position: "relative",
+    "::after": {
+      content: '""',
+      pointerEvents: "none",
+      position: "absolute",
+      insetInline: 0,
+      bottom: 0,
+      height: stroke.hairline,
+      backgroundColor: color.divider,
+      opacity: {
+        default: 0,
+        [media.desktop]: { default: 0, ":is([data-scrolled])": 1 },
+      },
+      transitionProperty: "opacity",
+      transitionDuration: motion.micro,
+      transitionTimingFunction: motion.ease,
+    },
+  },
 
-/**
- * The right panel portals into this slot. `contents` dissolves it so the panel
- * (and its overlay) become direct flex children of the shell — a full-height
- * right column at the same level as the pane, rather than a box confined below
- * the session header.
- */
-export const RIGHT_PANEL_SLOT = "contents";
+  /**
+   * Top bar above the tab strip: the session's header portals in here on
+   * session routes, other views render a plain title. Collapses where it
+   * holds neither (Home), so it costs no vertical space. The desktop tab
+   * strip overlaps its bottom edge, so the scroll hairline stands down
+   * there. In the new layout's window row the hairline is the row's own,
+   * and this bar takes what the strip beside it leaves, or all of it.
+   */
+  topbar: {
+    display: { default: "flex", ":empty": "none" },
+    minWidth: 0,
+    flexShrink: 0,
+    flexDirection: "column",
+    alignItems: "stretch",
+    flex: {
+      default: null,
+      ":is([data-new-layout] *):not([data-pane-top-row-tabs] ~ *)": 1,
+      ":is([data-new-layout] [data-pane-top-row-tabs] ~ *)": "0 1 auto",
+    },
+    "::after": {
+      content: {
+        default: '""',
+        ":is(.detail-pane[data-session-tabs] *)": "none",
+      },
+      display: {
+        default: null,
+        [stylex.when.ancestor(":is([data-new-layout])", appBodyMarker)]: "none",
+      },
+    },
+  },
+  /** A focused phone review brings its own bar. */
+  topbarPhoneHidden: {
+    display: { default: "flex", ":empty": "none", [media.phone]: "none" },
+  },
 
-/** Bottom spacer that lets the latest turn reach the top of the viewport. The
- *  scroll hook sets its height imperatively; no transition, so it tracks a
- *  streaming reply exactly. */
-export const TURN_SPACER =
-  "pointer-events-none h-0 shrink-0 [overflow-anchor:none]";
+  /**
+   * The plain title row. Matches the session header's and the sidebar brand
+   * row's height so the three line up across the top of the app. It takes
+   * the page's own fill and draws no line under itself; the wrapper grows
+   * the hairline once something passes underneath. The row is drawn on
+   * every route with a name, whether or not the name is showing: in the
+   * desktop shell it is the window's titlebar.
+   */
+  title: {
+    display: { default: "flex", [media.phone]: "none" },
+    height: geometry.desktopHeaderHeight,
+    alignItems: "center",
+    paddingInline: space.s16,
+    // Collapsed desktop sidebar: clear the floating re-open control and the
+    // fallback nav/search cluster beside it.
+    paddingLeft: {
+      default: space.s16,
+      [media.desktop]: {
+        default: space.s16,
+        [stylex.when.ancestor(":is([data-sidebar-collapsed])", appBodyMarker)]:
+          paneScale.collapsedNav,
+      },
+      // In the desktop shell the pane starts under the traffic lights.
+      ":is(html.wco .app-body.sidebar-collapsed *):not(:is([data-minibar] ~ * *))":
+        platform.collapsedInset,
+      ":is(html.wco .app-body.sidebar-collapsed [data-minibar] ~ * *)":
+        platform.collapsedInsetMinibar,
+    },
+    backgroundColor: {
+      default: color.page,
+      [stylex.when.ancestor(":is([data-new-layout])", appBodyMarker)]:
+        color.transparent,
+    },
+    // In the window row its controls keep to the traffic lights' line,
+    // `--row-drop` below the row's middle in the desktop shell.
+    paddingTop: {
+      default: null,
+      ":is([data-pane-top-row] *)": platform.rowDrop,
+    },
+    fontSize: text.itemTitle,
+    fontWeight: weight.strong,
+    color: color.fg,
+  },
+  /**
+   * The word inside that row, there only once the page's own heading has
+   * gone (`data-shown`, hooks/useLargeTitle.ts). It rises the last few
+   * pixels as it arrives, so the name reads as having moved up into the
+   * bar. It gives way hard to the page's controls beside it.
+   */
+  titleText: {
+    minWidth: 0,
+    flexShrink: 100,
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+    translate: { default: `0 ${space.s4}`, ":is([data-shown])": "0 0" },
+    opacity: { default: 0, ":is([data-shown])": 1 },
+    transitionProperty: "opacity, translate",
+    transitionDuration: motion.micro,
+    transitionTimingFunction: motion.ease,
+  },
+
+  /** The right panel portals in here; `contents` makes the panel a
+   *  full-height column of the shell beside the pane. */
+  rightPanelSlot: { display: "contents" },
+  /** Bottom spacer that lets the latest turn reach the top of the viewport.
+   *  The scroll hook sets its height imperatively, without a transition. */
+  turnSpacer: {
+    pointerEvents: "none",
+    height: 0,
+    flexShrink: 0,
+    overflowAnchor: "none",
+  },
+});
+
+const s = appShellStyles;
+
+/** The sidebar column beside the minibar (AppSidebar). */
+export const NEW_LAYOUT_ROW_HEIGHT = sx(s.rowHeight);
+
+/** The sidebar row a shell that can move its lights centres them on. */
+export const NEW_LAYOUT_LIGHTS_ROW_PX = 44;
+
+/** The app body: its look, behind the `app-body` hook other areas read
+ *  (lib/app-body.ts adds the shell state). */
+export const APP_BODY = `app-body ${sx(s.body)}`;
+export const WORKSPACE_SHELL = sx(s.workspace, s.workspaceRow);
+export const DETAIL_PANE = `detail-pane ${sx(s.pane)}`;
+export const RIGHT_PANEL_SLOT = sx(s.rightPanelSlot);
+export const SCROLL_EDGE_DIVIDER = sx(s.scrollEdge);
+export const DETAIL_TOPBAR_TITLE_TEXT = sx(s.titleText);
+export const TURN_SPACER = sx(s.turnSpacer);
+
+/** Routes whose page heads itself with a `Page` (ui/page.tsx): the app's
+ *  plain title row stays out of their way, so the page's header row is the
+ *  top of the panel. `new` is the New session dialog over the home page,
+ *  which names itself. */
+export const PAGE_VIEWS: ReadonlySet<Route["view"]> = new Set<Route["view"]>([
+  "prs",
+  "feed",
+  "issues",
+  "archived",
+  "inbox",
+  "tasks",
+  "meetings",
+  "new",
+]);
+
+/** AppContent's own boxes: the boot screen, the session column, the
+ *  inline new-session card and the phone's floating +. */
+export const appContentStyles = stylex.create({
+  /** The app root under the boot overlays. Over the desktop shell's native
+   *  backdrop it stays clear so the material shows, opaque until the app is
+   *  ready (or for reduced transparency), and blurs as a palette opens
+   *  (the blur itself is in base-platform.css, keyed on the palette). */
+  app: {
+    display: "flex",
+    flexDirection: "column",
+    height: "100%",
+    backgroundColor: {
+      default: null,
+      [media.desktop]: {
+        default: null,
+        ":is(html.material-backdrop *)": {
+          default: color.transparent,
+          [media.reducedTransparency]: color.sidebar,
+        },
+        ":is(html.material-backdrop:not(.app-ready) *)": color.sidebar,
+      },
+    },
+    transitionProperty: {
+      default: null,
+      [media.desktop]: {
+        default: null,
+        ":is(html.material-backdrop *)": "filter",
+      },
+    },
+    transitionDuration: {
+      default: null,
+      [media.desktop]: {
+        default: null,
+        ":is(html.material-backdrop *)": motion.micro,
+      },
+    },
+    transitionTimingFunction: {
+      default: null,
+      [media.desktop]: {
+        default: null,
+        ":is(html.material-backdrop *)": motion.easeOut,
+      },
+    },
+  },
+  /** Before the app has anything to show: a full-height centred message. */
+  boot: {
+    display: "flex",
+    height: geometry.fullHeight,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: color.page,
+  },
+  bootFailed: {
+    flexDirection: "column",
+    gap: space.s16,
+    paddingInline: space.s24,
+    textAlign: "center",
+  },
+  column: {
+    display: "flex",
+    minHeight: 0,
+    flex: 1,
+    flexDirection: "column",
+  },
+  fill: { flex: 1 },
+  /** Opening a session: the pane, with the arc in its middle. */
+  sessionLoading: {
+    display: "flex",
+    flex: 1,
+    minHeight: 0,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  /** Opening a session: a bare accent arc, a size up from the page's. */
+  sessionLoader: {
+    width: space.s32,
+    height: space.s32,
+    color: color.accent,
+  },
+  fillShrink: { flex: 1, minHeight: 0 },
+  /** With nothing to open, the page IS the new-session card. */
+  inlinePalette: {
+    alignItems: "center",
+    justifyContent: "center",
+    overflowY: "auto",
+    paddingInline: space.s20,
+    paddingBlock: space.s32,
+  },
+  inlinePaletteCard: {
+    display: "flex",
+    width: "100%",
+    maxWidth: paneScale.inlinePaletteWidth,
+    flexDirection: "column",
+  },
+  /** The phone's floating +, in the thumb corner of the root list: above
+   *  the content, below the action sheet and the palettes. Its look is
+   *  Button's `fab` size; this only places it. */
+  fab: {
+    position: { default: null, [media.phone]: "fixed" },
+    right: { default: null, [media.phone]: space.s12 },
+    bottom: { default: null, [media.phone]: paneScale.fabBottom },
+    zIndex: { default: null, [media.phone]: layer.fab },
+  },
+});

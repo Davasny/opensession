@@ -1,14 +1,37 @@
 import type * as React from "react";
+import * as stylex from "@stylexjs/stylex";
+import { color, media, space } from "../ui/tokens.stylex";
+import { wsRowMarker } from "../lib/workspace.stylex";
 import { Button } from "../ui/button";
+import { WorkspaceSummaryRow } from "./WorkspaceSummaryRow";
 import { Menu } from "../ui/menu";
 import { Tooltip } from "../ui/tooltip";
-import {
-  WS_SUMMARY_LABEL,
-  WS_SUMMARY_RAIL,
-  WS_SUMMARY_ROW,
-} from "../lib/workspace-summary-classes";
-import { cn } from "../ui/cn";
+import { wsSummary } from "../lib/workspace-summary-classes";
 import { IconPeople, IconPlus } from "./icons";
+
+const styles = stylex.create({
+  addGlyph: {
+    color: color.faint,
+  },
+  addLabel: {
+    color: color.dim,
+  },
+  addPlus: {
+    flexShrink: 0,
+    color: {
+      default: color.faint,
+      [stylex.when.ancestor(":hover", wsRowMarker)]: {
+        default: null,
+        [media.hover]: color.fg,
+      },
+    },
+  },
+  // Parked at the heading's right end, its glyph on the rows' right edge.
+  end: {
+    marginInlineStart: "auto",
+    marginInlineEnd: `calc(-1 * ${space.s6})`,
+  },
+});
 
 /**
  * The "+" at the right end of a summary section heading (Review,
@@ -32,16 +55,16 @@ export function WorkspaceSummaryAdd({
           disabled={disabled}
           render={
             <Button
-              variant="ghost"
+              variant="quiet"
               size="sm"
               aria-label={label}
-              className="-mr-1.5 ml-auto size-6 min-h-0 p-0 text-faint hover:text-fg phone:size-11"
+              xstyle={styles.end}
               icon={<IconPlus size={20} />}
             />
           }
         />
       </Tooltip>
-      <Menu.Popup align="end" sideOffset={6} className="min-w-[200px]">
+      <Menu.Popup align="end" sideOffset={6}>
         {children}
       </Menu.Popup>
     </Menu.Root>
@@ -49,10 +72,14 @@ export function WorkspaceSummaryAdd({
 }
 
 /**
- * An empty section (no reviewers, no collaborators) as one row instead of a
+ * An empty section (no reviewers yet) as one row instead of a
  * heading. A lone heading reads as the label of whatever row comes next, so
  * the empty case carries its own glyph like every other row, and the whole
  * row opens the picker.
+ *
+ * `ws-summary-add-row` is a selector hook: under the PR band the summary card
+ * gives the row a section's gap (WorkspaceSummary.tsx), since flush against
+ * the band it read as part of the PR.
  */
 export function WorkspaceSummaryAddRow({
   label,
@@ -70,20 +97,17 @@ export function WorkspaceSummaryAddRow({
   return (
     <Menu.Root>
       <Menu.Trigger
-        className={WS_SUMMARY_ROW}
+        render={<WorkspaceSummaryRow kind="add" />}
         disabled={disabled}
         aria-label={action}
       >
-        <span className={WS_SUMMARY_RAIL}>
-          <IconPeople size={20} className="text-faint" />
+        <span {...stylex.props(wsSummary.rail)}>
+          <IconPeople size={20} {...stylex.props(styles.addGlyph)} />
         </span>
-        <span className={cn(WS_SUMMARY_LABEL, "text-dim")}>{label}</span>
-        <IconPlus
-          size={20}
-          className="shrink-0 text-faint group-hover/ws:text-fg"
-        />
+        <span {...stylex.props(wsSummary.label, styles.addLabel)}>{label}</span>
+        <IconPlus size={20} {...stylex.props(styles.addPlus)} />
       </Menu.Trigger>
-      <Menu.Popup align="end" sideOffset={6} className="min-w-[200px]">
+      <Menu.Popup align="end" sideOffset={6}>
         {children}
       </Menu.Popup>
     </Menu.Root>

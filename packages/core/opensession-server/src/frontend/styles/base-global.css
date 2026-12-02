@@ -62,14 +62,14 @@ body {
 	   text autosizing (-webkit-text-size-adjust: auto) re-scales them per block
 	   from that block's width — so on iPhone the sidebar's rows came out at
 	   inconsistent, larger-than-authored sizes (and grew again in landscape).
-	   Preflight normally pins this to 100%; we deliberately don't ship it (see
-	   styles/tailwind.css), so it has to be set here. */
+	   A CSS reset normally pins this to 100%; the app ships none, so it has
+	   to be set here. */
   -webkit-text-size-adjust: 100%;
   text-size-adjust: 100%;
 }
 
 /* Form controls don't inherit font-weight — the UA stylesheet pins them to
-   regular, and we deliberately don't ship Tailwind preflight to undo that. A
+   regular, and we deliberately ship no CSS reset to undo that. A
    huge share of the UI is <button>-based (sidebar rows, step rows, tabs), so
    without this the body's medium never reaches it. */
 button,
@@ -135,7 +135,7 @@ body:has(.palette-backdrop:not([hidden])) .app {
    nav, headers, tabs and status text behave like a native app — no
    accidental blue highlight when you drag across the UI. Genuine
    content (session messages + the names in them, code, diffs, inputs,
-   and anything tagged .selectable) opts back in just below. */
+   and anything `SELECTABLE`) opts back in on its own element. */
 body {
   -webkit-user-select: none;
   -moz-user-select: none;
@@ -179,50 +179,21 @@ body {
   background: color-mix(in srgb, var(--accent) 55%, transparent);
 }
 
-/* Text the user may legitimately want to select and copy: supporting copy,
-   message rows and their prose, names, system text, code, diffs, inputs. The
-   row wrapper is included on purpose — a drag has to be able to start in a
-   bubble's padding or the gutter beside it (see the transcript rule below) —
-   and the highlight still hugs the words because .msg and .msg-body are flex
-   columns, which is what stopped WebKit painting full-width bands across the
-   gaps. */
-.text-supporting,
+/* Text the user may legitimately want to select and copy opts back in on
+   the element that owns it, in StyleX (`userSelect: "text"`): message rows
+   and their prose (lib/msg-classes.ts, lib/markdown-classes.ts), supporting
+   copy (`SELECTABLE`, ui/dialog-styles.ts), and the whole transcript, whose
+   gutters and gaps select too so a drag can start a few pixels off a glyph
+   (VIEWER_MESSAGES). Their children compute `auto`, which selects as the
+   owner does. What stays here are bare elements and the editable attribute,
+   which no component owns. */
 input,
 textarea,
 select,
 [contenteditable],
 [contenteditable] *,
-.msg,
-.msg *,
-.msg-label,
-.msg-body,
-.msg-body *,
-.msg-system-text,
-.markdown,
-.markdown *,
 code,
-pre,
-.selectable,
-.selectable * {
-  -webkit-user-select: text;
-  -moz-user-select: text;
-  user-select: text;
-  -webkit-touch-callout: default;
-}
-
-/* The transcript is a document, not chrome: the whole reading area selects —
-   row gutters, bubble padding and the space between messages included.
-   Opting in only the text leaves (above) wasn't enough, because a browser
-   refuses to START a selection inside a `user-select: none` region and won't
-   extend out of one: a drag that began a few pixels off a glyph — in the
-   gutter beside a right-aligned user bubble, in the bubble's own 10/14px
-   padding, or between two messages — selected nothing at all, which reads as
-   "messages can't be selected" (reported on the desktop shell). The
-   full-width "gap band" painting that made us narrow this in the first place
-   is handled structurally now: .viewer-messages, .msg and .msg-body are flex
-   columns, which WebKit doesn't band-paint. */
-.viewer-messages,
-.viewer-messages * {
+pre {
   -webkit-user-select: text;
   -moz-user-select: text;
   user-select: text;
@@ -230,9 +201,9 @@ pre,
 }
 
 /* Interactive controls stay unselectable even inside selectable content
-   (e.g. the hover fork button on a message). :is() lifts these to the same
-   specificity as the .viewer-messages opt-in above, so — coming later — they
-   still win inside the transcript. */
+   (e.g. the hover fork button on a message). A StyleX `userSelect` on an
+   element inside a button still wins, which a title that is a button uses.
+   Global: every button, whoever draws it, and everything inside one. */
 :is(button, [role="button"]),
 :is(button, [role="button"]) * {
   -webkit-user-select: none;
@@ -240,9 +211,9 @@ pre,
   user-select: none;
 }
 
-/* No preflight ships, so neutralize the UA button chrome here. The moment an
-   author background/border lands on a <button> (e.g. Tailwind's
-   bg-transparent), browsers drop native appearance and paint the "devolved"
+/* No CSS reset ships, so neutralize the UA button chrome here. The moment an
+   author background/border lands on a <button> (a transparent fill, say),
+   browsers drop native appearance and paint the "devolved"
    2px-outset bevel + buttonface padding instead — iOS renders that as a
    raised 3D card. Every button in the app styles itself via classes; none
    want the native chrome. Scoped to button only — appearance:none would
@@ -257,33 +228,49 @@ button {
   padding: 0;
 }
 
+/* The app's keyboard focus ring as the default, so a control that never
+   sets one shows 2px of accent ink instead of the browser's black outline.
+   :where() keeps it at one class of weight: `focus-ring-inset`, `outline-none`
+   or a primitive's own StyleX focus style still wins. Fields are left out;
+   they show focus on their border. */
+:where(
+  button,
+  a[href],
+  summary,
+  [role="button"],
+  [tabindex]:not([tabindex="-1"])
+):focus-visible {
+  outline: 2px solid var(--accent-ink);
+  outline-offset: 2px;
+}
+
+@media (forced-colors: active) {
+  :where(
+    button,
+    a[href],
+    summary,
+    [role="button"],
+    [tabindex]:not([tabindex="-1"])
+  ):focus-visible {
+    outline-color: Highlight;
+  }
+}
+
 @supports (corner-shape: squircle) {
   /* Turn the squircle treatment on everywhere: every corner radius in this
 	   file is authored as `calc(<value> * var(--rf))` + `corner-shape: var(--cs)`,
-	   so flipping these two tokens rounds up ALL radii at once. 1.35 matches the
-	   bump the Tailwind utilities already ship in tailwind.css, so legacy CSS
-	   and the new UI system land on the same corner. --rp follows on its own:
+	   so flipping these two tokens rounds up ALL radii at once. --rp follows on its own:
 	   it is derived from --rf, so a percentage radius lands back at the value
 	   it is authored with here and takes the circular shrink everywhere else. */
   :root {
     --rf: 1.35;
     --cs: squircle;
-  }
-
-  :where([class*="rounded-"]:not([class*="rounded-full"]), [class~="rounded"]) {
-    corner-shape: squircle;
-  }
-
-  /* Legacy classes that set a radius without any `rounded-*` utility on the
-	   markup, so the rule above cannot reach them. An entry dies with its
-	   class: once a component migrates, its radius comes from a utility and
-	   the name here matches nothing. Read this list as the set of elements
-	   legacy deliberately squircles — `rounded-full` is the one utility
-	   spelling that opts OUT, so migrating one of these to it flattens the
-	   corner at the same radius. Use `rounded-[999px]` for a squircled pill. */
-  .session-link,
-  .sidebar-reopen {
-    corner-shape: squircle;
+    /* The panel's quarter corners (base-theme.css) as the squircle
+	   `corner-shape` draws, so a cut corner meets a rounded one. */
+    --pane-corner-tl: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1 1' preserveAspectRatio='none'%3E%3Cpath d='M0 0L0 1L.001 .744L.004 .639L.01 .558L.017 .491L.027 .433L.039 .381L.053 .335L.069 .293L.088 .255L.109 .22L.133 .188L.159 .159L.188 .133L.22 .109L.255 .088L.293 .069L.335 .053L.381 .039L.433 .027L.491 .017L.558 .01L.639 .004L.744 .001L1 0Z'/%3E%3C/svg%3E");
+    --pane-corner-tr: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1 1' preserveAspectRatio='none'%3E%3Cpath d='M1 0L1 1L.999 .744L.996 .639L.99 .558L.983 .491L.973 .433L.961 .381L.947 .335L.931 .293L.912 .255L.891 .22L.867 .188L.841 .159L.812 .133L.78 .109L.745 .088L.707 .069L.665 .053L.619 .039L.567 .027L.509 .017L.442 .01L.361 .004L.256 .001L0 0Z'/%3E%3C/svg%3E");
+    --pane-corner-bl: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1 1' preserveAspectRatio='none'%3E%3Cpath d='M0 1L0 0L.001 .256L.004 .361L.01 .442L.017 .509L.027 .567L.039 .619L.053 .665L.069 .707L.088 .745L.109 .78L.133 .812L.159 .841L.188 .867L.22 .891L.255 .912L.293 .931L.335 .947L.381 .961L.433 .973L.491 .983L.558 .99L.639 .996L.744 .999L1 1Z'/%3E%3C/svg%3E");
+    --pane-corner-br: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1 1' preserveAspectRatio='none'%3E%3Cpath d='M1 1L1 0L.999 .256L.996 .361L.99 .442L.983 .509L.973 .567L.961 .619L.947 .665L.931 .707L.912 .745L.891 .78L.867 .812L.841 .841L.812 .867L.78 .891L.745 .912L.707 .931L.665 .947L.619 .961L.567 .973L.509 .983L.442 .99L.361 .996L.256 .999L0 1Z'/%3E%3C/svg%3E");
   }
 }
 
@@ -295,4 +282,77 @@ select {
 
 a {
   color: var(--link);
+}
+
+/* ── Rules over children their owner does not render ─────────────────────
+   StyleX styles only an element that carries its class. Every rule below
+   reaches children their owner does not draw and that share no primitive
+   to carry the style themselves. Each is keyed on a data attribute (or hook)
+   the owner sets, and lives here. */
+
+/* A media lightbox diagram (components/MediaLightboxViewer.tsx): the SVG is
+   mermaid's own markup, so it fills its box from here. Global: third-party
+   DOM. */
+[data-lightbox-diagram] > svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+/* The transcript column's rows (lib/session-viewer-classes.ts VIEWER_MESSAGES)
+   take its full width: auto side margins centre them, and in a flex column
+   auto cross-axis margins disable stretching. Global: the rows are a dozen
+   components' roots (the transcript, notices, ask cards, busy rows), with no
+   row primitive to carry it. */
+.viewer-messages > * {
+  width: 100%;
+  flex-shrink: 0;
+}
+/* While the workspace summary card is up, the transcript and the composer step
+   aside by `--ws-summary-step` (`workspaceSummaryShift`). The step moves the
+   children, not the scroller, so the scroll container keeps its own box.
+   Global: the same rows as above, and the composer band's. */
+@media (min-width: 721px) {
+  :is(.viewer-messages, .viewer-input)[data-summary-step] > * {
+    translate: var(--ws-summary-step, 0px) 0;
+  }
+}
+
+/* `ProgressStatusRow` and `ReviewLoopBlock`: opened, the work under a status
+   row is the transcript's own blocks, and the last one drops its bottom
+   margin so the row's margin alone closes the section. Global: the blocks
+   are every kind the transcript renders, each spaced by its own component. */
+[data-progress-work] > :last-child {
+  margin-bottom: 0;
+}
+
+/* `SettingCard` (ui/settings.tsx): an inset rule between its direct children,
+   starting where a row's title starts (SettingRow's 20px inline padding). A
+   child spreading `FULL_RULE` takes the card's full width. Zero specificity
+   (`:where`), so a caller's own StyleX on the child always wins. Global: the
+   rows are any markup a caller sets in the card (a list of sandboxes, a log,
+   a budget bar), dozens with no row primitive to carry it. */
+:where([data-setting-card] > * + *) {
+  position: relative;
+}
+:where([data-setting-card] > * + *)::before {
+  content: "";
+  pointer-events: none;
+  position: absolute;
+  inset-inline: 20px;
+  top: 0;
+  height: 1px;
+  background-color: var(--border);
+}
+:where([data-setting-card] > [data-setting-rule="full"])::before {
+  inset-inline: 0;
+}
+
+/* `SettingRowControl`: on a phone its children cap at the row's width.
+   Global: the children are any control a caller sets there (key chips,
+   pickers, hidden form inputs), with no shared primitive. */
+@media (max-width: 720px) {
+  :where([data-setting-control] > *) {
+    max-width: 100%;
+  }
 }

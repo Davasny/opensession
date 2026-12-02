@@ -1,21 +1,28 @@
 import { describe, expect, test } from "bun:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { OVERLAY_ACTION_HOST } from "../ui/overlay-action";
 import type { TranscriptEntry } from "../lib/types";
 import { MessageLinkProvider } from "../lib/message-link";
+import { MessageCommentsSession } from "../lib/message-comments";
 import {
   setThinkingMessagesPref,
   setTurnPrefs,
 } from "./TranscriptBlocks.test-setup";
+import { stripStylexClasses } from "../lib/strip-stylex-classes";
 
 const { TranscriptBlocks } = await import("./TranscriptBlocks");
 
-describe("session context slot", () => {
-  test("hides the session context row unless its debug preference is on", () => {
+// A settled turn's fold title: "Worked for 12s", or "Worked" without timing.
+const WORKED_TITLE = />Worked(?: for [^<]+)?<\/span>/;
+const WORKED_TITLES = new RegExp(WORKED_TITLE.source, "g");
+
+describe("history loading slot", () => {
+  test("shows the loading status only while older entries load", () => {
     const idle = renderToStaticMarkup(
       <TranscriptBlocks entries={[]} sessionId="os-context-hidden" />,
     );
-    expect(idle).not.toContain("data-session-context");
+    expect(idle).not.toContain("data-history-loading");
     const loading = renderToStaticMarkup(
       <TranscriptBlocks
         entries={[]}
@@ -77,21 +84,23 @@ describe("TranscriptBlocks shipped change action", () => {
     expect(html).toContain("Send to Slack");
     expect(html).toContain('data-brand="slack"');
     expect(html).toContain("%2Ftmp%2Ftoggle-after.png");
-    expect(html).toContain('aria-label="Open screenshot preview"');
-    expect(html).toContain('aria-label="Remove screenshot"');
-    expect(html).toContain("group/overlay-action");
-    expect(html).toContain("group-hover/overlay-action:opacity-100");
-    expect(html).toContain("bg-white");
+    expect(html).toContain('aria-label="Open image preview"');
+    expect(html).toContain('aria-label="Remove image"');
+    // The preview carries the marker the action reveals on, and the action
+    // its white plate.
+    expect(html).toContain(OVERLAY_ACTION_HOST);
+    expect(html).toContain("overlay-action__styles.action");
     expect(html).toContain('aria-label="Add images"');
     expect(html).toContain('aria-label="Slack channel"');
-    expect(html).toContain("border-line bg-surface");
+    expect(html).toContain("field-styles__field.trigger");
     // The channel picker is the app's own searchable select (ui/combobox),
     // not a bare <select> with an overlaid chevron.
     expect(html).toContain("aria-haspopup=");
     expect(html).not.toContain("<select");
-    expect(html).toContain("rounded-[var(--composer-radius)]");
-    expect(html).toContain("smooth-shadow-ring-soft");
-    expect(html).not.toContain("rounded-xl bg-panel p-4");
+    // It is the composer itself, not a card around a form: its own box
+    // (lib/composer-classes) around the field.
+    expect(html).toContain("composer-classes__composerBoxStyles.box");
+    expect(html).toContain("<textarea");
   });
 
   test("finds the PR in the short merge wording too", () => {
@@ -231,7 +240,34 @@ describe("TranscriptBlocks sent message actions", () => {
         />
       </MessageLinkProvider>,
     );
-    expect(html.match(/aria-label="Copy link"/g)).toHaveLength(2);
+    expect(html.match(/aria-label="More message actions"/g)).toHaveLength(2);
+  });
+
+  test("puts Comment in the row only under a teammate's message", () => {
+    const html = renderToStaticMarkup(
+      <MessageCommentsSession value="s1">
+        <TranscriptBlocks
+          owner="Anonymous"
+          entries={[
+            {
+              id: "mine",
+              type: "user",
+              content: "Fix the typo",
+              timestamp: "2026-08-12T12:00:00Z",
+            },
+            {
+              id: "theirs",
+              type: "user",
+              content: "A teammate's message",
+              timestamp: "2026-08-12T12:01:00Z",
+              sender: "Ada",
+            },
+          ]}
+        />
+      </MessageCommentsSession>,
+    );
+    expect(html.match(/aria-label="Comment"/g)).toHaveLength(1);
+    expect(html.match(/aria-label="More message actions"/g)).toHaveLength(2);
   });
 
   test("does not animate a sent message when delivery settles", () => {
@@ -248,8 +284,8 @@ describe("TranscriptBlocks sent message actions", () => {
         pendingDeliveryIds={["pending-message"]}
       />,
     );
-    expect(html).toContain("opacity-70");
-    expect(html).not.toContain("opacity-70 transition-opacity");
+    expect(html).toContain("MessageBubble__styles.pending");
+    // `pending` sets the dimmed opacity only, with no transition of its own.
   });
 
   test("reserves action clearance before the durable row arrives", () => {
@@ -270,7 +306,7 @@ describe("TranscriptBlocks sent message actions", () => {
     const rowClass = html.match(
       /class="([^"]+)"[^>]*data-eid="outbox-client-prompt"/,
     )?.[1];
-    expect(rowClass?.split(" ")).toContain("mb-8.75");
+    expect(rowClass?.split(" ")).toContain("MessageBubble__styles.personTurn");
   });
 });
 
@@ -343,18 +379,18 @@ describe("TranscriptBlocks compact tool runs", () => {
       <TranscriptBlocks live entries={toolEntries} />,
     );
 
-    // The Working row already owns the count. Until the agent writes a real
-    // update, a second grouped-step row would only repeat the same information.
+    // Keep one disclosure until the agent writes a real update. Counts and
+    // individual steps become visible together when someone opens it.
     expect(html).toContain('aria-expanded="false"');
     expect(html).toContain(">Working</span>");
-    expect(html).toContain("2 steps</span>");
+    expect(html).not.toContain("ran 1 command, read 1 file</span>");
     expect(html).not.toContain('data-tool-run="true"');
     expect(html).not.toContain("Show 2 grouped steps");
     expect(html).not.toContain("git status");
     expect(html).not.toContain("package.json");
   });
 
-  test("opens tool-only work directly without repeating its group", () => {
+  test("opens tool-only work to the same closed group a narrated fold has", () => {
     setTurnPrefs("open", "folded");
     const html = renderToStaticMarkup(
       <TranscriptBlocks live entries={toolEntries} />,
@@ -362,11 +398,10 @@ describe("TranscriptBlocks compact tool runs", () => {
 
     expect(html).toContain('aria-expanded="true"');
     expect(html).toContain(">Working</span>");
-    expect(html).toContain("2 steps</span>");
-    expect(html).not.toContain('data-tool-run="true"');
-    expect(html).not.toContain("Show 2 grouped steps");
-    expect(html).toContain("git status");
-    expect(html).toContain("package.json");
+    expect(html).toContain("Ran 1 command, read 1 file");
+    expect(html).not.toContain("ran 1 command, read 1 file");
+    expect(html.match(/data-tool-run="true"/g)).toHaveLength(1);
+    expect(html).toContain("Show 2 grouped steps");
     setTurnPrefs(null);
   });
 
@@ -407,19 +442,20 @@ describe("TranscriptBlocks compact tool runs", () => {
         <TranscriptBlocks live entries={runningTurn} />,
       );
       expect(html).toContain(">Working</span>");
-      expect(html).not.toContain(">Worked</span>");
-      expect(html).toContain("cargo test --release zz_timing");
-      expect(html.indexOf("cargo test")).toBeLessThan(
+      expect(html).not.toMatch(WORKED_TITLE);
+      expect(html).toContain("Ran 1 command");
+      expect(html.indexOf("Ran 1 command")).toBeLessThan(
         html.indexOf("Are you on option B?"),
       );
     });
 
-    test("shows the running step with a spinner, not a missing result", () => {
+    test("shimmers the running step's title, with no spinner or missing result", () => {
       setTurnPrefs("open", "open");
       const html = renderToStaticMarkup(
         <TranscriptBlocks live entries={runningTurn} />,
       );
-      expect(html).toContain("animate-spin");
+      expect(html).toContain('data-text-shimmer=""');
+      expect(html).not.toContain("spinner__styles");
       setTurnPrefs(null);
     });
 
@@ -428,7 +464,7 @@ describe("TranscriptBlocks compact tool runs", () => {
       const html = renderToStaticMarkup(
         <TranscriptBlocks entries={runningTurn} />,
       );
-      expect(html).toContain(">Worked</span>");
+      expect(html).toMatch(WORKED_TITLE);
     });
 
     test("settles once the tool returns", () => {
@@ -448,7 +484,7 @@ describe("TranscriptBlocks compact tool runs", () => {
           ]}
         />,
       );
-      expect(html).toContain(">Worked</span>");
+      expect(html).toMatch(WORKED_TITLE);
     });
   });
 
@@ -461,7 +497,7 @@ describe("TranscriptBlocks compact tool runs", () => {
     expect(html).not.toContain('data-tool-run="true"');
     expect(html).toContain('aria-expanded="false"');
     expect(html).toContain(">Working</span>");
-    expect(html).toContain("1 step</span>");
+    expect(html).not.toContain("ran 1 command</span>");
     expect(html).not.toContain("git status");
   });
 
@@ -481,7 +517,7 @@ describe("TranscriptBlocks compact tool runs", () => {
       />,
     );
 
-    expect(html).toContain(">Worked</span>");
+    expect(html).toMatch(WORKED_TITLE);
     expect(html).not.toContain("git status");
     expect(html).toContain("The repository is clean.");
   });
@@ -531,6 +567,310 @@ describe("TranscriptBlocks compact tool runs", () => {
     expect(html.indexOf("Finished both checks.")).toBeGreaterThan(reply);
     // Only the first reply leaves the fold; later narration is still work.
     expect(html).not.toContain("Reading the lockfile next.");
+  });
+
+  test("keeps one fold when the text after a mid-turn message follows a step", () => {
+    setTurnPrefs(null);
+    const html = renderToStaticMarkup(
+      <TranscriptBlocks
+        entries={[
+          ...toolEntries.slice(0, 3),
+          {
+            id: "steer",
+            type: "user",
+            content: "How long is left?",
+            timestamp: "2026-08-13T06:00:03.500Z",
+          },
+          ...bashCall(2, "git fetch"),
+          {
+            id: "progress",
+            type: "assistant",
+            content: "Writing the web side now.",
+            timestamp: "2026-08-13T06:00:05.500Z",
+          },
+          ...bashCall(3, "bun test"),
+          {
+            id: "answer",
+            type: "assistant",
+            content: "Finished both checks.",
+            timestamp: "2026-08-13T06:00:09Z",
+          },
+        ]}
+      />,
+    );
+
+    // One fold above the message and one below it, not two below it.
+    const below = html.slice(html.indexOf("How long is left?"));
+    expect(below.match(WORKED_TITLES)).toHaveLength(1);
+    expect(html).not.toContain("Writing the web side now.");
+    expect(html).toContain("Finished both checks.");
+  });
+
+  test("keeps a mid-turn compaction inside one Worked group", () => {
+    setTurnPrefs(null);
+    const compaction: TranscriptEntry = {
+      id: "compaction",
+      type: "system",
+      noticeKind: "compaction",
+      content: "Handoff summary",
+      timestamp: "2026-08-13T06:00:02.500Z",
+    };
+    const html = renderToStaticMarkup(
+      <TranscriptBlocks
+        entries={[
+          ...toolEntries.slice(0, 3),
+          compaction,
+          ...toolEntries.slice(3),
+          {
+            id: "answer",
+            type: "assistant",
+            content: "The repository is clean.",
+            timestamp: "2026-08-13T06:03:07Z",
+          },
+        ]}
+      />,
+    );
+
+    // One group, timed across the compaction from its first step to its last.
+    expect(html.match(WORKED_TITLES)).toEqual([">Worked for 3s</span>"]);
+    expect(html).toContain("The repository is clean.");
+  });
+
+  test("folds an automated event and its work into one row named by the event", () => {
+    setTurnPrefs(null);
+    const event: TranscriptEntry = {
+      id: "conflict",
+      type: "user",
+      content:
+        "[GitHub] PR #5682 “Add a toggle” now has merge conflicts with its base branch. https://github.com/acme/app/pull/5682 This session is assigned to handle it.",
+      timestamp: "2026-08-13T05:50:00Z",
+    };
+    const html = renderToStaticMarkup(
+      <TranscriptBlocks
+        entries={[
+          event,
+          ...toolEntries.slice(1),
+          {
+            id: "answer",
+            type: "assistant",
+            content: "PR #5682 is conflict-free.",
+            timestamp: "2026-08-13T06:01:00Z",
+          },
+        ]}
+      />,
+    );
+    expect(html).toContain(
+      '>PR #5682 now has merge conflicts with its base branch</span><span class="ReviewLoopBlock__styles.meta">· 11m</span>',
+    );
+    // Neither the event's centered notice nor a second "Worked" row.
+    expect(html).not.toContain("Add a toggle");
+    expect(html).not.toMatch(WORKED_TITLE);
+    expect(html).toContain("PR #5682 is conflict-free.");
+
+    const open = renderToStaticMarkup(
+      <TranscriptBlocks
+        reviewLoopsOpen
+        entries={[
+          event,
+          ...toolEntries.slice(1),
+          {
+            id: "answer",
+            type: "assistant",
+            content: "PR #5682 is conflict-free.",
+            timestamp: "2026-08-13T06:01:00Z",
+          },
+        ]}
+      />,
+    );
+    // Opened, no instructions meant for the agent and no link to the PR
+    // the row already names.
+    expect(open).not.toContain("assigned to handle it");
+    expect(open).not.toContain("pull/5682");
+  });
+
+  test("an opened CI failure row lists each failed check as a short link", () => {
+    setTurnPrefs(null);
+    const open = renderToStaticMarkup(
+      <TranscriptBlocks
+        reviewLoopsOpen
+        entries={[
+          {
+            id: "ci",
+            type: "user",
+            content:
+              "[GitHub] CI failed on PR #563 at db9dba6729:\n- Secret scan (failure): https://github.com/acme/app/actions/runs/1\n\nThis session is assigned to handle it. Read the failing jobs' logs, fix the cause and push.",
+            timestamp: "2026-08-13T05:50:00Z",
+          },
+          ...toolEntries.slice(1),
+          {
+            id: "answer",
+            type: "assistant",
+            content: "The failure is not from this PR.",
+            timestamp: "2026-08-13T06:01:00Z",
+          },
+        ]}
+      />,
+    );
+    expect(open).toContain(">CI failed on PR #563 at db9dba6729</span>");
+    expect(open).toContain(
+      'href="https://github.com/acme/app/actions/runs/1" target="_blank" rel="noopener">Secret scan · failure</a>',
+    );
+    expect(open).not.toContain("assigned to handle it");
+    expect(open.match(/>CI failed on PR #563/g)).toHaveLength(1);
+  });
+
+  test("an automated event answered with a status is one status row", () => {
+    setTurnPrefs(null);
+    const entries: TranscriptEntry[] = [
+      {
+        id: "conflict",
+        type: "user",
+        content:
+          "[GitHub] PR #5682 “Add a toggle” now has merge conflicts with its base branch. https://github.com/acme/app/pull/5682 This session is assigned to handle it.",
+        timestamp: "2026-08-13T05:50:00Z",
+      },
+      ...toolEntries.slice(1),
+      {
+        id: "status",
+        type: "assistant",
+        content: "✓ **Merge conflicts**: Resolved",
+        timestamp: "2026-08-13T06:01:00Z",
+      },
+    ];
+    const html = renderToStaticMarkup(<TranscriptBlocks entries={entries} />);
+    expect(html.match(/data-progress-topic=/g)).toHaveLength(1);
+    expect(html).toContain("Merge conflicts: Resolved");
+    expect(html).toContain(
+      '<span class="ProgressStatusRow__styles.fixed">· 11m</span>',
+    );
+    // A quiet gray line: no glyph or bold topic.
+    expect(html).not.toContain("<strong");
+    // No event row, Worked row or answer footer beside it.
+    expect(html).not.toContain("now has merge conflicts");
+    expect(html).not.toMatch(WORKED_TITLE);
+    expect(html).not.toContain('aria-label="Copy message"');
+
+    const open = renderToStaticMarkup(
+      <TranscriptBlocks reviewLoopsOpen entries={entries} />,
+    );
+    // Opened, no instructions meant for the agent and no link to the PR
+    // the row already names.
+    expect(open).not.toContain("assigned to handle it");
+    expect(open).not.toContain("pull/5682");
+    expect(open).toContain("Ran 1 command, read 1 file");
+  });
+
+  test("a reply that opens with a status shows only its prose", () => {
+    setTurnPrefs(null);
+    const html = renderToStaticMarkup(
+      <TranscriptBlocks
+        entries={[
+          ...toolEntries,
+          {
+            id: "answer",
+            type: "assistant",
+            content:
+              "◷ **Native build**: Running\n\nI didn't start a new build: one is already queued.",
+            timestamp: "2026-08-13T06:00:35Z",
+          },
+        ]}
+      />,
+    );
+    expect(html).not.toContain("Native build");
+    expect(html).toMatch(WORKED_TITLE);
+    expect(html).toContain("one is already queued");
+  });
+
+  test("a status line opening a reply with no work above it is dropped too", () => {
+    setTurnPrefs(null);
+    const html = renderToStaticMarkup(
+      <TranscriptBlocks
+        entries={[
+          {
+            id: "answer",
+            type: "assistant",
+            content:
+              "✓ **Header icons**: Live\n\nThe bigger header icons are deployed.",
+            timestamp: "2026-08-13T06:00:35Z",
+          },
+        ]}
+      />,
+    );
+    expect(html).not.toContain("Header icons</strong>");
+    expect(html).toContain("The bigger header icons are deployed.");
+  });
+
+  test("a status line closing a reply is dropped as well", () => {
+    setTurnPrefs(null);
+    const html = renderToStaticMarkup(
+      <TranscriptBlocks
+        entries={[
+          {
+            id: "answer",
+            type: "assistant",
+            content:
+              "The other session is publishing.\n\n◷ **Tab padding publish**: Waiting on the other session",
+            timestamp: "2026-08-13T06:00:35Z",
+          },
+        ]}
+      />,
+    );
+    expect(html).not.toContain("Tab padding publish");
+    expect(html).toContain("The other session is publishing.");
+  });
+
+  test("keeps how long the turn worked on its row, ahead of the icons", () => {
+    setTurnPrefs(null);
+    // The duration leads the row, right before the copy button.
+    const footerDuration =
+      /TurnFooter__styles.duration[^"]*"[^>]*>3s<\/span><div[^>]*><button[^>]*aria-label="Copy message"/;
+    const answer: TranscriptEntry = {
+      id: "answer",
+      type: "assistant",
+      content: "The repository is clean.",
+      timestamp: "2026-08-13T06:03:07Z",
+    };
+    const worked = renderToStaticMarkup(
+      <TranscriptBlocks entries={[...toolEntries, answer]} />,
+    );
+    expect(worked).toContain("Worked for");
+    expect(worked).toContain('aria-label="Copy message"');
+    expect(worked).toMatch(footerDuration);
+  });
+
+  test("keeps a compaction between turns as its own line", () => {
+    setTurnPrefs(null);
+    const html = renderToStaticMarkup(
+      <TranscriptBlocks
+        entries={[
+          ...toolEntries.slice(0, 3),
+          {
+            id: "answer",
+            type: "assistant",
+            content: "The repository is clean.",
+            timestamp: "2026-08-13T06:00:03Z",
+          },
+          {
+            id: "compaction",
+            type: "system",
+            noticeKind: "compaction",
+            content: "Handoff summary",
+            timestamp: "2026-08-13T06:00:04Z",
+          },
+          {
+            id: "next",
+            type: "user",
+            content: "Now check the manifest",
+            timestamp: "2026-08-13T06:00:05Z",
+          },
+        ]}
+      />,
+    );
+
+    expect(html).toContain("Context compacted");
+    expect(html.indexOf("The repository is clean.")).toBeLessThan(
+      html.indexOf("Context compacted"),
+    );
   });
 
   test("keeps narration folded after a message sent between turns", () => {
@@ -596,7 +936,7 @@ describe("TranscriptBlocks compact tool runs", () => {
       />,
     );
 
-    expect(html.match(/>Worked<\/span>/g)).toHaveLength(1);
+    expect(html.match(WORKED_TITLES)).toHaveLength(1);
     expect(html).not.toContain("Found the relevant file.");
     expect(html).not.toContain("git status");
     expect(html).not.toContain("package.json");
@@ -604,7 +944,8 @@ describe("TranscriptBlocks compact tool runs", () => {
   });
 
   test("does not split work on a delivery row that renders nothing", () => {
-    setTurnPrefs(null);
+    // Open, so the one header's counts show it holds both runs.
+    setTurnPrefs("open", "folded");
     const html = renderToStaticMarkup(
       <TranscriptBlocks
         entries={[
@@ -627,12 +968,12 @@ describe("TranscriptBlocks compact tool runs", () => {
       />,
     );
 
-    expect(html.match(/>Worked<\/span>/g)).toHaveLength(1);
-    expect(html).toContain("2 steps");
-    expect(html).not.toContain("1 step");
+    expect(html.match(WORKED_TITLES)).toHaveLength(1);
+    expect(html).toContain("Ran 1 command, read 1 file");
+    setTurnPrefs(null);
   });
 
-  test("folds edits into the run and counts their lines on the row", () => {
+  test("keeps edit counts and line totals inside the work fold", () => {
     setTurnPrefs(null);
     const edit = (n: number, path: string): TranscriptEntry[] => [
       {
@@ -652,72 +993,89 @@ describe("TranscriptBlocks compact tool runs", () => {
         timestamp: `2026-08-13T06:00:0${n}.500Z`,
       },
     ];
-    const html = renderToStaticMarkup(
-      <TranscriptBlocks
-        live
-        entries={[
-          {
-            id: "prompt",
-            type: "user",
-            content: "Rework the button",
-            timestamp: "2026-08-13T06:00:00Z",
-          },
-          ...edit(1, "/tmp/button.tsx"),
-          ...edit(2, "/tmp/button.tsx"),
-          ...edit(3, "/tmp/other.tsx"),
-          ...bashCall(1, "bun test"),
-        ]}
-      />,
-    );
+    const render = () =>
+      renderToStaticMarkup(
+        <TranscriptBlocks
+          live
+          entries={[
+            {
+              id: "prompt",
+              type: "user",
+              content: "Rework the button",
+              timestamp: "2026-08-13T06:00:00Z",
+            },
+            ...edit(1, "/tmp/button.tsx"),
+            ...edit(2, "/tmp/button.tsx"),
+            ...edit(3, "/tmp/other.tsx"),
+            ...bashCall(1, "bun test"),
+          ]}
+        />,
+      );
 
-    // The one Working row carries both the total and the lines moved. The
-    // individual calls stay behind that row until someone opens it.
-    expect(html).not.toContain('data-tool-run="true"');
-    expect(html).toContain('aria-expanded="false"');
-    expect(html).toContain("4 steps");
+    const closed = render();
+    expect(closed).toContain('aria-expanded="false"');
+    expect(closed).not.toContain("edited 2 files, ran 1 command");
+    expect(closed).not.toContain("+3");
+    expect(closed).not.toContain('data-eid="edit-1"');
+    setTurnPrefs("open");
+    const html = render();
+
+    // Open, the calls sit in one closed group that carries the counts.
+    expect(html.match(/data-tool-run="true"/g)).toHaveLength(1);
+    expect(html).toContain('aria-expanded="true"');
+    expect(html).toContain("Edited 2 files, ran 1 command");
     expect(html).toContain("+3");
     expect(html).toContain("-3");
-    expect(html).not.toContain("Show 4 grouped steps");
+    expect(html).toContain("Show 4 grouped steps");
     expect(html).not.toContain('data-eid="edit-1"');
+    setTurnPrefs(null);
   });
 
-  test("keeps server-derived code totals on the one Working row", () => {
+  test("keeps server-derived code totals inside the work fold", () => {
     setTurnPrefs(null);
-    const html = renderToStaticMarkup(
-      <TranscriptBlocks
-        live
-        entries={[
-          {
-            id: "prompt",
-            type: "user",
-            content: "Implement it",
-            timestamp: "2026-08-13T06:00:00Z",
-          },
-          {
-            id: "remote-edit",
-            type: "tool_use",
-            toolUseId: "remote-edit-call",
-            toolName: "remote_code_change",
-            toolInput: {},
-            content: "Editing",
-            timestamp: "2026-08-13T06:00:01Z",
-            presentation: {
-              canonical: "Edit",
-              name: "Edit",
-              family: "edit",
-              detail: { kind: "none" },
-              lineStats: { additions: 400, deletions: 23 },
+    const render = () =>
+      renderToStaticMarkup(
+        <TranscriptBlocks
+          live
+          entries={[
+            {
+              id: "prompt",
+              type: "user",
+              content: "Implement it",
+              timestamp: "2026-08-13T06:00:00Z",
             },
-          },
-        ]}
-      />,
-    );
+            {
+              id: "remote-edit",
+              type: "tool_use",
+              toolUseId: "remote-edit-call",
+              toolName: "remote_code_change",
+              toolInput: {},
+              content: "Editing",
+              timestamp: "2026-08-13T06:00:01Z",
+              presentation: {
+                canonical: "Edit",
+                name: "Edit",
+                family: "edit",
+                detail: { kind: "none" },
+                lineStats: { additions: 400, deletions: 23 },
+              },
+            },
+          ]}
+        />,
+      );
+
+    const closed = render();
+    expect(closed).not.toContain("edited 1 file");
+    expect(closed).not.toContain("+400");
+    setTurnPrefs("open");
+    const html = render();
 
     expect(html).toContain(">Working</span>");
-    expect(html).toContain("1 step</span>");
+    expect(html).toContain("Edited 1 file");
     expect(html).toContain("+400");
     expect(html).toContain("-23");
-    expect(html).not.toContain('data-tool-run="true"');
+    expect(html).toContain('data-tool-run="true"');
+    setTurnPrefs(null);
   });
 
   test("shows every call in place under the always-expanded preference", () => {
@@ -726,9 +1084,8 @@ describe("TranscriptBlocks compact tool runs", () => {
       <TranscriptBlocks live entries={toolEntries} />,
     );
 
-    // Nothing to disclose, so no grouped row and no indent under one.
+    // Nothing to disclose, so no grouped row.
     expect(html).not.toContain('data-tool-run="true"');
-    expect(html).not.toContain('class="ml-3"');
     expect(html).toContain("git status");
     expect(html).toContain("package.json");
     setTurnPrefs(null);
@@ -762,60 +1119,70 @@ describe("TranscriptBlocks compact tool runs", () => {
     expect(html).not.toContain("git diff");
   });
 
-  test("keeps incidental media status without repeating failures on the compact row", () => {
+  test("keeps incidental media counts inside the work fold", () => {
     setTurnPrefs(null);
-    const html = renderToStaticMarkup(
-      <TranscriptBlocks
-        live
-        entries={[
-          {
-            id: "prompt",
-            type: "user",
-            content: "Verify it",
-            timestamp: "2026-08-13T06:00:00Z",
-          },
-          {
-            id: "bash",
-            type: "tool_use",
-            toolUseId: "bash-call",
-            toolName: "bash",
-            toolInput: { command: "bun test" },
-            content: "Using bash",
-            timestamp: "2026-08-13T06:00:01Z",
-          },
-          {
-            id: "bash-result",
-            type: "tool_result",
-            toolUseId: "bash-call",
-            content: "failed",
-            isError: true,
-            timestamp: "2026-08-13T06:00:02Z",
-          },
-          {
-            id: "read",
-            type: "tool_use",
-            toolUseId: "read-call",
-            toolName: "read",
-            toolInput: { filePath: "/tmp/after.png" },
-            content: "Using read",
-            timestamp: "2026-08-13T06:00:03Z",
-          },
-          {
-            id: "read-result",
-            type: "tool_result",
-            toolUseId: "read-call",
-            content: "Image read successfully",
-            images: ["/media?path=after.png"],
-            timestamp: "2026-08-13T06:00:04Z",
-          },
-        ]}
-      />,
-    );
+    const render = () =>
+      renderToStaticMarkup(
+        <TranscriptBlocks
+          live
+          entries={[
+            {
+              id: "prompt",
+              type: "user",
+              content: "Verify it",
+              timestamp: "2026-08-13T06:00:00Z",
+            },
+            {
+              id: "bash",
+              type: "tool_use",
+              toolUseId: "bash-call",
+              toolName: "bash",
+              toolInput: { command: "bun test" },
+              content: "Using bash",
+              timestamp: "2026-08-13T06:00:01Z",
+            },
+            {
+              id: "bash-result",
+              type: "tool_result",
+              toolUseId: "bash-call",
+              content: "failed",
+              isError: true,
+              timestamp: "2026-08-13T06:00:02Z",
+            },
+            {
+              id: "read",
+              type: "tool_use",
+              toolUseId: "read-call",
+              toolName: "read",
+              toolInput: { filePath: "/tmp/after.png" },
+              content: "Using read",
+              timestamp: "2026-08-13T06:00:03Z",
+            },
+            {
+              id: "read-result",
+              type: "tool_result",
+              toolUseId: "read-call",
+              content: "Image read successfully",
+              images: ["/media?path=after.png"],
+              timestamp: "2026-08-13T06:00:04Z",
+            },
+          ]}
+        />,
+      );
+
+    const closed = render();
+    expect(closed).not.toContain("data-run-images");
+    expect(closed).not.toContain("1 image");
+    expect(closed).not.toContain("1 media");
+    setTurnPrefs("open");
+    const html = render();
 
     expect(html).not.toContain("1 failed");
     expect(html).not.toContain("failed step");
-    expect(html).toContain("1 image");
-    expect(html).toContain("1 media");
+    // Open, the run shows the picture itself under its row, not a count.
+    expect(html).toContain("data-run-images");
+    expect(html).toContain('src="/media?path=after.png"');
+    setTurnPrefs(null);
   });
 
   test("keeps featured media and subagents as direct rows", () => {
@@ -988,7 +1355,7 @@ describe("TranscriptBlocks turn work and tool call preferences", () => {
       <TranscriptBlocks entries={narratedTurn} />,
     );
 
-    expect(html.match(/>Worked<\/span>/g)).toHaveLength(1);
+    expect(html.match(WORKED_TITLES)).toHaveLength(1);
     expect(html).not.toContain("The repository is clean.");
     expect(html).not.toContain("git status");
     expect(html).toContain("All good.");
@@ -1005,7 +1372,8 @@ describe("TranscriptBlocks turn work and tool call preferences", () => {
     expect(running).toContain('data-narration=""');
     expect(running).toContain('data-tool-run="true"');
     expect(running).not.toContain("git status");
-    expect(running).toContain("bun test");
+    expect(running).not.toContain("bun test");
+    expect(running).toContain("Ran 1 command, read 1 file");
 
     const settled = renderToStaticMarkup(
       <TranscriptBlocks entries={narratedTurn} />,
@@ -1032,12 +1400,12 @@ describe("TranscriptBlocks turn work and tool call preferences", () => {
       />,
     );
 
-    expect(html).toContain("<strong>All good</strong>");
+    expect(stripStylexClasses(html)).toContain("<strong>All good</strong>");
     expect(html).not.toContain("The repository is clean.");
     setTurnPrefs(null);
   });
 
-  test("keeps completed output visible across a background wake", () => {
+  test("a background wake continues the same message", () => {
     setTurnPrefs("folded", "folded");
     const html = renderToStaticMarkup(
       <TranscriptBlocks
@@ -1089,11 +1457,16 @@ describe("TranscriptBlocks turn work and tool call preferences", () => {
       />,
     );
 
-    expect(html).toContain("Implemented and committed. Deployment is running.");
+    // The agent picked the task back up itself, so both turns read as one
+    // message: one work row above the answer that reports.
+    expect(html).not.toContain(
+      "Implemented and committed. Deployment is running.",
+    );
     expect(html).toContain("Deployment verified.");
-    // The woken turn's work folds into the check-back row.
-    expect(html.match(/>Worked<\/span>/g)).toHaveLength(1);
-    expect(html).toContain('aria-label="Checked back, once"');
+    expect(html.match(WORKED_TITLES)).toHaveLength(1);
+    expect(html).toContain('aria-label="Worked for 1m"');
+    expect(html).not.toContain("Checked back");
+    expect(html).not.toContain("Working");
     expect(html).not.toContain('data-eid="wait-boundary"');
     setTurnPrefs(null);
   });
@@ -1150,9 +1523,14 @@ describe("TranscriptBlocks turn work and tool call preferences", () => {
 
     expect(html.match(/data-reasoning=""/g)).toHaveLength(2);
     expect(html).not.toContain("Inspecting the current state");
-    expect(html).toContain("The first probe found an older release.");
+    // A thinking step reads like a tool row: its latest heading, the trace
+    // behind it one click away.
+    expect(html).not.toContain("The first probe found an older release.");
     expect(html).toContain("Checking deployment status");
     expect(html).toContain("Verifying the release");
+    setTurnPrefs("open", "open");
+    const open = renderToStaticMarkup(<TranscriptBlocks entries={entries} />);
+    expect(open).toContain("The first probe found an older release.");
     setTurnPrefs(null);
     setThinkingMessagesPref(null);
   });
@@ -1267,8 +1645,9 @@ describe("TranscriptBlocks turn work and tool call preferences", () => {
     ];
     setTurnPrefs("folded", "folded");
     const folded = renderToStaticMarkup(<TranscriptBlocks entries={entries} />);
-    expect(folded.match(/>Worked<\/span>/g)).toHaveLength(1);
-    expect(folded).toContain("2 steps");
+    expect(folded.match(WORKED_TITLES)).toHaveLength(1);
+    // Shut and settled, the header is the title alone.
+    expect(folded).not.toContain("ran 2 commands");
     expect(folded).not.toContain("Checking deployment status");
 
     setTurnPrefs("open", "folded");
@@ -1317,11 +1696,13 @@ describe("TranscriptBlocks turn work and tool call preferences", () => {
         ]}
       />,
     );
-    expect(proseReasoning.match(/>Thinking<\/span>/g)).toHaveLength(2);
+    // The running call after the thought is the newest step, so it alone
+    // shimmers and the thought's title renders once, settled.
+    expect(proseReasoning.match(/>Thinking<\/span>/g)).toHaveLength(1);
     expect(proseReasoning).toContain(
       "I should inspect the current state first.",
     );
-    expect(proseReasoning).toContain('data-text-shimmer=""');
+    expect(proseReasoning.match(/data-text-shimmer=""/g)).toHaveLength(1);
     setTurnPrefs(null);
     setThinkingMessagesPref(null);
   });
@@ -1515,7 +1896,8 @@ describe("TranscriptBlocks featured media outlives the fold", () => {
     );
 
     expect(html).toContain('src="/media?path=demo.mp4"');
-    expect(html).toContain("md-video");
+    expect(html).toContain("md-player-video");
+    expect(html).toContain('aria-label="Play demo.mp4"');
   });
 
   test("renders one tile for a loop that captured to the same path twice", () => {
@@ -1611,7 +1993,7 @@ describe("TranscriptBlocks check-backs", () => {
     timestamp: at(second),
   });
 
-  test("folds consecutive self-started turns and keeps only the last report", () => {
+  test("folds a task the agent picked back up into one message", () => {
     const html = renderToStaticMarkup(
       <TranscriptBlocks
         entries={[
@@ -1641,11 +2023,32 @@ describe("TranscriptBlocks check-backs", () => {
         ]}
       />,
     );
-    expect(html).toContain("Pushed; waiting on CI.");
-    expect(html).toContain('aria-label="Checked back, 3 times"');
+    expect(html).not.toContain("Pushed; waiting on CI.");
+    expect(html).not.toContain("Checked back");
+    expect(html).toContain('aria-label="Worked for 31s"');
     expect(html).not.toContain("Still waiting on the approval gate.");
     expect(html).not.toContain("Still waiting, nothing broken.");
     expect(html).toContain("CI finished: 52 passed.");
+  });
+
+  test("a finished turn stops saying Working once the agent checks back", () => {
+    const html = renderToStaticMarkup(
+      <TranscriptBlocks
+        live
+        entries={[
+          { id: "ask", type: "user", content: "Open the PR", timestamp: at(0) },
+          tool("push", 1),
+          say("blocked", "Pushed; the PR opens on retry.", 2),
+          wake("wake-1", 10),
+          tool("retry", 11),
+        ]}
+      />,
+    );
+    // Until the check-back answers, the earlier answer is still the report.
+    expect(html).toContain("Pushed; the PR opens on retry.");
+    expect(html).toContain("Checking back");
+    expect(html).not.toContain(">Working<");
+    expect(html.match(WORKED_TITLES)).toHaveLength(1);
   });
 
   test("a human message ends the fold and stays visible", () => {
@@ -1672,8 +2075,10 @@ describe("TranscriptBlocks check-backs", () => {
         ]}
       />,
     );
-    // The second fold takes in the later wake, so its last answer reports.
-    expect(html.match(/aria-label="Checked back, /g)).toHaveLength(2);
+    // Each person's request gets one message; the second takes in the later
+    // wake, so its last answer reports.
+    expect(html.match(/aria-label="Worked for /g)).toHaveLength(2);
+    expect(html).not.toContain("Checked back");
     expect(html).toContain("Nothing new.");
     expect(html).toContain("CI is green.");
     expect(html).toContain("Now merge it");
@@ -1713,6 +2118,91 @@ describe("TranscriptBlocks check-backs", () => {
     } finally {
       setTurnPrefs(null);
     }
+  });
+
+  const nudge = (id: string, second: number): TranscriptEntry => ({
+    ...wake(id, second),
+    turnBoundaryKind: "nudge",
+  });
+  const ask: TranscriptEntry = {
+    id: "ask",
+    type: "user",
+    content: "Ask the questions with more context",
+    timestamp: at(0),
+  };
+
+  test("an answer stays visible when a nudge to continue starts the next turn", () => {
+    const entries = [
+      ask,
+      tool("read-doc", 1),
+      say("answer", "Here are the three open questions.", 2),
+      nudge("nudge-1", 3),
+      { ...say("think", "The nudge is a mistake.", 4), isReasoning: true },
+      say("repeat", "Waiting on your answers to the three questions.", 5),
+    ];
+    const html = renderToStaticMarkup(<TranscriptBlocks entries={entries} />);
+    expect(html).toContain("Here are the three open questions.");
+    expect(html).toContain("Waiting on your answers to the three questions.");
+    // The nudged turn is ordinary work, not a check-back, and the boundary
+    // itself never renders.
+    expect(html).not.toContain("Checked back");
+    expect(html).not.toContain('data-eid="nudge-1"');
+
+    // Without the boundary the two turns read as one, and the answer is
+    // narration inside its fold.
+    const merged = renderToStaticMarkup(
+      <TranscriptBlocks
+        entries={entries.filter((entry) => entry.id !== "nudge-1")}
+      />,
+    );
+    expect(merged).not.toContain("Here are the three open questions.");
+  });
+
+  test("a nudge inside a task the agent picked back up folds with it", () => {
+    const html = renderToStaticMarkup(
+      <TranscriptBlocks
+        entries={[
+          ask,
+          say("plan", "Research is done. Next: the doc.", 1),
+          nudge("nudge-1", 2),
+          tool("write-doc", 3),
+          say("done", "The doc is written; CI is running.", 4),
+          wake("wake-1", 10),
+          tool("look-1", 11),
+          say("green", "CI is green.", 12),
+        ]}
+      />,
+    );
+    expect(html).not.toContain("Research is done. Next: the doc.");
+    expect(html).not.toContain("The doc is written; CI is running.");
+    expect(html).toContain("CI is green.");
+    expect(html).not.toContain("Checked back");
+    expect(html.match(WORKED_TITLES)).toHaveLength(1);
+  });
+
+  test("a nudge between check-backs stays inside their fold", () => {
+    const html = renderToStaticMarkup(
+      <TranscriptBlocks
+        entries={[
+          ask,
+          say("first", "Pushed; waiting on CI.", 1),
+          wake("wake-1", 10),
+          tool("look-1", 11),
+          say("still", "Still running. More when it finishes.", 12),
+          nudge("nudge-1", 13),
+          say("repeat", "Nothing to do until CI finishes.", 14),
+          wake("wake-2", 20),
+          tool("look-2", 21),
+          say("green", "CI is green.", 22),
+        ]}
+      />,
+    );
+    expect(html).not.toContain("Pushed; waiting on CI.");
+    expect(html).not.toContain("Checked back");
+    expect(html).not.toContain("Still running.");
+    expect(html).not.toContain("Nothing to do until CI finishes.");
+    expect(html).not.toContain('data-eid="nudge-1"');
+    expect(html).toContain("CI is green.");
   });
 });
 
@@ -1778,7 +2268,6 @@ describe("TranscriptBlocks review loops", () => {
     expect(html).toContain("Ready to merge");
     expect(html).not.toContain("5/5");
     expect(html).not.toContain("8 checks passed");
-    expect(html).not.toContain("border-l border-line pl-3");
   });
 
   test("keeps the verdict when a legacy user-shaped status notice follows", () => {
@@ -1861,19 +2350,18 @@ describe("TranscriptBlocks review loops", () => {
     );
     expect(html).toContain('aria-expanded="true"');
     expect(html).toContain('data-tool-run="true"');
-    expect(html).toContain(">2 steps<");
+    expect(html).toContain(">Read 2 files<");
     expect(html).not.toContain("report.txt");
     expect(html).toContain('aria-label="Review passed"');
     expect(html).toContain("M4.75 12C4.75 7.99594");
     expect(html).toContain("M9.75 12.75L10.1837 13.6744");
-    expect(html).toContain("text-faint");
+    expect(html).toContain("ReviewLoopBlock__styles.resultPassed");
     expect(html).toContain("1 round · 5/5 · 8 checks passed");
-    expect(html).toContain("mt-0.5 pl-2");
-    expect(html).toContain(
-      "flex size-[22px] flex-none self-center items-center justify-center",
-    );
-    expect(html).toContain("-translate-y-px");
-    expect(html).not.toContain(">Worked<");
+    expect(html).toContain("ReviewLoopBlock__styles.work");
+    expect(html).toContain('data-progress-work=""');
+    expect(html).toContain("ReviewLoopBlock__styles.resultGlyph");
+    expect(html).toContain("ReviewLoopBlock__styles.chevronOpen");
+    expect(html).not.toMatch(WORKED_TITLE);
   });
 
   test("shows progress while a loop is still fixing feedback", () => {
@@ -1899,11 +2387,12 @@ describe("TranscriptBlocks review loops", () => {
       />,
     );
     expect(html).toContain("Working");
-    expect(html).toContain('aria-label="Review in progress"');
+    expect(html).toContain('role="status">Review in progress');
+    expect(html).toContain("data-text-shimmer");
     expect(html).not.toContain('aria-label="Review passed"');
   });
 
-  test("shows pending review facts without a running spinner after the worker settles", () => {
+  test("shows pending review facts without a live shimmer after the worker settles", () => {
     const html = renderToStaticMarkup(
       <TranscriptBlocks
         entries={[
@@ -1924,7 +2413,8 @@ describe("TranscriptBlocks review loops", () => {
       />,
     );
     expect(html).toContain("Working");
-    expect(html).not.toContain('aria-label="Review in progress"');
+    expect(html).not.toContain("Review in progress");
+    expect(html).not.toContain("data-text-shimmer");
   });
 
   test("shows a failed state when review findings remain", () => {
@@ -2046,5 +2536,478 @@ describe("TranscriptBlocks review loops", () => {
     expect(open).toContain("Fix round 1 is addressed");
     expect(open).toContain("PR #42 review passed");
     expect(open).toContain("Where things stand: the retry path");
+  });
+
+  test("spaces a message between an opened loop's tool rows evenly", () => {
+    const bash = (id: string): TranscriptEntry[] => [
+      {
+        id,
+        type: "tool_use",
+        content: "",
+        timestamp: "2026-08-12T12:01:00Z",
+        toolName: "Bash",
+        toolUseId: `use-${id}`,
+        toolInput: { command: "git status" },
+      },
+      {
+        id: `res-${id}`,
+        type: "tool_result",
+        content: "ok",
+        timestamp: "2026-08-12T12:01:01Z",
+        toolUseId: `use-${id}`,
+      },
+    ];
+    const html = renderToStaticMarkup(
+      <TranscriptBlocks
+        reviewLoopsOpen
+        entries={[
+          {
+            id: "review",
+            type: "user",
+            content:
+              "[GitHub] <!--os:review-handoff-->\n🔍 This session's PR #42 was just reviewed and is not merge-ready.",
+            timestamp: "2026-08-12T12:00:00Z",
+          },
+          ...bash("a"),
+          {
+            id: "mid",
+            type: "assistant",
+            content: "The finding does not hold.",
+            timestamp: "2026-08-12T12:02:00Z",
+          },
+          ...bash("b"),
+          {
+            id: "wrap",
+            type: "assistant",
+            content: "I left the code unchanged.",
+            timestamp: "2026-08-12T12:03:00Z",
+          },
+        ]}
+      />,
+    );
+    const row = (id: string) =>
+      html.match(new RegExp(`<div class="([^"]*)" data-eid="${id}"`))?.[1];
+    // Tool rows sit flush, so the message carries the gap on both sides
+    // rather than a turn's 16px below and nothing above.
+    expect(row("mid")).toContain("msg-classes__msgStyles.rowStep");
+    expect(row("mid")).not.toContain("msg-classes__msgStyles.rowTurn");
+    expect(row("wrap")).toContain("msg-classes__msgStyles.rowTurn");
+  });
+});
+
+describe("TranscriptBlocks progress rows", () => {
+  const row = (
+    id: string,
+    type: TranscriptEntry["type"],
+    content: string,
+    seq: number,
+    extra: Partial<TranscriptEntry> = {},
+  ): TranscriptEntry => ({
+    id,
+    type,
+    content,
+    timestamp: new Date(
+      Date.parse("2026-01-01T00:00:00Z") + seq * 1000,
+    ).toISOString(),
+    seq,
+    changeSeq: seq,
+    ...extra,
+  });
+  const updates = [
+    row("request", "user", "Fix the retry test", 1),
+    row("running", "assistant", "◷ **CI**: Running", 2),
+    row("wake", "user", "", 3, { turnBoundary: true }),
+    row("done", "assistant", "✓ **CI**: All checks passed", 4),
+  ];
+
+  test("shows one latest status row, without a duplicate message or footer", () => {
+    const html = renderToStaticMarkup(<TranscriptBlocks entries={updates} />);
+    expect(html.match(/data-progress-topic="CI"/g)).toHaveLength(1);
+    expect(html).toContain("All checks passed");
+    expect(html).toContain("Show update history");
+    expect(html).not.toContain("Worked");
+    expect(html).not.toContain("Checked back");
+    expect(html).not.toContain("Duplicate from here");
+  });
+
+  test("progress-only scheduled turns do not leave repeated scheduling notices", () => {
+    const scheduled = updates.map((entry) =>
+      entry.turnBoundary
+        ? {
+            ...entry,
+            turnBoundary: undefined,
+            content: "<!--os:scheduled-prompt:ci-->\nCheck CI.",
+          }
+        : entry,
+    );
+    const html = renderToStaticMarkup(<TranscriptBlocks entries={scheduled} />);
+    expect(html.match(/data-progress-topic="CI"/g)).toHaveLength(1);
+    expect(html).not.toContain("Scheduled check-back");
+  });
+
+  test("a scheduled check-back folds to its title, with no show label", () => {
+    const html = renderToStaticMarkup(
+      <TranscriptBlocks
+        entries={[
+          row("u", "user", "Watch the build", 1),
+          row("a", "assistant", "Started the build.", 2),
+          row(
+            "wake",
+            "user",
+            "<!--os:scheduled-prompt:build-->\nCheck the build.",
+            3,
+          ),
+        ]}
+      />,
+    );
+    expect(html).toContain("Scheduled check-back");
+    expect(html).not.toContain(">show<");
+    expect(html).not.toContain("Check the build.");
+  });
+
+  test("worker reports do not turn intermediate status narration into an invisible owner", () => {
+    const html = renderToStaticMarkup(
+      <TranscriptBlocks
+        entries={[
+          row("u", "user", "Check CI", 1),
+          row("running", "assistant", "◷ **CI**: Running", 2),
+          row(
+            "worker",
+            "user",
+            "[worker w] <!--os:worker-report-->\nChecks passed.",
+            3,
+          ),
+          row("passed", "assistant", "✓ **CI**: All checks passed", 4),
+        ]}
+      />,
+    );
+    expect(html.match(/data-progress-topic="CI"/g)).toHaveLength(1);
+    expect(html).toContain("All checks passed");
+  });
+
+  test("repeated progress statuses preserve one check-back work fold", () => {
+    const work: TranscriptEntry[] = [row("u", "user", "Check CI", 1)];
+    for (let i = 0; i < 3; i++) {
+      work.push(
+        row(`wake-${i}`, "user", "", 2 + i * 3, { turnBoundary: true }),
+      );
+      work.push(
+        row(`tool-${i}`, "tool_use", "", 3 + i * 3, {
+          toolName: "Bash",
+          toolUseId: `tool-${i}`,
+          toolInput: { command: "check-build" },
+        }),
+      );
+      work.push(
+        row(
+          `status-${i}`,
+          "assistant",
+          i === 2 ? "✓ **CI**: All checks passed" : "◷ **CI**: Running",
+          4 + i * 3,
+        ),
+      );
+    }
+    const html = renderToStaticMarkup(<TranscriptBlocks entries={work} />);
+    expect(html).not.toContain("Checked back");
+    expect(html.match(/data-progress-topic="CI"/g)).toHaveLength(1);
+    expect(html).toContain("Show work and earlier updates");
+    expect(html).not.toContain("check-build");
+
+    const open = renderToStaticMarkup(
+      <TranscriptBlocks entries={work} reviewLoopsOpen />,
+    );
+    expect(open).toContain("Ran 1 command");
+    expect(open).toContain('aria-label="Earlier updates"');
+  });
+
+  const shipped = [
+    row("u", "user", "Ship it", 1),
+    row("ci", "assistant", "◷ **CI**: Running", 2),
+    row("wake-1", "user", "", 3, { turnBoundary: true }),
+    row("tool-1", "tool_use", "", 4, {
+      toolName: "Bash",
+      toolUseId: "tool-1",
+      toolInput: { command: "gh pr checks" },
+    }),
+    row("deploy", "assistant", "◷ **Deployment**: Running", 5),
+    row("wake-2", "user", "", 6, { turnBoundary: true }),
+    row("tool-2", "tool_use", "", 7, {
+      toolName: "Bash",
+      toolUseId: "tool-2",
+      toolInput: { command: "deploy status" },
+    }),
+    row("live", "assistant", "Live: the change is out.", 68),
+  ];
+
+  test("an answered task folds its statuses and check-backs into one work row", () => {
+    const html = renderToStaticMarkup(<TranscriptBlocks entries={shipped} />);
+    expect(html).not.toContain("data-progress-topic");
+    expect(html).not.toContain("Checked back");
+    expect(html.match(/Worked for 1m/g)).toHaveLength(2);
+    expect(html).not.toContain("Deployment: Running");
+    expect(html).toContain("Live: the change is out.");
+
+    const open = renderToStaticMarkup(
+      <TranscriptBlocks entries={shipped} reviewLoopsOpen />,
+    );
+    // Read after the fact, a status says what the wait was, not "Running".
+    expect(open).toContain("Waited for CI · 1s");
+    // A CI wait without a result keeps the dashed ring; others keep the clock.
+    expect(open).toContain('stroke-dasharray="2.6 2.6"');
+    expect(open).toContain("M12 8.25V12L14.75 14.25");
+    expect(open).toContain("Waited for deployment · 1s");
+    expect(open).not.toContain("CI: Running");
+    expect(open).toContain("Ran 1 command");
+  });
+
+  test("a mid-turn update closes the wait it reports on", () => {
+    const closed = [
+      ...shipped.slice(0, 4),
+      row("ci-done", "assistant", "✓ **CI**: All checks passed", 4),
+      ...shipped.slice(4),
+    ];
+    const open = renderToStaticMarkup(
+      <TranscriptBlocks entries={closed} reviewLoopsOpen />,
+    );
+    expect(open).toContain("CI passed · 2s");
+    // CI takes a check run's circled check, not the plain one.
+    expect(open).toContain("M4.75 12C4.75 7.99594");
+    expect(open).not.toContain("All checks passed");
+    expect(open).not.toContain("Waited for CI");
+    expect(open).toContain("Waited for deployment · 1s");
+  });
+
+  test("an answered task folds the same way across indexed ranges", () => {
+    const index = shipped.map((entry) => ({
+      id: entry.id,
+      seq: entry.seq!,
+      changeSeq: entry.seq!,
+      timestampMs: Date.parse(entry.timestamp),
+      contentLength: entry.content.length,
+      role: entry.turnBoundary ? ("check_back" as const) : entry.type,
+    }));
+    const html = renderToStaticMarkup(
+      <TranscriptBlocks entries={shipped} transcriptIndex={index} />,
+    );
+    expect(html).not.toContain("data-progress-topic");
+    expect(html).not.toContain("Checked back");
+    expect(html).toContain("Worked for 1m");
+    expect(html).toContain("Live: the change is out.");
+  });
+
+  test("a check-back joins a task an automated event started, across indexed ranges", () => {
+    const conflict =
+      "[GitHub] PR #7 “Add a toggle” now has merge conflicts with its base branch. This session is assigned to handle it.";
+    const entries = [
+      row("event", "user", conflict, 1),
+      row("tool", "tool_use", "", 2, {
+        toolName: "Bash",
+        toolUseId: "tool",
+        toolInput: { command: "git merge origin/main" },
+      }),
+      row("report", "assistant", "Merged main in. Waiting on CI.", 30),
+      row("wake", "user", "", 90, { turnBoundary: true }),
+      row("final", "assistant", "No checks failed on PR #7.", 95),
+    ];
+    const index = entries.map((entry) => ({
+      id: entry.id,
+      seq: entry.seq!,
+      changeSeq: entry.seq!,
+      timestampMs: Date.parse(entry.timestamp),
+      contentLength: entry.content.length,
+      role: entry.turnBoundary
+        ? ("check_back" as const)
+        : entry.id === "event"
+          ? ("notice" as const)
+          : entry.type,
+    }));
+    const loaded = renderToStaticMarkup(<TranscriptBlocks entries={entries} />);
+    const indexed = renderToStaticMarkup(
+      <TranscriptBlocks entries={entries} transcriptIndex={index} />,
+    );
+    for (const html of [loaded, indexed]) {
+      // One row for the whole task, named by the event and timed from it,
+      // not a "Worked for 5s" row for the wake turn alone.
+      expect(html).toContain(
+        '>PR #7 now has merge conflicts with its base branch</span><span class="ReviewLoopBlock__styles.meta">· 1m</span>',
+      );
+      expect(html).not.toMatch(/>Worked for/);
+      expect(html).not.toContain("Merged main in");
+      expect(html).toContain("No checks failed on PR #7.");
+    }
+  });
+
+  test("a wrap-up stays visible above a check-back's answer", () => {
+    const settled =
+      "[GitHub] <!--os:review-settled:passed-->\n✅ This session's PR #7 “Add a toggle” passed review. Write a short wrap-up.";
+    const wrapUp =
+      "PR #7 passed review.\n\n**Still to do**\n\n- Decide how to split the menus.";
+    const entries = [
+      row("ask", "user", "Is the menu weird?", 1),
+      row("reply", "assistant", "Somewhat, yes.", 2),
+      row("settled", "user", settled, 3),
+      row("tool", "tool_use", "", 4, {
+        toolName: "Bash",
+        toolUseId: "tool",
+        toolInput: { command: "gh pr checks 7" },
+      }),
+      row("wrap", "assistant", wrapUp, 30),
+      row("wake", "user", "", 90, { turnBoundary: true }),
+      row("final", "assistant", "No checks failed on PR #7.", 95),
+    ];
+    const index = entries.map((entry) => ({
+      id: entry.id,
+      seq: entry.seq!,
+      changeSeq: entry.seq!,
+      timestampMs: Date.parse(entry.timestamp),
+      contentLength: entry.content.length,
+      role: entry.turnBoundary
+        ? ("check_back" as const)
+        : entry.id === "settled"
+          ? ("notice" as const)
+          : entry.type,
+    }));
+    const loaded = renderToStaticMarkup(<TranscriptBlocks entries={entries} />);
+    const indexed = renderToStaticMarkup(
+      <TranscriptBlocks entries={entries} transcriptIndex={index} />,
+    );
+    for (const html of [loaded, indexed]) {
+      // The settle notice names the work it started, like any GitHub event.
+      expect(html).toContain(
+        '>PR #7 review passed</span><span class="ReviewLoopBlock__styles.meta">· 27s</span>',
+      );
+      expect(html).toContain("Still to do");
+      // The wake did no work, so its answer just follows.
+      expect(html).not.toMatch(/>Worked for/);
+      expect(html).toContain("No checks failed on PR #7.");
+    }
+    const open = renderToStaticMarkup(
+      <TranscriptBlocks entries={entries} reviewLoopsOpen />,
+    );
+    expect(open).not.toContain("Write a short wrap-up");
+  });
+
+  test("a check-back that worked gets its own row under a kept answer", () => {
+    const entries = [
+      row("ask", "user", "Ship it", 1),
+      row("plan", "assistant", "Shipped.\n\n- Should I also tag a release?", 2),
+      row("wake", "user", "", 60, { turnBoundary: true }),
+      row("tool", "tool_use", "", 61, {
+        toolName: "Bash",
+        toolUseId: "tool",
+        toolInput: { command: "gh pr checks" },
+      }),
+      row("final", "assistant", "CI is green.", 70),
+    ];
+    const html = renderToStaticMarkup(<TranscriptBlocks entries={entries} />);
+    expect(html).toContain("Should I also tag a release?");
+    expect(html.match(/>Worked for 10s<\/span>/g)).toHaveLength(1);
+    expect(html).toContain("CI is green.");
+    expect(html).not.toContain("Checked back");
+  });
+
+  test("a running task keeps its status row", () => {
+    const html = renderToStaticMarkup(
+      <TranscriptBlocks entries={shipped.slice(0, -1)} live />,
+    );
+    expect(html.match(/data-progress-topic=/g)).toHaveLength(1);
+    expect(html).toContain('data-progress-topic="Deployment"');
+  });
+
+  test("progress does not split a multi-round review loop", () => {
+    const handoff = "[GitHub] <!--os:review-handoff-->\nReview PR #42";
+    const html = renderToStaticMarkup(
+      <TranscriptBlocks
+        entries={[
+          row("handoff-1", "user", handoff, 1),
+          row("status-1", "assistant", "◷ **Review**: Fixing", 2),
+          row("handoff-2", "user", handoff, 3),
+          row("status-2", "assistant", "✓ **Review**: Fixed", 4),
+        ]}
+      />,
+    );
+    expect(html.match(/aria-label="Review loop"/g)).toHaveLength(1);
+    expect(html).toContain('aria-label="Review loop, 2 rounds, PR #42"');
+    expect(html).toContain("Fixing");
+    expect(html).toContain("Fixed");
+  });
+
+  test("a single status is readable text, not an unavailable button", () => {
+    const html = renderToStaticMarkup(
+      <TranscriptBlocks
+        entries={[row("s", "assistant", "◷ **CI**: Running", 1)]}
+      />,
+    );
+    expect(html).toContain('role="status"');
+    expect(html).not.toContain("<button");
+    expect(html).not.toContain('aria-disabled="true"');
+  });
+
+  test("shares the row across separately indexed turn ranges", () => {
+    const index = updates.map((entry) => ({
+      id: entry.id,
+      seq: entry.seq!,
+      changeSeq: entry.seq!,
+      timestampMs: Date.parse(entry.timestamp),
+      contentLength: entry.content.length,
+      role: entry.turnBoundary ? ("check_back" as const) : entry.type,
+    }));
+    const html = renderToStaticMarkup(
+      <TranscriptBlocks entries={updates} transcriptIndex={index} />,
+    );
+    expect(html.match(/data-progress-topic="CI"/g)).toHaveLength(1);
+    expect(html).toContain("All checks passed");
+  });
+
+  test("a blocker reads as the answer, with the statuses folded behind it", () => {
+    const html = renderToStaticMarkup(
+      <TranscriptBlocks
+        entries={[
+          ...updates,
+          row("wake2", "user", "", 5, { turnBoundary: true }),
+          row(
+            "blocker",
+            "assistant",
+            "The real editor is unverified. Its preview will not start.",
+            6,
+          ),
+        ]}
+      />,
+    );
+    expect(html).not.toContain("data-progress-topic");
+    expect(html).toContain("Worked");
+    expect(html).toContain("The real editor is unverified");
+  });
+
+  test("never folds a mixed status and question into a progress row", () => {
+    const html = renderToStaticMarkup(
+      <TranscriptBlocks
+        entries={[
+          row("mixed", "assistant", "✓ **CI**: Passed\n\nShould I merge?", 1),
+        ]}
+      />,
+    );
+    expect(html).not.toContain("data-progress-topic");
+    expect(html).toContain("Should I merge?");
+  });
+
+  test("a later tool makes a status narration rather than a disappearing anchor", () => {
+    const html = renderToStaticMarkup(
+      <TranscriptBlocks
+        entries={[
+          updates[0]!,
+          updates[1]!,
+          row("tool", "tool_use", "", 3, {
+            toolName: "Bash",
+            toolUseId: "bash-1",
+            toolInput: { command: "bun test" },
+          }),
+          row("result", "tool_result", "Passed", 4, { toolUseId: "bash-1" }),
+          row("final", "assistant", "✓ **CI**: All checks passed", 5),
+        ]}
+      />,
+    );
+    expect(html.match(/data-progress-topic="CI"/g)).toHaveLength(1);
+    expect(html).toContain("All checks passed");
   });
 });

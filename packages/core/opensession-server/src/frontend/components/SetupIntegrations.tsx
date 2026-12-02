@@ -1,8 +1,20 @@
-import { useState } from "react";
+import * as stylex from "@stylexjs/stylex";
+import { useState, type ReactNode } from "react";
 import { Button } from "../ui/button";
 import { SettingCard, SettingsHint, SettingsSection } from "../ui/settings";
 import { Switch } from "../ui/switch";
+import { onboardingText } from "../lib/onboarding.stylex";
 import { toast } from "../ui/toast";
+import {
+  color,
+  controlHeight,
+  geometry,
+  leading,
+  media,
+  space,
+  text,
+  weight,
+} from "../ui/tokens.stylex";
 import { GithubManifestSetup } from "./GithubManifestSetup";
 export { GithubManifestSetup } from "./GithubManifestSetup";
 import { GithubAccounts, queuePersonalGithubConnect } from "./Connections";
@@ -23,16 +35,13 @@ import {
 // has its own idea of what an integration card looks like.
 
 const INTEGRATION_DESCRIPTIONS = new Map([
-  ["plain", "Support threads, internal notes, and triage webhooks."],
-  ["linear", "Assigned issues become scoped coding sessions."],
-  ["slack", "DMs, mentions, session channels, and interactive controls."],
-  ["stripe", "Dispute webhooks routed into scoped automations."],
-  ["grafana", "Loki failure signatures routed into investigation automations."],
-  ["github", "Respond to PR webhooks, mentions, labels, and review events."],
-  [
-    "codestorage",
-    "Git hosting with branch-based reviews and local signing keys.",
-  ],
+  ["plain", "Support tickets and triage."],
+  ["linear", "Assigned issues become sessions."],
+  ["slack", "Talk to agents in Slack."],
+  ["stripe", "Disputes start automations."],
+  ["grafana", "Log failures start investigations."],
+  ["github", "Reviews, mentions and labels on pull requests."],
+  ["codestorage", "Git hosting with branch reviews."],
 ]);
 
 function IntegrationCard({
@@ -100,50 +109,40 @@ function IntegrationCard({
 
   return (
     <>
-      <SettingCard>
-        <div className="flex flex-wrap items-start gap-3 px-5 py-4">
-          <IconTile name={integration.id} size={40} />
-          <div className="min-w-[14rem] flex-1">
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="text-item-title font-semibold text-fg">
-                {integration.label}
-              </div>
+      <div {...stylex.props(styles.row)}>
+        <IconTile name={integration.id} size={30} />
+        <div {...stylex.props(styles.text)}>
+          <div {...stylex.props(styles.titleRow)}>
+            <div {...stylex.props(styles.title)}>{integration.label}</div>
+            {/* An app that is off says so with its Set up button. */}
+            {state.tone !== "off" && (
               <StateChip tone={state.tone} label={stateLabel} />
+            )}
+          </div>
+          <p {...stylex.props(styles.description)}>
+            {INTEGRATION_DESCRIPTIONS.get(integration.id) ??
+              `Connect ${integration.label} to Open Session.`}
+          </p>
+          {integration.enabled && integration.missingRequired.length > 0 && (
+            <div {...stylex.props(styles.missing)}>
+              Missing {integration.missingRequired.join(", ")}
             </div>
-            <p className="m-0 mt-1 text-supporting leading-relaxed text-dim">
-              {INTEGRATION_DESCRIPTIONS.get(integration.id) ??
-                `Connect ${integration.label} to Open Session.`}
-            </p>
-            {integration.enabled && integration.missingRequired.length > 0 && (
-              <div className="mt-2 text-meta text-yellow">
-                Missing {integration.missingRequired.join(", ")}
-              </div>
-            )}
-          </div>
-          <div className="ml-auto flex min-h-10 shrink-0 items-center gap-2">
-            {canToggle && (
-              <Switch
-                checked={integration.enabled}
-                onCheckedChange={(enabled) => void toggle(enabled)}
-                disabled={toggling}
-                aria-label={`${integration.enabled ? "Disable" : "Enable"} ${integration.label}${integration.id === "github" ? " automation" : ""}`}
-              />
-            )}
-            <Button
-              size="sm"
-              className="max-sm:min-h-10"
-              variant={
-                !hasCredentials && integration.env.length > 0
-                  ? "primary"
-                  : "default"
-              }
-              onClick={() => setSetupOpen(true)}
-            >
-              {hasCredentials || integration.enabled ? "Configure" : "Set up"}
-            </Button>
-          </div>
+          )}
         </div>
-      </SettingCard>
+        <div {...stylex.props(styles.controls)}>
+          {canToggle && (
+            <Switch
+              checked={integration.enabled}
+              onCheckedChange={(enabled) => void toggle(enabled)}
+              disabled={toggling}
+              aria-label={`${integration.enabled ? "Disable" : "Enable"} ${integration.label}${integration.id === "github" ? " automation" : ""}`}
+            />
+          )}
+          <Button size="sm" onClick={() => setSetupOpen(true)}>
+            {hasCredentials || integration.enabled ? "Configure" : "Set up"}
+          </Button>
+        </div>
+      </div>
       <IntegrationSetupDialog
         integration={integration}
         open={setupOpen}
@@ -167,17 +166,20 @@ export function IntegrationsList({
   onSaved,
   github,
   onGithubSaved,
+  children,
 }: {
   integrations: SetupIntegration[];
   onSaved: (updated: SetupIntegration, restartRequired: boolean) => void;
   github?: SetupGithub;
   onGithubSaved?: (updated: SetupGithub, restartRequired: boolean) => void;
+  /** More rows at the end of the same card. */
+  children?: ReactNode;
 }) {
   const githubOnly =
     integrations.length === 1 && integrations[0]?.id === "github";
   return (
     <>
-      <div className="grid gap-3">
+      <SettingCard>
         {integrations.map((i) => (
           <IntegrationCard
             key={i.id}
@@ -187,11 +189,12 @@ export function IntegrationsList({
             onGithubSaved={onGithubSaved}
           />
         ))}
-      </div>
+        {children}
+      </SettingCard>
       <SettingsHint>
         {githubOnly
           ? "GitHub App setup controls repository access. This switch only controls PR automation, and changes apply after you restart."
-          : "Credentials stay on this server and are never shown again. Changes apply after you restart."}
+          : "Credentials stay on this server. Changes apply after a restart."}
       </SettingsHint>
     </>
   );
@@ -212,11 +215,14 @@ export function GithubAuthCard({
   const state = githubAuthState(github);
 
   return (
-    <div className="grid px-4 phone:px-0">
+    <div {...stylex.props(styles.github)}>
       <div
-        className={onboarding ? "w-full" : "mx-auto mt-3 w-full max-w-[34rem]"}
+        {...stylex.props(
+          styles.githubColumn,
+          !onboarding && styles.githubColumnSettings,
+        )}
       >
-        <SettingsSection className="flex flex-col gap-5">
+        <SettingsSection xstyle={styles.section}>
           <GithubManifestSetup
             github={github}
             returnTo="welcome"
@@ -232,10 +238,8 @@ export function GithubAuthCard({
           />
         </SettingsSection>
         {onboarding && github.clientIdConfigured && (
-          <div className="mt-6 px-5">
-            <div className="mb-3 text-dialog-title font-semibold text-fg">
-              Sign in to GitHub
-            </div>
+          <div {...stylex.props(styles.personal)}>
+            <div {...stylex.props(styles.personalTitle)}>Sign in to GitHub</div>
             <GithubAccounts
               personal
               showHeading={false}
@@ -248,9 +252,11 @@ export function GithubAuthCard({
                     }
                   : undefined
               }
-              cardClassName="personal-github-card border-line! bg-button! smooth-shadow-xs"
+              // A control's plate, where first run flattens the other
+              // settings plates.
+              cardAppearance="control"
             />
-            <p className="m-0 mt-2 text-supporting text-faint">
+            <p {...stylex.props(styles.later)}>
               You can also sign in to GitHub later.
             </p>
           </div>
@@ -259,3 +265,73 @@ export function GithubAuthCard({
     </div>
   );
 }
+
+const styles = stylex.create({
+  row: {
+    display: "flex",
+    flexWrap: "wrap",
+    alignItems: "flex-start",
+    gap: space.s12,
+    paddingInline: space.s20,
+    paddingBlock: space.s14,
+  },
+  text: { minWidth: onboardingText.integrationText, flex: 1 },
+  titleRow: {
+    display: "flex",
+    flexWrap: "wrap",
+    alignItems: "center",
+    gap: space.s8,
+  },
+  title: {
+    fontSize: text.itemTitle,
+    fontWeight: weight.strong,
+    color: color.fg,
+  },
+  description: {
+    margin: 0,
+    marginTop: space.s4,
+    fontSize: text.label,
+    fontWeight: weight.regular,
+    lineHeight: leading.relaxed,
+    color: color.dim,
+  },
+  missing: {
+    marginTop: space.s8,
+    fontSize: text.meta,
+    fontWeight: weight.regular,
+    color: color.yellow,
+  },
+  controls: {
+    marginLeft: "auto",
+    display: "flex",
+    minHeight: controlHeight.xl,
+    flexShrink: 0,
+    alignItems: "center",
+    gap: space.s8,
+  },
+  github: {
+    display: "grid",
+    paddingInline: { default: space.s16, [media.phone]: 0 },
+  },
+  githubColumn: { width: "100%" },
+  githubColumnSettings: {
+    marginInline: "auto",
+    marginTop: space.s12,
+    maxWidth: geometry.dialogXl,
+  },
+  section: { display: "flex", flexDirection: "column", gap: space.s20 },
+  personal: { marginTop: space.s24, paddingInline: space.s20 },
+  personalTitle: {
+    marginBottom: space.s12,
+    fontSize: text.dialogTitle,
+    fontWeight: weight.strong,
+    color: color.fg,
+  },
+  later: {
+    margin: 0,
+    marginTop: space.s8,
+    fontSize: text.label,
+    fontWeight: weight.regular,
+    color: color.faint,
+  },
+});

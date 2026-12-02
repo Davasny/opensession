@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import * as stylex from "@stylexjs/stylex";
 import {
   fetchAutomationLinearConnections,
   linearConnectionKey,
@@ -11,6 +12,58 @@ import { errorMessage } from "../lib/error-message";
 import { Button } from "../ui/button";
 import { Select } from "../ui/select";
 import { InlineAlert } from "../ui/state";
+import {
+  color,
+  controlHeight,
+  geometry,
+  media,
+  space,
+  text,
+  weight,
+} from "../ui/tokens.stylex";
+
+const styles = stylex.create({
+  root: {
+    display: "flex",
+    minWidth: 0,
+    flexDirection: "column",
+    gap: space.s6,
+  },
+  header: {
+    display: "flex",
+    flexWrap: "wrap",
+    alignItems: "baseline",
+    gap: space.s8,
+  },
+  label: {
+    fontSize: text.label,
+    fontWeight: weight.medium,
+    color: color.fg,
+  },
+  manage: {
+    marginInlineStart: "auto",
+    fontSize: text.label,
+    color: color.dim,
+    textDecoration: "underline",
+    display: { default: "inline", [media.phone]: "inline-flex" },
+    minHeight: { default: null, [media.phone]: controlHeight.touch },
+    alignItems: "center",
+  },
+  trigger: { width: "100%" },
+  option: {
+    display: "block",
+    maxWidth: geometry.menuMaxWidth,
+    whiteSpace: "normal",
+    overflowWrap: "anywhere",
+  },
+  hint: { fontSize: text.label, color: color.faint },
+  error: {
+    display: "flex",
+    flexWrap: "wrap",
+    alignItems: "center",
+    gap: space.s8,
+  },
+});
 
 export function AutomationLinearConnectionPicker({
   value,
@@ -75,13 +128,11 @@ export function AutomationLinearConnectionPicker({
   ];
 
   return (
-    <div className="flex min-w-0 flex-col gap-1.5">
-      <div className="flex flex-wrap items-baseline gap-2">
-        <span className="text-label font-medium text-fg">
-          Linear connection
-        </span>
+    <div {...stylex.props(styles.root)}>
+      <div {...stylex.props(styles.header)}>
+        <span {...stylex.props(styles.label)}>Linear connection</span>
         <a
-          className="ml-auto text-label text-dim underline phone:inline-flex phone:min-h-11 phone:items-center"
+          {...stylex.props(styles.manage)}
           href={`${BASE_PATH}/settings/integrations`}
         >
           Manage Linear apps
@@ -108,34 +159,27 @@ export function AutomationLinearConnectionPicker({
       >
         <Select.Trigger
           aria-label="Linear connection"
-          className="w-full phone:min-h-11"
+          xstyle={styles.trigger}
         />
-        <Select.Popup className="w-[var(--anchor-width)] max-w-[calc(100vw-1rem)]">
+        <Select.Popup>
           {options.map((option) => (
-            <Select.Item
-              key={option.value}
-              value={option.value}
-              className="phone:min-h-11"
-            >
-              <span className="whitespace-normal [overflow-wrap:anywhere]">
-                {option.label}
-              </span>
+            <Select.Item key={option.value} value={option.value}>
+              <span {...stylex.props(styles.option)}>{option.label}</span>
             </Select.Item>
           ))}
         </Select.Popup>
       </Select.Root>
       {state.kind === "loading" ? (
-        <span role="status" className="text-supporting text-faint">
-          Loading Linear connections
+        <span role="status" {...stylex.props(styles.hint)}>
+          Loading Linear connections…
         </span>
       ) : state.kind === "error" ? (
         <InlineAlert>
-          <div className="flex flex-wrap items-center gap-2">
+          <div {...stylex.props(styles.error)}>
             <span>{state.message}</span>
             <Button
               size="sm"
               variant="soft"
-              className="phone:min-h-11"
               onClick={() => {
                 setState({ kind: "loading" });
                 setRequest((current) => current + 1);
@@ -151,12 +195,12 @@ export function AutomationLinearConnectionPicker({
           another connection. Runs will not use another account.
         </InlineAlert>
       ) : connections.length === 0 ? (
-        <span className="text-supporting text-faint">
+        <span {...stylex.props(styles.hint)}>
           Connect a Linear app in Settings to use it here. No separate MCP setup
           needed.
         </span>
       ) : (
-        <span className="text-supporting text-faint">
+        <span {...stylex.props(styles.hint)}>
           {value
             ? "Runs use this app's Linear tools and sign-in, not a personal account."
             : "Choose an app to give this automation Linear tools. No separate MCP setup needed."}

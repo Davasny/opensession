@@ -79,6 +79,7 @@ import { createIncidentMcpServer } from "./incident-mcp";
 import { createPapercutsMcpServer } from "../agents/slack/papercuts-tools";
 import { createReportMcpServer } from "../agents/slack/report-tools";
 import { createDatabasesMcpServer } from "../agents/slack/databases-tools";
+import { createRoadmapMcpServer } from "../agents/slack/roadmap-tools";
 import { createWorkflowsMcpServer } from "../agents/slack/workflow-tools";
 import type { WorkflowAutomationSessionPolicy } from "../shared/workflow-types";
 import { createTurnMcpServer } from "../agents/slack/turn-tools";
@@ -86,6 +87,8 @@ import { createAuditMcpServer } from "./audit-mcp";
 import { createChartsMcpServer } from "./charts-mcp";
 import { createWebMcpServer } from "./web-mcp";
 import { createHealthMcpServer } from "./health-mcp";
+import { createUsageMcpServer } from "./usage-mcp";
+import { AUTOMATIONS_ACCOUNT_OWNER } from "./account-owner";
 import { papercutsEnabledForRepo } from "./papercuts";
 import {
   registerRunToken,
@@ -106,7 +109,7 @@ import { disposeAutomationSandbox } from "./sandbox/automation-disposal";
 import { remoteGuestOsForProvider } from "./sandbox/adapters/bootstrap";
 import { primeWorkspaceSandbox } from "./sandbox/workspace-rpc";
 import { sandboxSessionScratchDir } from "./session-scratch";
-import { configuredIntegration, personaName } from "./config";
+import { configuredIntegration, defaultRepo, personaName } from "./config";
 import { shouldPersistModelSwitch, type StreamEvent } from "./run-events";
 import {
   deleteAutomationInputState,
@@ -1453,7 +1456,7 @@ export async function selfImproveMcpForSession(
  * recovery after the owning server process has unwound. Keep this list at the
  * automation-safe bar: no customer data, identity mutation, or run control. */
 export function automationBaselineMcpServers(
-  a: Pick<Automation, "id" | "name" | "mcpServers">,
+  a: Pick<Automation, "id" | "name" | "mcpServers" | "repo">,
   sessionId: string,
 ): Record<string, unknown> {
   return {
@@ -1462,6 +1465,20 @@ export function automationBaselineMcpServers(
     // redirect hop (web-fetch.ts).
     ...(a.mcpServers?.includes("opensession-web")
       ? { "opensession-web": createWebMcpServer({ sessionId }) }
+      : {}),
+    // Opt-in by naming it in the MCP allowlist. The automation build: read
+    // the roadmap and meeting notes, file ideas, link work and post
+    // progress; never change a direction, an initiative or a product
+    // (AUTOMATION_ROADMAP_TOOLS). Its default product is the automation's
+    // repository's.
+    ...(a.mcpServers?.includes("opensession-roadmap")
+      ? {
+          "opensession-roadmap": createRoadmapMcpServer({
+            sessionId,
+            automation: a.name,
+            repos: () => [a.repo || defaultRepo().id],
+          }),
+        }
       : {}),
     "opensession-report": createReportMcpServer({
       automationId: a.id,
@@ -1477,6 +1494,11 @@ export function automationBaselineMcpServers(
     }),
     "opensession-health": createHealthMcpServer(),
     "opensession-audit": createAuditMcpServer(),
+    // Subscription headroom: the accounts this automation's runs may use,
+    // the shared pool and the Automations group.
+    "opensession-usage": createUsageMcpServer({
+      user: AUTOMATIONS_ACCOUNT_OWNER,
+    }),
     // Compiles a ```vega-lite fence for a report and offloads big data into
     // this run's own assets; no reads, no paths, no URLs (charts-mcp.ts).
     "opensession-charts": createChartsMcpServer({ sessionId }),
@@ -2200,6 +2222,7 @@ async function automationRepoMemory(
 ): Promise<string> {
   const {
     prepareSessionMemory,
+    renderMemoryEntryPoints,
     renderRepoMemoryNote,
     retrieveRepoMemoryForPrompt,
   } = await import("./memory-repo/session");
@@ -2222,22 +2245,28 @@ async function automationRepoMemory(
     remote: !!automation.sandbox,
   });
   const parts = [
-    await renderRepoMemoryNote({
-      scopeKeys,
-      prepared,
-      user: owner,
+    renderRepoMemoryNote({
+      root: prepared.root,
       sessionLink: sessionLink(sessionId),
       tools: true,
     }),
   ];
+  const entryPoints = await renderMemoryEntryPoints({
+    scopeKeys,
+    root: prepared.root,
+    present: prepared.present,
+    user: owner,
+  });
   if (dreaming) {
     const { dreamingContext } = await import("./memory-repo/dreaming");
+    if (entryPoints) parts.push(entryPoints);
     parts.push(await dreamingContext(dreaming, automation, prepared));
   } else {
     const retrieved = await retrieveRepoMemoryForPrompt(
       opts.query,
       scopeKeys,
       opts.primaryRepoKey,
+      entryPoints,
     );
     if (retrieved.text) parts.push(retrieved.text);
   }
@@ -2786,6 +2815,8 @@ export async function runAutomation(
         prReviewer: automation.prReviewer,
         readRepos: automation.readRepos,
         author: labelIdentity(automation.name),
+        // Its Automations-group accounts first, the shared pool as backup.
+        automationAccounts: true,
         journalKind: "automation",
         trustProfile: "automation",
       });
@@ -2821,6 +2852,8 @@ export async function runAutomation(
         // The automation is the commit author. Nobody sent this prompt, so the
         // instance identity would otherwise collapse every routine into one.
         author: labelIdentity(automation.name),
+        // Its Automations-group accounts first, the shared pool as backup.
+        automationAccounts: true,
       };
       events =
         providerFor(runModel) === "pi"

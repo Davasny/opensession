@@ -1,0 +1,418 @@
+/* ─────────────────────────────────────────────────────────────
+   Glass material (Settings → Appearance → Glass, lib/glass-pref.ts).
+
+   A theme-level layer like the accents: it re-points a handful of
+   properties under html[data-material="glass"] and leaves every layout
+   alone. Three ideas:
+
+     · glossy plates: a filled control (primary, send, stop, a switch that
+       is on) catches light along its top and casts its own colour on the
+       surface under it, the way a candy button does;
+     · lit rims: every raised or floating surface gets a bright top edge,
+       which is what reads as thickness on glass;
+     · a tinted window: the minibar, sidebar and window row are one soft
+       gradient of the accent, and the workspace is a card on it with a
+       breath of the same hue, continuous corners and a soft shadow, as in
+       Dia.
+
+   The primitives read these through `material.*` in ui/tokens.stylex.ts,
+   whose fallbacks are the flat look, and every surface the look repaints
+   does so in its own StyleX under `:is(html[data-material=glass] *)`. What
+   is left here is the token layer (custom properties on <html> and on the
+   workspace panel), plus the few rules whose element is not StyleX's to
+   style, each saying why.
+
+   Mixed from --accent, so every accent re-tints it. Custom properties
+   resolve their var()s where they are declared, which is <html> here, the
+   same element that carries data-accent: re-pointing --accent lower in the
+   tree does not reach these.
+   ───────────────────────────────────────────────────────────── */
+
+html[data-material="glass"] {
+  --glass-tint: var(--accent);
+  /* A companion hue halfway from the accent to violet, so the light reads
+	   as light and not as a flat wash of one colour: coral leans pink, sky
+	   leans indigo. */
+  --glass-tint-2: color-mix(in oklch, var(--accent) 50%, oklch(0.68 0.16 300));
+  --glass-glow: 45%;
+  /* Grain over the light: specks a shade lighter and darker than what is
+	   under them, so the field reads as a printed surface and its long
+	   gradients do not band. Averages to no change in brightness. */
+  --glass-grain: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='180' height='180'><filter id='g'><feTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' stitchTiles='stitch'/><feColorMatrix values='1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 0'/><feComponentTransfer><feFuncR type='discrete' tableValues='0 1'/><feFuncG type='discrete' tableValues='0 1'/><feFuncB type='discrete' tableValues='0 1'/><feFuncA type='table' tableValues='.1 0 .1'/></feComponentTransfer></filter><rect width='100%' height='100%' filter='url(%23g)'/></svg>");
+  /* Press: a deeper sink, and a spring that overshoots a little on the
+	   way back up. */
+  --glass-press-scale: 0.94;
+  --glass-press-ease: linear(
+    0,
+    0.09,
+    0.307,
+    0.572,
+    0.826,
+    1.028,
+    1.161,
+    1.225,
+    1.23,
+    1.194,
+    1.137,
+    1.074,
+    1.019,
+    0.978,
+    0.954,
+    0.946,
+    0.949,
+    0.96,
+    0.974,
+    0.988,
+    1,
+    1.008,
+    1.012,
+    1.011,
+    1
+  );
+  --glass-press-duration: 480ms;
+  /* A filled plate is candy: lit well down from the top, a bright rim on
+     its upper edge and its own colour glowing under it. */
+  --glass-plate-gloss: linear-gradient(
+    to bottom,
+    rgb(255 255 255 / 0.36),
+    rgb(255 255 255 / 0.08) 55%,
+    rgb(0 0 0 / 0.05)
+  );
+  --glass-plate-rim:
+    inset 0 1px 0.5px rgb(255 255 255 / 0.55),
+    inset 0 -1px 2px rgb(0 0 0 / 0.12);
+  /* A neutral control is told apart by colour, not by an edge or a cast
+     shadow: a soft tone of whatever it sits on, which a little more of
+     marks the pointer. Dark first: the light block below re-points each. */
+  --glass-control-fill: rgb(255 255 255 / 0.08);
+  --glass-control-hover: linear-gradient(
+    rgb(255 255 255 / 0.06),
+    rgb(255 255 255 / 0.06)
+  );
+  --glass-control-gloss: none;
+  --glass-control-shadow: none;
+  /* A block in the conversation (a file tree, a folded detail) is a tone of
+     the panel rather than a box drawn around it. */
+  --glass-block: rgb(255 255 255 / 0.045);
+  --glass-control-edge: transparent;
+  --glass-knob-plate-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.14), 0 1px 2px rgb(0 0 0 / 0.35),
+    0 4px 10px -4px rgb(0 0 0 / 0.4);
+  --glass-knob-shadow:
+    inset 0 -1px 1px rgb(0 0 0 / 0.08), 0 1px 1px rgb(0 0 0 / 0.12),
+    0 2px 6px rgb(0 0 0 / 0.24), 0 0 0 0.5px rgb(0 0 0 / 0.08);
+  --glass-rim: inset 0 1px 0 rgb(255 255 255 / 0.08);
+  /* A selected place: the row you are in stands up off the chrome as a
+	   plate, rather than sitting in a grey wash. */
+  --glass-row-plate: rgb(255 255 255 / 0.1);
+  /* The chrome's colour, after Arc: the accent washing diagonally into
+	   its companion hue across the minibar, sidebar and window row, with a
+	   soft light in the top corner. Set by lightness and a share of each
+	   hue's chroma rather than mixed toward black or white, so every accent
+	   lands at the same depth and stays clean. Deep in dark, so the
+	   sidebar's text keeps its contrast. The workspace panel is an opaque
+	   card on it and takes none of it. A browser without relative colours
+	   drops the gradient and keeps the flat chrome. */
+  --glass-chrome: linear-gradient(
+    170deg,
+    oklch(
+      from var(--glass-tint) 0.27 calc(c * 0.2) h / var(--glass-chrome-alpha, 1)
+    ),
+    oklch(
+      from var(--glass-tint-2) 0.23 calc(c * 0.12) h /
+        var(--glass-chrome-alpha, 1)
+    )
+  );
+  /* A plate in the side panel: a veil of white over the tint. */
+  --glass-panel-plate: rgb(255 255 255 / 0.05);
+  --glass-composer-alpha: 88%;
+  /* The panel's own colour: the page, with a breath of the chrome's hue,
+     so it reads as part of the same window (WORKSPACE below). */
+  --glass-panel: oklch(from var(--glass-tint) 0.215 calc(c * 0.06) h);
+  /* The panel's shadow on the chrome, after Dia: no edge of its own (the
+     panel's outline is the edge), only light falling under it. Both
+     layers are pulled in and dropped, so the sides take a faint, wide
+     shade that fades in from the window row rather than a dark line, and
+     the weight gathers at the foot. */
+  --glass-pane-shadow:
+    0 2px 3px -2px rgb(0 0 0 / 0.3), 0 14px 36px -12px rgb(0 0 0 / 0.55);
+  --glass-composer-sheen: linear-gradient(
+    to bottom,
+    rgb(255 255 255 / 0.06),
+    rgb(255 255 255 / 0) 40%
+  );
+  --glass-composer-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.1),
+    inset 0 0 0 1px rgb(255 255 255 / 0.05), 0 2px 8px rgb(0 0 0 / 0.25),
+    0 16px 40px -18px rgb(0 0 0 / 0.5);
+  /* A dashboard card: the composer's paper, thinner, and a softer shadow,
+     since a page holds a dozen of them. */
+  --glass-card-alpha: 55%;
+  --glass-card-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.07),
+    inset 0 0 0 1px rgb(255 255 255 / 0.035), 0 1px 3px rgb(0 0 0 / 0.18),
+    0 12px 32px -18px rgb(0 0 0 / 0.45);
+}
+
+html[data-material="glass"][data-theme="light"] {
+  --glass-glow: 40%;
+  --glass-control-fill: color-mix(in srgb, var(--text) 6%, transparent);
+  --glass-control-hover: linear-gradient(rgb(0 0 0 / 0.04), rgb(0 0 0 / 0.04));
+  --glass-block: color-mix(in srgb, var(--text) 4%, transparent);
+  --glass-knob-plate-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 1), 0 1px 2px rgb(0 0 0 / 0.08),
+    0 4px 10px -4px rgb(0 0 0 / 0.14);
+  --glass-knob-shadow:
+    inset 0 -1px 1px rgb(0 0 0 / 0.05), 0 1px 1px rgb(0 0 0 / 0.08),
+    0 2px 6px rgb(0 0 0 / 0.16), 0 0 0 0.5px rgb(0 0 0 / 0.08);
+  --glass-rim: inset 0 1px 0 rgb(255 255 255 / 0.9);
+  /* Mostly white, letting a little of the chrome's tint through. */
+  --glass-row-plate: rgb(255 255 255 / 0.72);
+  --glass-chrome: linear-gradient(
+    170deg,
+    oklch(
+      from var(--glass-tint) 0.885 calc(c * 0.16) h /
+        var(--glass-chrome-alpha, 1)
+    ),
+    oklch(
+      from var(--glass-tint-2) 0.935 calc(c * 0.08) h /
+        var(--glass-chrome-alpha, 1)
+    )
+  );
+  --glass-panel: oklch(from var(--glass-tint) 0.975 calc(c * 0.05) h);
+  --glass-panel-plate: rgb(255 255 255 / 0.55);
+  /* Opaque in light: at 72% the tinted page came through and the box read
+     a muted grey step below the summary card, though both are the same
+     paper. */
+  --glass-composer-alpha: 100%;
+  --glass-pane-shadow:
+    0 2px 3px -2px rgb(0 0 0 / 0.1), 0 14px 36px -12px rgb(0 0 0 / 0.2);
+  --glass-composer-sheen: linear-gradient(
+    to bottom,
+    rgb(255 255 255 / 0.6),
+    rgb(255 255 255 / 0) 45%
+  );
+  --glass-composer-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 1), 0 0 0 1px rgb(0 0 0 / 0.06),
+    0 2px 6px -2px rgb(0 0 0 / 0.06), 0 16px 40px -18px rgb(0 0 0 / 0.12);
+  --glass-card-alpha: 62%;
+  --glass-card-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.95), 0 0 0 1px rgb(0 0 0 / 0.035),
+    0 1px 3px -1px rgb(0 0 0 / 0.05), 0 12px 32px -18px rgb(0 0 0 / 0.1);
+}
+
+/* Calm (Settings → Appearance → Style, `data-calm`): the same tinted
+   window and cards, without the shine. Every control is flat (`initial`
+   leaves a property unset, so `material.*` in ui/tokens.stylex.ts takes its
+   flat fallback): no gloss, no lit rims, no cast colour, the plain press.
+   The minibar, sidebar and window row are one even tint with no grain and
+   no gradient, and the composer and dashboard cards lose their sheen. The
+   minibar's bubbles give way to its flat glyphs (Minibar.tsx). */
+html[data-material="glass"][data-calm] {
+  --glass-glow: initial;
+  --glass-plate-gloss: initial;
+  --glass-plate-rim: initial;
+  --glass-knob-plate-shadow: initial;
+  --glass-rim: initial;
+  --glass-press-scale: initial;
+  --glass-press-ease: initial;
+  --glass-press-duration: initial;
+  --glass-grain: none;
+  --glass-composer-sheen: none;
+  --glass-chrome: linear-gradient(
+    oklch(
+      from var(--glass-tint) 0.25 calc(c * 0.1) h / var(--glass-chrome-alpha, 1)
+    ),
+    oklch(
+      from var(--glass-tint) 0.25 calc(c * 0.1) h / var(--glass-chrome-alpha, 1)
+    )
+  );
+}
+
+html[data-material="glass"][data-calm][data-theme="light"] {
+  --glass-chrome: linear-gradient(
+    oklch(
+      from var(--glass-tint) 0.925 calc(c * 0.08) h /
+        var(--glass-chrome-alpha, 1)
+    ),
+    oklch(
+      from var(--glass-tint) 0.925 calc(c * 0.08) h /
+        var(--glass-chrome-alpha, 1)
+    )
+  );
+}
+
+/* The workspace panel in the new layout (`[data-workspace-shell]` after the
+   minibar, lib/app-shell-classes), after Dia: a card that takes a breath of
+   the chrome's hue, rounded with continuous corners and set on the chrome
+   with a soft shadow (the app body's anchored `::after`). Desktop only; a
+   phone has no panel. Tokens: the panel re-points the page's colours, so
+   every surface inside it follows. */
+@media (min-width: 721px) {
+  /* The page colour inside the panel is the tinted one, so every surface
+     in it that paints the page (the transcript, the composer's dock, the
+     active tab) takes it; colours derived from the page on <html>, like
+     the composer's paper, stay as they are. */
+  html[data-material="glass"] [data-minibar] ~ [data-workspace-shell] {
+    --bg: var(--glass-panel);
+  }
+
+  /* The side panel (`.viewer-panel`, lib/session-panel-classes) is the
+     same card as the conversation beside it: its tab strip
+     (`[data-panel-tabs]`) is chrome, carrying the window row across, and
+     below it the column takes the panel's tint instead of its own near
+     white. Its plates are a translucent veil over that tint rather than a
+     flat grey, so they keep the hue. The seam to the conversation starts
+     under the strip. */
+  html[data-material="glass"] [data-minibar] ~ [data-workspace-shell] {
+    --panel-surface: var(--bg);
+    --panel-plate: var(--glass-panel-plate);
+  }
+
+  /* The surfaces stacked on the page inside the panel (cards, bubbles,
+     tool rows, chips, filled controls: `bg-raised`, `bg-panel`,
+     `bg-control`, `bg-active`) are shades of the panel's tint rather than
+     the flat greys, or a card of messages on the honey page reads as a
+     grey sheet laid on it. Same steps as the neutral ramp, a little more
+     of the hue as they deepen so each still reads as the same colour. The
+     tokens declared on <html> from these (the dark button plate and the
+     user bubble) are declared again here so they follow. A browser
+     without relative colours keeps the greys. */
+  @supports (color: oklch(from red l c h)) {
+    html[data-material="glass"] [data-minibar] ~ [data-workspace-shell] {
+      --bg-raised: oklch(from var(--glass-tint) 0.24 calc(c * 0.07) h);
+      --bg-panel: oklch(from var(--glass-tint) 0.258 calc(c * 0.08) h);
+      --control-surface: oklch(from var(--glass-tint) 0.27 calc(c * 0.08) h);
+      --bg-hover: oklch(from var(--glass-tint) 0.29 calc(c * 0.085) h);
+      --bg-active: oklch(from var(--glass-tint) 0.315 calc(c * 0.09) h);
+      --settings-plate: var(--bg-raised);
+      --button-surface: var(--control-surface);
+      --bubble-user: var(--bg-panel);
+      /* The composer is made of the summary card's paper (the tinted
+         popup surface below), not the neutral control grey it resolves to
+         on <html>, so the input at the foot of the panel carries the theme
+         like the card over it. The flaps tucked under it follow from it
+         and the tinted panel here. */
+      --composer-surface: var(--popup-surface);
+      --composer-flap-surface: color-mix(
+        in srgb,
+        var(--bg-panel) 80%,
+        var(--composer-surface)
+      );
+    }
+
+    /* With an accent picked, your bubble keeps the accent wash it wears
+       outside Glass; the plain panel shade sat one step off the page and
+       all but disappeared in dark mode. */
+    html[data-material="glass"][data-accent]
+      [data-minibar]
+      ~ [data-workspace-shell] {
+      --bubble-user: color-mix(in srgb, var(--accent) 22%, var(--bg-panel));
+    }
+
+    html[data-material="glass"][data-theme="light"]
+      [data-minibar]
+      ~ [data-workspace-shell] {
+      --bg-raised: oklch(from var(--glass-tint) 0.955 calc(c * 0.06) h);
+      --bg-panel: oklch(from var(--glass-tint) 0.94 calc(c * 0.075) h);
+      --control-surface: oklch(from var(--glass-tint) 0.925 calc(c * 0.08) h);
+      --bg-hover: oklch(from var(--glass-tint) 0.92 calc(c * 0.085) h);
+      --bg-active: oklch(from var(--glass-tint) 0.89 calc(c * 0.09) h);
+      --settings-plate: oklch(from var(--glass-tint) 0.985 calc(c * 0.04) h);
+      --bubble-user: color-mix(in srgb, var(--accent) 22%, var(--bg-panel));
+      /* The summary card is the paper at 58% over a brightened blur of the
+         page, so in light it lands near white; the box mixes the paper
+         with white in the same share so the two read as one sheet. */
+      --composer-surface: color-mix(in srgb, var(--popup-surface) 58%, white);
+      /* Light sets the flap a small step below the tinted page, as the
+         flat look's #fafafa sits below its white page. Mixed from the
+         box's paper it came out the page's own colour, so the bar over
+         the composer had no edge against the page. */
+      --composer-flap-surface: oklch(
+        from var(--glass-tint) 0.955 calc(c * 0.06) h
+      );
+    }
+  }
+
+  /* In the desktop shell the window behind is the macOS material, so the
+     chrome lets it through: the gradient thins (and the solid grey under
+     it goes most of the way, lib/app-shell-classes.ts). */
+  html.material-backdrop[data-material="glass"] {
+    --glass-chrome-alpha: 0.55;
+  }
+}
+
+/* The plate under the place you are in: a sidebar row (`[data-sidebar-row]`,
+   lib/sidebar-selection, or a place's own list such as Channels,
+   `.sidebar-tool-row` from lib/sidebar-classes), and a minibar tile (Button
+   `variant="tile"`, which reads `--glass-row-plate` itself).
+   The avatar rings on a row are composites of its fill, so they are
+   re-pointed at the same plate. In dark the plate is a translucent white
+   that takes the chrome's colour under it, which no one opaque colour
+   could match across the gradient. */
+html[data-material="glass"] {
+  --sidebar-row-selected: var(--glass-row-plate);
+  --sidebar-row-selected-hover: var(--glass-row-plate);
+}
+
+/* Floating surfaces (menus, selects, popovers, hover cards; the
+   `--popup-surface` behind ui/popup-styles and friends) are made of the
+   chrome's material instead of the flat grey paper: the same hue, a step
+   lighter in dark and a breath of it in light, so a menu opened from the
+   minibar reads as part of the window it came from. --popup-glass and the
+   Mac app's solid menus (base-platform.css) both mix from this, so every
+   popup follows. A browser without relative colours keeps the flat paper. */
+@supports (color: oklch(from red l c h)) {
+  html[data-material="glass"] {
+    --popup-surface: oklch(from var(--glass-tint) 0.3 calc(c * 0.13) h);
+    --popup-ring: oklch(from var(--glass-tint) 0.42 calc(c * 0.14) h);
+  }
+
+  html[data-material="glass"][data-theme="light"] {
+    --popup-surface: oklch(from var(--glass-tint) 0.988 calc(c * 0.035) h);
+    --popup-ring: oklch(from var(--glass-tint) 0.86 calc(c * 0.08) h);
+  }
+
+  /* In the desktop shell the dark chrome is thinned over the macOS
+     material, which washes nearly all of the accent out of it, while a menu
+     is solid paper (base-platform.css). At the browser's share of the hue a
+     Honey menu read yellow beside a grey sidebar, so here it keeps only the
+     trace of the hue the chrome still shows. */
+  html.material-backdrop[data-material="glass"]:not([data-theme="light"]) {
+    --popup-surface: oklch(from var(--glass-tint) 0.3 calc(c * 0.03) h);
+    --popup-ring: oklch(from var(--glass-tint) 0.42 calc(c * 0.04) h);
+  }
+}
+
+/* Quick replies (`.md-choice`, styles/blocks/choices.css): little raised
+   bubbles rather than outlined pills. Global while the markdown blocks are
+   global CSS: they move with the block's own rules. */
+html[data-material="glass"] .md-choice {
+  background-color: var(--glass-control-fill);
+  background-image: var(--glass-control-gloss);
+  box-shadow: var(--glass-control-shadow);
+  transition:
+    background-color 120ms ease,
+    scale var(--glass-press-duration) var(--glass-press-ease);
+}
+
+html[data-material="glass"] .md-choice:active {
+  scale: var(--glass-press-scale);
+}
+
+/* Blocks in the conversation: a file tree (`.md-tree`, lib/tree-block.ts)
+   sits on a tone of the panel instead of inside a hairline, as a folded
+   detail and the code well do (lib/markdown-classes.ts). */
+html[data-material="glass"] .md-tree {
+  border-color: transparent;
+  background: var(--glass-block);
+}
+
+/* Still for anyone who asked for less motion: the flat press, no spring. */
+@media (prefers-reduced-motion: reduce) {
+  html[data-material="glass"] {
+    --glass-press-scale: 0.96;
+    --glass-press-ease: var(--ease);
+    --glass-press-duration: var(--dur-micro);
+  }
+}

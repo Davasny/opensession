@@ -1,23 +1,37 @@
+import { applyMediaSize, mediaSizeFromSrc } from "../lib/media-size";
+import { markdownStyles, mediaStyles } from "../lib/markdown-classes";
+import * as stylex from "@stylexjs/stylex";
+import { sx, type Styles } from "../ui/sx";
 import { useAgentMessageSummary } from "../hooks/useAgentMessageSummary";
 import React, { useId, useState } from "react";
 import { z } from "zod";
 import type { TranscriptEntry } from "../lib/types";
 import { markdownAffordable, renderMarkdown } from "../lib/markdown";
-import { MarkdownBody, useMarkdownRepo } from "./MarkdownBody";
+import {
+  MarkdownBody,
+  useMarkdownOwnPrs,
+  useMarkdownRepo,
+} from "./MarkdownBody";
 import { classifyEntry } from "@tellahq/opensession-protocol/notices";
 import type { NoticeIcon as NoticeIconName } from "@tellahq/opensession-protocol/notices";
 import { useCurrentUser } from "./UserPicker";
 import {
-  MessageActionButtons,
+  CommentButton,
+  MessageMenuItems,
   MessageThreadSummary,
   type MessageRef,
 } from "./comments/MessageActions";
+import { Menu } from "../ui/menu";
+import { copyToClipboard } from "../lib/share-link";
+import { toast } from "../ui/toast";
 import { Tooltip } from "../ui/tooltip";
 import { Button } from "../ui/button";
+import { ListRow } from "../ui/list-row";
+import { TranscriptVideo } from "./media/TranscriptVideo";
 import { CopyCheck, useCopy } from "../ui/copy";
 import { BASE_PATH } from "../lib/base";
 import { resolveEntryImageSrc } from "../lib/osBlob";
-import { extBadge } from "../lib/images";
+import { extBadge, isPlayableVideo } from "../lib/images";
 import { useOpenAsset, useOpenAssetPaths } from "../lib/open-asset";
 import { assetPathForMediaSrc } from "../lib/asset-preview";
 import { fullTime, shortTime } from "../lib/time";
@@ -26,48 +40,66 @@ import { openGalleryFrom } from "../lib/media-lightbox-gallery";
 import { unplacedMedia } from "../lib/placed-media";
 import {
   IconArrowUpRight,
-  IconChevronDown,
+  IconChevronRight,
   IconCopy,
-  IconExpand,
+  IconDotsHorizontal,
   IconFileText2,
+  IconLightbulb,
   IconLink,
   IconPencil,
+  IconTrash,
 } from "./icons";
+import { TextShimmer } from "../ui/text-shimmer";
+import { plainStatusText } from "../lib/progress-updates";
+import { transcriptDisclosureLedger } from "../lib/transcript-disclosures";
+import { useLiveReasoningStatus } from "./session-viewer/live-run-status";
 import { useMessageLink } from "../lib/message-link";
 import { Collapsible, collapsiblePanelClasses } from "../ui/collapsible";
 import { pastedTextLineLabel } from "@tellahq/opensession-protocol/pasted-text";
 import { personKey } from "../lib/review-queue";
 import { AnsweredAskCard } from "./AnsweredAskCard";
 import { YouShouldKnowNotice } from "./YouShouldKnowNotice";
-import { AgentIdentity } from "./AgentIdentity";
-import { AgentDeliveryMark } from "./AgentDeliveryMark";
-import { outgoingAgentMessage } from "../lib/agent-message";
+import { useAgentName } from "../hooks/useAgentName";
+import { PageCommentCard } from "./PageCommentCard";
+import { parseBrowserComment } from "../lib/browser-annotation";
+import {
+  parseSlackThreadPrompt,
+  placeThreadVideos,
+  stripSlackDeliveryNotes,
+} from "../lib/slack-thread-prompt";
+import { SlackThreadCard } from "./SlackThreadCard";
+import {
+  agentDeliveryStatus,
+  outgoingAgentMessage,
+} from "../lib/agent-message";
 
+import { fileChip } from "../ui/file-chip";
+import { msgStyles, msgSystemTone } from "../lib/msg-classes";
+import { stepRow } from "../lib/transcript-rows";
 import {
-  fileChipCard,
-  fileChipCardPadding,
-  fileChipMeta,
-  fileChipName,
-  fileChipSub,
-  fileChipThumb,
-} from "../lib/composer-classes";
+  msgScale,
+  reasoningRowMarker,
+  transcriptColor,
+  transcriptRail,
+} from "../lib/transcript.stylex";
+import { focusStyles } from "../ui/focus-styles";
+import { answerMarker, messageMarker } from "../ui/markers.stylex";
 import {
-  msgBody,
-  msgBubbleHuman,
-  msgBubbleUser,
-  msgLabel,
-  msgLabelHuman,
-  msgMedia,
-  msgOwnTurn,
-  msgReasoningBody,
-  msgReasoningTitle,
-  msgRow,
-  msgSystemRow,
-  msgSystemText,
-  msgSystemTone,
-  msgSystemToned,
-  msgTime,
-} from "../lib/msg-classes";
+  color,
+  controlHeight,
+  corner,
+  geometry,
+  leading,
+  media,
+  motion,
+  opacity,
+  radius,
+  space,
+  stroke,
+  text,
+  tint,
+  weight,
+} from "../ui/tokens.stylex";
 import { cn } from "../ui/cn";
 import { reasoningBody, reasoningDisplay } from "../lib/reasoning-display";
 import { transcriptEnterClass } from "../lib/transcript-motion";
@@ -90,6 +122,343 @@ import {
 // plain <pre> instantly.
 const sessionEntryResponseSchema = z.object({ content: z.string() });
 
+const styles = stylex.create({
+  /** A message too big to parse as markdown, and an opened paste: the
+   *  preserved whitespace of a <pre>, in the body face. */
+  plainPre: {
+    overflow: "auto",
+    whiteSpace: "pre-wrap",
+    overflowWrap: "break-word",
+    borderRadius: radius.md,
+    ["cornerShape"]: corner.squircle,
+    backgroundColor: color.page,
+    padding: space.s12,
+    fontFamily: "var(--sans)",
+    fontSize: text.label,
+    lineHeight: leading.relaxed,
+    color: color.fg,
+  },
+  plainPreBlob: { marginBlock: space.s4, maxHeight: msgScale.plainPreMax },
+  plainPrePaste: { marginTop: space.s6, maxHeight: msgScale.pastePreMax },
+  rotated: { rotate: "90deg" },
+  truncate: {
+    minWidth: 0,
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+  },
+  expandButton: { marginTop: space.s4, alignSelf: "flex-start" },
+  /** A compaction: its pill between two rules across the column. */
+  compactionRow: { marginTop: space.s12 },
+  compactionLine: {
+    display: "flex",
+    width: "100%",
+    alignItems: "center",
+    gap: space.s12,
+  },
+  rule: {
+    height: stroke.hairline,
+    flex: 1,
+    backgroundColor: color.divider,
+  },
+  noShrink: { flexShrink: 0 },
+  /** The card a notice opens into: a thread recap, a collapsed body. */
+  noticeCard: {
+    marginInline: "auto",
+    width: "100%",
+    maxWidth: geometry.card,
+    borderRadius: radius.lg,
+    ["cornerShape"]: corner.squircle,
+    backgroundColor: color.panel,
+    paddingInline: space.s16,
+    paddingBlock: space.s12,
+    textAlign: "left",
+  },
+  recapCard: {
+    marginTop: space.s10,
+    borderLeftStyle: "solid",
+    borderLeftWidth: stroke.double,
+    borderLeftColor: color.accent,
+  },
+  recapTitle: {
+    marginBottom: space.s6,
+    fontSize: text.label,
+    fontWeight: weight.strong,
+    color: color.dim,
+  },
+  noticeBody: { marginTop: space.s8 },
+  /** A notice that is not an error drops the pill's surface. */
+  noticeBare: {
+    borderRadius: 0,
+    backgroundColor: color.transparent,
+    paddingInline: space.s4,
+    paddingBlock: 0,
+  },
+  noticeWarn: { color: color.yellow },
+  /** A collapsible notice's title, set inline so a long one wraps with the
+   *  words around it. */
+  noticeToggle: {
+    display: "inline",
+    width: "auto",
+    color: {
+      default: "inherit",
+      ":hover": { default: "inherit", [media.hover]: color.dim },
+    },
+  },
+  noticeLink: {
+    marginTop: space.s10,
+    display: "block",
+    fontSize: text.label,
+    lineHeight: leading.small,
+    color: {
+      default: color.dim,
+      ":hover": { default: color.dim, [media.hover]: color.fg },
+    },
+    textDecorationLine: "none",
+  },
+  continueButton: { marginTop: space.s8, alignSelf: "center" },
+  noticeIcon: {
+    marginRight: space.s6,
+    display: "inline-block",
+    verticalAlign: msgScale.noticeIconAlign,
+  },
+  /** Optical: line-height 1.45 on 11px text leaves the cap ~2px below the
+   *  box top, so the glyph steps down onto the first line. */
+  noticeGlyph: { marginTop: space.s2, flex: "none" },
+  inlineFlex: { display: "inline-flex" },
+  faint: { color: color.faint },
+  /** The quiet actions under a person's bubble. Absolute: nothing here may
+   *  change a block's height, or the virtual transcript's measured rows would
+   *  resize and jump the scroll. */
+  metaRow: {
+    position: "absolute",
+    top: msgScale.metaTop,
+    right: 0,
+    display: "flex",
+    alignItems: "center",
+    gap: space.s4,
+  },
+  /** A settled message's row waits for the message's hover, as ChatGPT's
+   *  does: the transcript reads as the conversation, not a toolbar under
+   *  every turn. Keyboard focus and an open menu keep it up; touch screens,
+   *  which cannot hover, always show it. */
+  metaReveal: {
+    transitionProperty: "opacity",
+    transitionTimingFunction: motion.ease,
+    // Shown on a resting pointer only, so a sweep across the transcript
+    // does not flash every row it crosses; it leaves a step slower.
+    transitionDuration: {
+      default: motion.standard,
+      [stylex.when.ancestor(":hover", messageMarker)]: {
+        default: motion.standard,
+        [media.hover]: motion.micro,
+      },
+    },
+    transitionDelay: {
+      default: "0s",
+      [stylex.when.ancestor(":hover", messageMarker)]: {
+        default: "0s",
+        [media.hover]: motion.hoverIntent,
+      },
+    },
+    // ui-audit-keep: a message's actions show with the message's hover, as in ChatGPT; touch always shows them.
+    opacity: {
+      default: 0,
+      [media.touch]: 1,
+      // On the row itself: a `:has()` in an ancestor's condition restyles
+      // the whole page on every DOM change (styles/has-selectors.test.ts).
+      ":has(:focus-visible)": 1,
+      ":has([data-popup-open])": 1,
+      [stylex.when.ancestor(":hover", messageMarker)]: {
+        default: 0,
+        [media.hover]: 1,
+      },
+    },
+  },
+  /** The real time, on hover-capable pointers only. */
+  metaTime: {
+    marginRight: space.s4,
+    display: { default: "none", [media.hover]: "block" },
+    fontSize: text.meta,
+    fontWeight: weight.medium,
+    lineHeight: leading.none,
+    whiteSpace: "nowrap",
+    color: tint.faint75,
+    userSelect: "none",
+    "::selection": { backgroundColor: transcriptColor.selectionMask },
+  },
+  mediaAbove: { marginTop: 0, marginBottom: space.s6 },
+  mediaTiles: { gap: space.s6 },
+  mediaEnd: { justifyContent: "flex-end" },
+  mediaColumn: { flexDirection: "column" },
+  mediaColumnEnd: { alignItems: "flex-end" },
+  imageAbove: { margin: 0, maxHeight: msgScale.imageAboveMax },
+  imageTile: {
+    width: msgScale.imageTile,
+    height: msgScale.imageTile,
+    borderRadius: radius.control,
+    ["cornerShape"]: corner.squircle,
+    objectFit: "cover",
+  },
+  paste: {
+    display: "flex",
+    minWidth: 0,
+    maxWidth: "100%",
+    flexDirection: "column",
+    alignItems: "flex-end",
+  },
+  pasteTrigger: { cursor: "pointer", textAlign: "left" },
+  fullWidth: { width: "100%" },
+  agentArrowIn: { rotate: "180deg" },
+  pending: { opacity: opacity.quiet },
+  personTurn: { marginBottom: space.s32 },
+  bubbleStack: {
+    position: "relative",
+    display: "flex",
+    minWidth: 0,
+    flexDirection: "column",
+  },
+  threadSummary: { marginTop: space.s4 },
+  /** A thinking step: "Thinking" and the glyph slot it leads with. */
+  thinkingLabel: {
+    flexShrink: 0,
+    fontSize: text.itemTitle,
+    fontWeight: weight.medium,
+    lineHeight: leading.box20,
+  },
+  thinkingRest: {
+    color: {
+      default: color.dim,
+      [stylex.when.ancestor(":hover", reasoningRowMarker)]: {
+        default: color.dim,
+        [media.hover]: color.fg,
+      },
+    },
+    transitionProperty: "color",
+    transitionTimingFunction: motion.ease,
+    transitionDuration: motion.micro,
+  },
+  thinkingGlyph: {
+    position: "relative",
+    display: "flex",
+    width: transcriptRail.stepGlyph,
+    height: transcriptRail.stepGlyph,
+    flexShrink: 0,
+    alignSelf: "center",
+    alignItems: "center",
+    justifyContent: "center",
+    color: color.faint,
+  },
+  thinkingGlyphSwap: {
+    opacity: {
+      default: null,
+      [stylex.when.ancestor(":hover", reasoningRowMarker)]: {
+        default: null,
+        [media.hover]: 0,
+      },
+    },
+    transitionProperty: "opacity",
+    transitionTimingFunction: motion.ease,
+    transitionDuration: motion.micro,
+  },
+  thinkingChevron: {
+    position: "absolute",
+    display: "block",
+    color: color.dim,
+    // ui-audit-keep: the row's glyph swaps for its disclosure chevron; the row itself is the control.
+    opacity: {
+      default: 0,
+      [stylex.when.ancestor(":hover", reasoningRowMarker)]: {
+        default: 0,
+        [media.hover]: 1,
+      },
+    },
+    transitionProperty: "opacity, transform",
+    transitionTimingFunction: motion.ease,
+    transitionDuration: motion.micro,
+  },
+  /** An agent message's step title: who it went to or came from. It yields
+   *  the row to the preview on a desktop, which a phone drops. */
+  agentTitle: {
+    maxWidth: { default: "60%", [media.phone]: "none" },
+    flexShrink: { default: 0, [media.phone]: 1 },
+  },
+  agentFailed: {
+    flexShrink: 0,
+    fontSize: text.label,
+    lineHeight: leading.box16,
+    color: color.red,
+  },
+  agentPreview: { display: { default: null, [media.phone]: "none" } },
+  agentFoot: {
+    marginTop: space.s4,
+    display: "flex",
+    alignItems: "center",
+    gap: space.s6,
+    fontSize: text.meta,
+    fontWeight: weight.regular,
+    color: color.faint,
+  },
+  red: { color: color.red },
+  agentLink: {
+    borderRadius: radius.control,
+    ["cornerShape"]: corner.squircle,
+    color: {
+      default: color.faint,
+      ":hover": { default: color.faint, [media.hover]: color.fg },
+    },
+    textDecorationLine: {
+      default: "none",
+      ":hover": { default: "none", [media.hover]: "underline" },
+    },
+    outlineStyle: { default: null, ":focus-visible": "solid" },
+    outlineWidth: { default: null, ":focus-visible": stroke.double },
+    outlineColor: { default: null, ":focus-visible": color.accent },
+  },
+  excerpt: {
+    fontSize: text.label,
+    lineHeight: leading.box16,
+    color: color.dim,
+  },
+  reasoning: { marginLeft: `-${space.s8}`, marginRight: `-${space.s4}` },
+  reasoningRow: {
+    alignItems: { default: "baseline", [media.phone]: "center" },
+    minHeight: { default: null, [media.phone]: controlHeight.xl },
+  },
+  reasoningRest: {
+    display: "flex",
+    width: "100%",
+    minWidth: 0,
+    alignItems: "baseline",
+    gap: space.s8,
+    paddingInline: space.s4,
+    paddingBlock: space.s2,
+  },
+  reasoningTrace: {
+    marginBottom: space.s4,
+    marginLeft: transcriptRail.stepIndent,
+    marginRight: space.s4,
+  },
+});
+
+/** A prose body's classes: the `msg-body` and `markdown` hooks base CSS
+ *  reads (selection policy, the container's child trim), then its StyleX:
+ *  the markdown container's, then the body's own. */
+function bodyClass(...extra: Styles[]): string {
+  return cn(
+    "msg-body markdown",
+    stylex.props([markdownStyles.root, msgStyles.body, extra]).className,
+  );
+}
+
+/** A person's bubble, as `bodyClass` is a prose body. */
+function bubbleClass(...extra: Styles[]): string {
+  return cn(
+    "msg-body markdown",
+    stylex.props([markdownStyles.root, msgStyles.bubble, extra]).className,
+  );
+}
+
 function sizeLabel(chars: number): string {
   return chars >= 1024 ? `${Math.round(chars / 1024)} KB` : `${chars} chars`;
 }
@@ -105,7 +474,7 @@ export function ClampedBody({
   entry,
   sessionId,
   transformContent,
-  summary,
+  pillWhenSingleLine,
 }: {
   content: string;
   className: string;
@@ -113,8 +482,8 @@ export function ClampedBody({
   sessionId?: string;
   /** Display-only repair applied again after a clamped entry hydrates. */
   transformContent?: (content: string) => string;
-  /** Derived one-line preview; expansion uses the same full-content path. */
-  summary?: { text: string; label: string };
+  /** See MarkdownBody: a person's one-line bubble rounds into a pill. */
+  pillWhenSingleLine?: boolean;
 }) {
   const wireClamped = !!entry?.contentClamped;
   const fullLength = entry?.contentLength ?? content.length;
@@ -122,7 +491,6 @@ export function ClampedBody({
   const [showAll, setShowAll] = useState(false);
   const [fetched, setFetched] = useState<string | null>(null);
   const [fetching, setFetching] = useState(false);
-  const bodyId = useId();
 
   // Cut the eager head at a line boundary so we don't render half a line of
   // a diff/log as its own paragraph.
@@ -138,10 +506,10 @@ export function ClampedBody({
   // The head is always within budget; only an expanded body can be too big.
   const asMarkdown = !showAll || markdownAffordable(shown);
   const repo = useMarkdownRepo();
+  const ownPrs = useMarkdownOwnPrs();
   const assetPaths = useOpenAssetPaths();
-  const markdown = { repo, sessionId, assetPaths };
-  const html =
-    asMarkdown && (!summary || showAll) ? renderMarkdown(shown, markdown) : "";
+  const markdown = { repo, sessionId, assetPaths, ownPrs };
+  const html = asMarkdown ? renderMarkdown(shown, markdown) : "";
 
   const expand = async () => {
     if (wireClamped && !fetched && entry && sessionId) {
@@ -167,58 +535,28 @@ export function ClampedBody({
   };
 
   const body = asMarkdown ? (
-    <MarkdownBody className={className} html={html || ""} markdown={markdown} />
+    <MarkdownBody
+      className={className}
+      html={html || ""}
+      markdown={markdown}
+      pillWhenSingleLine={pillWhenSingleLine}
+    />
   ) : (
     // Huge expanded blobs retain the existing affordable plain-text fallback.
-    <pre className="my-1 max-h-[70vh] overflow-auto whitespace-pre-wrap break-words rounded-md bg-surface p-3 font-sans text-label leading-relaxed text-fg">
-      {shown}
-    </pre>
+    <pre {...stylex.props(styles.plainPre, styles.plainPreBlob)}>{shown}</pre>
   );
 
   return (
     <>
-      {summary ? (
-        <>
-          <Button
-            variant="ghost"
-            size="sm"
-            disabled={fetching}
-            aria-expanded={showAll}
-            aria-controls={bodyId}
-            aria-label={`${showAll ? "Collapse" : "Expand"} message: ${summary.text}`}
-            title={`${summary.label}\n${summary.text}`}
-            onClick={showAll ? () => setShowAll(false) : expand}
-            icon={
-              <IconChevronDown
-                size={16}
-                className={showAll ? undefined : "-rotate-90"}
-              />
-            }
-            className="w-full min-h-7.5 min-w-0 justify-start rounded-[inherit] border-0 px-2.5 py-0.5 text-left text-label font-normal text-dim active:scale-100 active:bg-pressed phone:min-h-12"
-          >
-            <span className="min-w-0 truncate">
-              {fetching ? "Loading message…" : summary.text}
-            </span>
-          </Button>
-          <div
-            id={bodyId}
-            hidden={!showAll}
-            className={showAll ? "px-2.5 pt-1.5 pb-2.5" : undefined}
-          >
-            {showAll ? body : null}
-          </div>
-        </>
-      ) : (
-        body
-      )}
-      {!summary && isLong && (
+      {body}
+      {isLong && (
         <Button
-          variant="ghost"
+          variant="quiet"
           size="sm"
           disabled={fetching}
           aria-expanded={showAll}
           onClick={showAll ? () => setShowAll(false) : expand}
-          className="mt-1 min-h-0 justify-start whitespace-normal rounded-md border-0 px-2 py-1 text-left font-sans text-label font-medium leading-normal hover:bg-hover/40"
+          xstyle={styles.expandButton}
         >
           {fetching
             ? "Loading…"
@@ -231,33 +569,160 @@ export function ClampedBody({
   );
 }
 
-function AgentMessageBody({
+/**
+ * Correspondence with another agent, drawn as one step row like a tool call
+ * or a thought: a direction glyph, who it went to or came from, and a one-line
+ * preview. Opening it shows the message itself, then who, when and whether it
+ * arrived. A chat bubble here split the work fold around it and read as if a
+ * person had spoken.
+ */
+function AgentMessageStep({
   entry,
-  content,
-  outgoing,
+  toolResult,
   sessionId,
+  step,
+  enterClass,
 }: {
   entry: TranscriptEntry;
-  content: string;
-  outgoing: boolean;
+  toolResult?: TranscriptEntry;
   sessionId?: string;
+  step: boolean;
+  enterClass?: string;
 }) {
+  const e = classifyEntry(entry);
+  const outgoing = outgoingAgentMessage(e);
+  const peerId = outgoing ? outgoing.to : e.notice?.link?.sessionId;
+  const name = useAgentName(peerId);
+  const content = outgoing?.content ?? e.content;
   const summary = useAgentMessageSummary(sessionId, entry.id, content);
+  const [open, setOpen] = useState(false);
+  const bodyId = useId();
+  const delivery = outgoing ? agentDeliveryStatus(toolResult) : null;
+  const failed = delivery === "Not sent";
+  const title = outgoing
+    ? `To ${name}`
+    : e.notice?.kind === "worker-report"
+      ? `Report from ${name}`
+      : `From ${name}`;
   return (
-    <ClampedBody
-      summary={summary}
-      className={cn(msgBody, "markdown text-fg")}
-      content={content}
-      entry={outgoing ? undefined : entry}
-      sessionId={sessionId}
-      transformContent={
-        outgoing
-          ? undefined
-          : (full) =>
-              classifyEntry({ ...entry, notice: undefined, content: full })
-                .content
+    <div
+      {...sx(
+        [msgStyles.row, !step && msgStyles.rowTurn],
+        cn("msg", enterClass),
+      )}
+      data-eid={e.id}
+      data-agent-message={outgoing ? "outgoing" : "incoming"}
+      role="group"
+      aria-label={
+        outgoing ? "Outgoing agent message" : "Incoming agent message"
       }
-    />
+    >
+      <div {...stylex.props(styles.reasoning)}>
+        <ListRow
+          aria-expanded={open}
+          aria-controls={bodyId}
+          aria-label={`${open ? "Collapse" : "Expand"} message: ${title}`}
+          title={`${summary.label}\n${summary.text}`}
+          onClick={() => setOpen(!open)}
+          variant="bare"
+          {...stepRow(styles.reasoningRow, reasoningRowMarker)}
+        >
+          <span {...stylex.props(styles.thinkingGlyph)}>
+            <span {...stylex.props(styles.thinkingGlyphSwap)}>
+              <IconArrowUpRight
+                size={20}
+                {...stylex.props(!outgoing && styles.agentArrowIn)}
+              />
+            </span>
+            <IconChevronRight
+              size={20}
+              // The row's glyph swaps for its disclosure chevron under the
+              // pointer; the row itself is the control.
+              {...stylex.props(styles.thinkingChevron, open && styles.rotated)}
+            />
+          </span>
+          <span
+            {...stylex.props(
+              styles.thinkingLabel,
+              styles.thinkingRest,
+              styles.truncate,
+              styles.agentTitle,
+            )}
+          >
+            {title}
+          </span>
+          {failed ? (
+            <span {...stylex.props(styles.agentFailed)}>Not sent</span>
+          ) : (
+            !open && (
+              // Phones have room for who, not what: the preview would cut
+              // both down to a few letters each.
+              <span
+                {...stylex.props(
+                  styles.truncate,
+                  styles.excerpt,
+                  styles.agentPreview,
+                )}
+              >
+                {summary.text}
+              </span>
+            )
+          )}
+        </ListRow>
+      </div>
+      <div
+        id={bodyId}
+        hidden={!open}
+        {...stylex.props(open && styles.reasoningTrace)}
+      >
+        {open && (
+          <>
+            <ClampedBody
+              className={bodyClass(msgStyles.fg)}
+              content={content}
+              entry={outgoing ? undefined : entry}
+              sessionId={sessionId}
+              transformContent={
+                outgoing
+                  ? undefined
+                  : (full) =>
+                      classifyEntry({
+                        ...entry,
+                        notice: undefined,
+                        content: full,
+                      }).content
+              }
+            />
+            <EntryImages
+              images={unplacedMedia(e.images, e.content)}
+              sessionId={sessionId}
+            />
+            <EntryVideos videos={unplacedMedia(e.videos, e.content)} />
+            <EntryFiles files={e.files} />
+            <EntryPastedTexts entry={e} sessionId={sessionId} />
+            <div {...stylex.props(styles.agentFoot)}>
+              {delivery && (
+                <span {...stylex.props(failed && styles.red)}>{delivery}</span>
+              )}
+              {delivery && <span aria-hidden="true">·</span>}
+              <span>{shortTime(e.timestamp)}</span>
+              {peerId && peerId !== sessionId && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <a
+                    href={`${BASE_PATH}/session/${encodeURIComponent(peerId)}`}
+                    data-session-id={peerId}
+                    {...stylex.props(styles.agentLink)}
+                  >
+                    Open session
+                  </a>
+                </>
+              )}
+            </div>
+          </>
+        )}
+      </div>
+    </div>
   );
 }
 
@@ -283,45 +748,105 @@ function NoticeRow({
   const notice = entry.notice!;
   const [open, setOpen] = useState(false);
   const [continued, setContinued] = useState(false);
-  const collapsible = notice.body === "collapsed";
+  const isCompaction = notice.kind === "compaction";
+  const hasRecap = isCompaction && entry.content.trim().length > 0;
+  const collapsible = notice.body === "collapsed" || hasRecap;
   const toned = notice.tone !== "info";
   const isError = notice.tone === "error";
 
+  if (isCompaction) {
+    return (
+      <div
+        {...sx(
+          [msgStyles.row, msgStyles.rowSystem, styles.compactionRow],
+          "msg",
+        )}
+        data-eid={entry.id}
+      >
+        <div {...stylex.props(styles.compactionLine)}>
+          <span aria-hidden="true" {...stylex.props(styles.rule)} />
+          <span
+            {...sx(
+              [msgStyles.system, msgStyles.systemPill, styles.noShrink],
+              "msg-system-text",
+            )}
+            data-tone="info"
+          >
+            <span>{notice.title}</span>
+            {hasRecap && (
+              <Button
+                variant="ghost"
+                size="sm"
+                aria-expanded={open}
+                onClick={() => setOpen((v) => !v)}
+              >
+                {open ? "Hide recap" : "Thread recap"}
+              </Button>
+            )}
+          </span>
+          <span aria-hidden="true" {...stylex.props(styles.rule)} />
+        </div>
+        {hasRecap && open && (
+          <section
+            aria-label="Thread recap"
+            {...stylex.props(styles.noticeCard, styles.recapCard)}
+          >
+            <div {...stylex.props(styles.recapTitle)}>Thread recap</div>
+            <ClampedBody
+              className={bodyClass()}
+              content={entry.content}
+              entry={entry}
+              sessionId={sessionId}
+            />
+          </section>
+        )}
+      </div>
+    );
+  }
+
   return (
-    <div className={msgSystemRow} data-eid={entry.id}>
+    <div
+      {...sx([msgStyles.row, msgStyles.rowSystem], "msg")}
+      data-eid={entry.id}
+    >
       <span
-        className={cn(
-          msgSystemText,
-          toned && msgSystemToned,
-          isError && msgSystemTone(notice.tone),
-          !isError &&
-            "data-[tone]:rounded-none data-[tone]:bg-transparent data-[tone]:px-1 data-[tone]:py-0",
-          notice.tone === "warn" && "data-[tone=warn]:text-yellow",
+        // Only an error keeps the pill: every other notice is a line of text
+        // in the column, its glyph leading.
+        {...sx(
+          [
+            msgStyles.system,
+            msgStyles.systemPill,
+            toned && msgStyles.systemToned,
+            isError ? msgSystemTone(notice.tone) : styles.noticeBare,
+            notice.tone === "warn" && styles.noticeWarn,
+          ],
+          "msg-system-text",
         )}
         data-tone={notice.tone}
         role={isError ? "alert" : undefined}
       >
         {toned ? <NoticeGlyph /> : <NoticeIcon icon={notice.icon} />}
+        {/* The title is the toggle: a "show" label beside it only added
+            noise to a line most people never open. */}
         {collapsible ? (
-          <button
-            type="button"
+          // A step row set inline: a long title wraps inside the notice like
+          // the words around it, where a Button keeps to one line.
+          <ListRow
             aria-expanded={open}
             onClick={() => setOpen((v) => !v)}
-            className="cursor-pointer [font-family:inherit] text-inherit"
+            variant="bare"
+            {...stepRow(styles.noticeToggle)}
           >
-            {notice.title} ·{" "}
-            <span className="font-medium text-dim">
-              {open ? "hide" : "show"}
-            </span>
-          </button>
+            {notice.title}
+          </ListRow>
         ) : (
           <span>{notice.title}</span>
         )}
       </span>
       {collapsible && open && (
-        <div className="mx-auto mt-2 w-full max-w-[560px] rounded-lg bg-panel px-4 py-3 text-left">
+        <div {...stylex.props(styles.noticeCard, styles.noticeBody)}>
           <ClampedBody
-            className={cn(msgBody, "markdown")}
+            className={bodyClass()}
             content={entry.content}
             entry={entry}
             sessionId={sessionId}
@@ -331,7 +856,7 @@ function NoticeRow({
             // data-session-id, so this opens in place; the href is there
             // for cmd-click and copy-link.
             <a
-              className="mt-2.5 block text-xs text-dim no-underline hover:text-fg"
+              {...stylex.props(styles.noticeLink)}
               data-session-id={notice.link.sessionId}
               href={`${BASE_PATH}/session/${notice.link.sessionId}`}
             >
@@ -350,7 +875,7 @@ function NoticeRow({
             setContinued(true);
             onContinue();
           }}
-          className="mt-2 self-center"
+          xstyle={styles.continueButton}
         >
           {continued ? "Continuing…" : "Continue"}
         </Button>
@@ -375,7 +900,7 @@ function NoticeIcon({ icon }: { icon?: NoticeIconName }) {
   if (!path) return null;
   return (
     <svg
-      className="mr-1.5 inline-block align-[-0.13em]"
+      {...stylex.props(styles.noticeIcon)}
       width="12"
       height="12"
       viewBox="0 0 24 24"
@@ -424,7 +949,7 @@ function NoticeGlyph() {
     // Optical: line-height 1.45 on 11px text leaves the cap ~2px below the
     // box top, so mt-0.5 sets the glyph down on the first line.
     <svg
-      className="mt-0.5 flex-none"
+      {...stylex.props(styles.noticeGlyph)}
       width="12"
       height="12"
       viewBox="0 0 24 24"
@@ -449,7 +974,7 @@ function MsgTime({ ts }: { ts?: string }) {
   if (!label) return null;
   return (
     <Tooltip label={fullTime(ts)}>
-      <span className={msgTime}>{label}</span>
+      <span {...stylex.props(msgStyles.time)}>{label}</span>
     </Tooltip>
   );
 }
@@ -457,17 +982,11 @@ function MsgTime({ ts }: { ts?: string }) {
 /** A label already says the teammate's name, so the picture is decorative. */
 function TeammateAvatar({ name }: { name: string }) {
   return (
-    <span className="inline-flex" aria-hidden="true">
-      <UserAvatar name={name} size={16} />
+    <span {...stylex.props(styles.inlineFlex)} aria-hidden="true">
+      <UserAvatar name={name} size={12} />
     </span>
   );
 }
-
-/** Hover reveal for a bubble's quiet actions; always shown on touch. */
-const bubbleReveal =
-  "[@media(hover:hover)]:opacity-0 [@media(hover:hover)]:transition-opacity [@media(hover:hover)]:group-hover/bubble:opacity-100 [@media(hover:hover)]:group-focus-within/bubble:opacity-100";
-
-const bubbleActionClass = `flex size-7 flex-none cursor-pointer items-center justify-center rounded-sm border-0 bg-transparent p-0 text-faint select-none hover:bg-hover hover:text-dim ${bubbleReveal}`;
 
 /** Put a message you already sent back into the composer, so a typo is a fix
  * and a re-send rather than a re-type.
@@ -476,21 +995,55 @@ const bubbleActionClass = `flex size-7 flex-none cursor-pointer items-center jus
  * keeps the turn it already read, and a session is shared — quietly rewriting
  * a line a teammate read, or that a PR body quotes, is a different promise
  * than editing your own note.
- *
- * Always on the page for touch pointers, where there is no hover to reveal it;
- * on a mouse it comes up with the rest of the row. */
+ */
 function EditAgainButton({ onClick }: { onClick: () => void }) {
   return (
     <Tooltip label="Edit and send again">
-      <button
-        type="button"
+      <Button
+        variant="quiet"
+        size="sm"
         onClick={onClick}
         aria-label="Edit and send again"
-        className={bubbleActionClass}
-      >
-        <IconPencil size={16} />
-      </button>
+        icon={<IconPencil size={20} />}
+      />
     </Tooltip>
+  );
+}
+
+/** Change or delete a message the conversation accepted but no run has read
+ * yet. Edit takes it back into the composer, so it is never sent twice.
+ * Unlike the hover actions these stay on the page: a message stuck in this
+ * state is the thing the person is looking at. */
+function PendingMessageActions({
+  onEdit,
+  onDelete,
+}: {
+  onEdit?: () => void;
+  onDelete: () => void;
+}) {
+  return (
+    <>
+      {onEdit && (
+        <Tooltip label="Edit unsent message">
+          <Button
+            variant="quiet"
+            size="sm"
+            onClick={onEdit}
+            aria-label="Edit unsent message"
+            icon={<IconPencil size={20} />}
+          />
+        </Tooltip>
+      )}
+      <Tooltip label="Delete unsent message">
+        <Button
+          variant="quiet"
+          size="sm"
+          onClick={onDelete}
+          aria-label="Delete unsent message"
+          icon={<IconTrash size={20} />}
+        />
+      </Tooltip>
+    </>
   );
 }
 
@@ -532,43 +1085,73 @@ function CopyMessageButton({
   };
   return (
     <Tooltip label={copied ? "Copied" : "Copy message"}>
-      <button
-        type="button"
+      <Button
+        variant="quiet"
+        size="sm"
         onClick={onClick}
         aria-label={copied ? "Copied" : "Copy message"}
-        className={bubbleActionClass}
-      >
-        <CopyCheck copied={copied} idle={<IconCopy size={16} />} />
-      </button>
+        icon={<CopyCheck copied={copied} idle={<IconCopy size={20} />} />}
+      />
     </Tooltip>
   );
 }
 
-/** Copy a link that opens the session at this message. */
-function CopyMessageLinkButton({ entryId }: { entryId: string }) {
+/** The rarer actions on a person's message, behind ⋯ so the row stays short:
+ *  react, comment (unless the row shows it), and a link that opens the
+ *  session at this message. */
+function BubbleMoreMenu({
+  linkEntryId,
+  message,
+  commentInRow,
+}: {
+  linkEntryId?: string;
+  message?: MessageRef;
+  commentInRow?: boolean;
+}) {
   const linkTo = useMessageLink();
-  const { copied, copy } = useCopy();
-  if (!linkTo) return null;
+  const link = linkEntryId && linkTo ? linkTo(linkEntryId) : null;
+  if (!link && !message) return null;
   return (
-    <Tooltip label={copied ? "Copied" : "Copy link"}>
-      <button
-        type="button"
-        onClick={() => copy(linkTo(entryId))}
-        aria-label={copied ? "Copied" : "Copy link"}
-        className={bubbleActionClass}
-      >
-        <CopyCheck copied={copied} idle={<IconLink size={16} />} />
-      </button>
-    </Tooltip>
+    <Menu.Root>
+      <Tooltip label="More">
+        <Menu.Trigger
+          aria-label="More message actions"
+          render={
+            <Button
+              variant="quiet"
+              size="sm"
+              icon={<IconDotsHorizontal size={20} />}
+            />
+          }
+        />
+      </Tooltip>
+      <Menu.Popup side="bottom" align="end" sideOffset={4}>
+        {message && (
+          <MessageMenuItems message={message} comment={!commentInRow} />
+        )}
+        {link && (
+          <Menu.Item
+            onClick={() => copyToClipboard(link, () => toast("Link copied"))}
+          >
+            <IconLink size={20} {...stylex.props(styles.faint)} />
+            Copy link
+          </Menu.Item>
+        )}
+      </Menu.Popup>
+    </Menu.Root>
   );
 }
 
-/** The quiet row under a person's bubble: copy, link, edit, and the real time.
+/** The quiet row under a person's bubble: the real time, copy, edit, and ⋯
+ *  for react, comment and copy link. A teammate's message has no copy or
+ *  edit; it shows Comment instead, the way you answer them without the agent.
+ * An unsent message shows only its edit and delete: there is nothing yet to
+ * react to, comment on, copy a link to, or send again.
  *
- * Those turns carry no label row to hang a MsgTime off, and a timestamp on
- * every one of them would just be noise while reading — so the time stays
- * hover-capable pointers only, where the assistant's equivalent lives in the ⋯
- * menu instead. The reveal is opacity-only over an absolutely positioned row —
+ * The row shows with the message's hover, the same as the one under an
+ * assistant reply; touch screens always show it. An unsent message's edit and
+ * delete stay up: they are its state, not quiet actions. The row is
+ * absolutely positioned:
  * nothing here may change a block's height, or the virtual transcript's
  * measured rows would resize and jump the scroll. The ::selection
  * mask is the same WebKit fix as the label's: a drag-select sweeping past
@@ -577,33 +1160,47 @@ function CopyMessageLinkButton({ entryId }: { entryId: string }) {
 function BubbleMeta({
   ts,
   onEdit,
+  pending,
   copy,
   linkEntryId,
   message,
+  commentInRow,
 }: {
   ts?: string;
   onEdit?: () => void;
+  /** Offered while the message waits for a run to pick it up. It replaces
+   *  every other action in the row. */
+  pending?: { onEdit?: () => void; onDelete: () => void };
   copy?: { entry: TranscriptEntry; sessionId?: string };
   /** The entry a "Copy link" points at; omitted while it is not stored. */
   linkEntryId?: string;
   /** Offers reacting and commenting; omitted while the entry is not stored. */
   message?: MessageRef;
+  /** Comment as its own icon rather than inside ⋯ (a teammate's message). */
+  commentInRow?: boolean;
 }) {
+  if (pending)
+    return (
+      <div {...stylex.props(styles.metaRow)}>
+        <PendingMessageActions {...pending} />
+      </div>
+    );
   const label = ts ? fullTime(ts) : "";
   if (!onEdit && !copy && !linkEntryId && !label && !message) return null;
   return (
-    <div className="absolute top-[calc(100%+2px)] right-0 flex items-center gap-1">
-      {message && (
-        <MessageActionButtons message={message} className={bubbleReveal} />
+    <div {...stylex.props(styles.metaRow, styles.metaReveal)}>
+      {/* First, so the icons stay one unbroken group after it. */}
+      {label && (
+        <span {...stylex.props(msgStyles.time, styles.metaTime)}>{label}</span>
       )}
       {copy && <CopyMessageButton {...copy} />}
-      {linkEntryId && <CopyMessageLinkButton entryId={linkEntryId} />}
       {onEdit && <EditAgainButton onClick={onEdit} />}
-      {label && (
-        <span className="hidden text-meta leading-none font-medium whitespace-nowrap text-faint select-none selection:bg-[rgba(0,0,0,0.01)] [@media(hover:hover)]:block [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:transition-opacity [@media(hover:hover)]:group-hover/bubble:opacity-100 [@media(hover:hover)]:group-focus-within/bubble:opacity-100">
-          {label}
-        </span>
-      )}
+      {commentInRow && message && <CommentButton message={message} />}
+      <BubbleMoreMenu
+        linkEntryId={linkEntryId}
+        message={message}
+        commentInRow={commentInRow && !!message}
+      />
     </div>
   );
 }
@@ -634,10 +1231,19 @@ interface Props {
   /** A just-sent turn the server has not stored yet: its id is the client's
    *  own, so there is nothing a link to it could open. */
   optimistic?: boolean;
+  /** Offered with `pendingDelivery` on your own turns: deletes the message
+   *  before a run picks it up. */
+  onDeletePending?: (entryId: string) => void;
+  /** With `onDeletePending`: takes the waiting message back into the composer. */
+  onEditPending?: (entryId: string) => void;
   /** Offered on a failed run's notice: starts a turn that picks the work back
    *  up. Passed only for the notice a person can still act on — the last one,
    *  on an idle session (see TranscriptBlocks). */
   onContinue?: () => void;
+  /** A step inside an opened fold, between tool rows that sit flush: the
+   *  answer takes a narration's even 8px either side instead of a turn's 18px
+   *  below and nothing above. */
+  step?: boolean;
 }
 
 /** Inline images carried on an entry (Read-of-image results, pasted images).
@@ -650,26 +1256,67 @@ export function EntryImages({
   images,
   sessionId,
   right,
+  above,
 }: {
   images?: string[];
   sessionId?: string;
   /** Attachments under a right-aligned bubble hug its edge. */
   right?: boolean;
+  /** The pictures a person sent sit over their bubble, like a phone's
+   *  messages app. One keeps its shape at a preview height; several shrink
+   *  to a row of square tiles (the native app's size) so a batch of
+   *  screenshots does not push the words a viewport down. The lightbox
+   *  still opens each one whole. */
+  above?: boolean;
 }) {
   if (!images || images.length === 0) return null;
+  const tiles = above && images.length > 1;
   return (
-    <div className={cn(msgMedia, right && "justify-end")}>
+    <div
+      {...stylex.props(
+        msgStyles.media,
+        above && styles.mediaAbove,
+        tiles && styles.mediaTiles,
+        right && styles.mediaEnd,
+      )}
+    >
       {images.map((raw, i) => {
         const src = resolveEntryImageSrc(raw, sessionId);
+        // A still the server measured holds its box before it loads
+        // (lib/media-size.ts, `.md-sized` in base-markdown.css). Pictures a
+        // person sent keep their own preview height and tiles.
+        const size = above ? null : mediaSizeFromSrc(raw);
         return (
           <a
             key={i}
             href={src}
             target="_blank"
             rel="noopener noreferrer"
-            className="md-image-link"
+            // `md-image-link` is the lightbox's hook (MediaLightbox.tsx).
+            {...sx(
+              [mediaStyles.imageLink, size && mediaStyles.imageLinkSized],
+              "md-image-link",
+            )}
+            ref={(el) => {
+              if (el && size) applyMediaSize(el, size);
+            }}
           >
-            <img className="md-image" src={src} alt="" loading="lazy" />
+            {/* md-image is what opens the lightbox (MediaLightbox.tsx). */}
+            <img
+              {...sx(
+                [
+                  mediaStyles.image,
+                  mediaStyles.zoom,
+                  above && styles.imageAbove,
+                  tiles && styles.imageTile,
+                  size && mediaStyles.imageSized,
+                ],
+                "md-image",
+              )}
+              src={src}
+              alt=""
+              loading="lazy"
+            />
           </a>
         );
       })}
@@ -680,8 +1327,8 @@ export function EntryImages({
 /** Inline video players for attached/staged videos (streamed via <base>/media).
  *
  * A player fills its own frame with playback controls, so the way out of it has
- * to be drawn: without this button an OPENSESSION_VIDEO marker gives you a
- * video you can watch and nothing you can do with the file. A recording the
+ * to be drawn: without its expand control an OPENSESSION_VIDEO marker gives
+ * you a video you can watch and nothing you can do with the file. A recording the
  * agent saved to the session's scratch folder opens as that asset — the same
  * surface a chip opens, with the file's name, Download and Copy link — and
  * anything else opens in the media lightbox, which downloads too. */
@@ -696,44 +1343,27 @@ export function EntryVideos({
   const asset = useOpenAsset();
   if (!videos || videos.length === 0) return null;
   return (
-    <div className={cn(msgMedia, right && "justify-end")}>
+    <div {...stylex.props(msgStyles.media, right && styles.mediaEnd)}>
       {videos.map((src, i) => {
         const assetPath = assetPathForMediaSrc(src, assetPaths);
         const opensAsset = Boolean(assetPath) && asset.available;
         return (
-          <div key={i} className="md-video-wrap">
-            <video
-              className="md-video"
-              src={src}
-              controls
-              playsInline
-              preload="metadata"
-            />
-            <button
-              type="button"
-              className="md-video-expand"
-              aria-label={opensAsset ? "Open asset" : "Expand"}
-              title={opensAsset ? "Open asset" : "Expand"}
-              onClick={(e) => {
-                if (opensAsset) {
-                  asset.open(assetPath!);
-                  return;
-                }
-                const video =
-                  e.currentTarget.parentElement?.querySelector("video");
-                if (video) openGalleryFrom(video);
-              }}
-            >
-              <IconExpand size={20} />
-            </button>
-          </div>
+          <TranscriptVideo
+            key={i}
+            src={src}
+            expandLabel={opensAsset ? "Open asset" : "Expand"}
+            onExpand={
+              opensAsset ? () => asset.open(assetPath!) : openGalleryFrom
+            }
+          />
         );
       })}
     </div>
   );
 }
 
-/** Non-media attachments on a user turn — download chips (served via <base>/media). */
+/** Files on a user turn: videos as players, the rest as download chips
+ *  (served via <base>/media). */
 function EntryFiles({
   files,
   right,
@@ -742,28 +1372,36 @@ function EntryFiles({
   right?: boolean;
 }) {
   if (!files || files.length === 0) return null;
+  // A video plays in the chat's own player, like one the agent shows; every
+  // other file is a download chip.
+  const videos = files.filter((f) => isPlayableVideo(f.name));
+  const rest = files.filter((f) => !isPlayableVideo(f.name));
   return (
-    <div className={cn(msgMedia, right && "justify-end")}>
-      {files.map((f, i) => (
-        <a
-          key={i}
-          className={cn(
-            fileChipCard,
-            fileChipCardPadding,
-            "no-underline hover:border-accent",
-          )}
-          href={`/media?path=${encodeURIComponent(f.path)}`}
-          download={f.name}
-          title={f.name}
-        >
-          <span className={fileChipThumb}>{extBadge(f.name)}</span>
-          <span className={fileChipMeta}>
-            <span className={fileChipName}>{f.name}</span>
-            <span className={fileChipSub}>Attachment</span>
-          </span>
-        </a>
-      ))}
-    </div>
+    <>
+      <EntryVideos
+        videos={videos.map((f) => `/media?path=${encodeURIComponent(f.path)}`)}
+        right={right}
+      />
+      {rest.length > 0 && (
+        <div {...stylex.props(msgStyles.media, right && styles.mediaEnd)}>
+          {rest.map((f, i) => (
+            <a
+              key={i}
+              {...stylex.props(fileChip.card, fileChip.link)}
+              href={`/media?path=${encodeURIComponent(f.path)}`}
+              download={f.name}
+              title={f.name}
+            >
+              <span {...stylex.props(fileChip.badge)}>{extBadge(f.name)}</span>
+              <span {...stylex.props(fileChip.meta)}>
+                <span {...stylex.props(fileChip.name)}>{f.name}</span>
+                <span {...stylex.props(fileChip.sub)}>Attachment</span>
+              </span>
+            </a>
+          ))}
+        </div>
+      )}
+    </>
   );
 }
 
@@ -786,7 +1424,13 @@ function EntryPastedTexts({
   const texts = entry.pastedTexts;
   if (!texts?.length) return null;
   return (
-    <div className={cn(msgMedia, "flex-col", right && "items-end")}>
+    <div
+      {...stylex.props(
+        msgStyles.media,
+        styles.mediaColumn,
+        right && styles.mediaColumnEnd,
+      )}
+    >
       {texts.map((text, i) => (
         <PastedTextCard
           key={i}
@@ -846,21 +1490,22 @@ function PastedTextCard({
         setOpen(next);
         if (next) void hydrate();
       }}
-      className="flex min-w-0 max-w-full flex-col items-end"
+      {...stylex.props(styles.paste)}
     >
       <Collapsible.Trigger
-        className={cn(
-          fileChipCard,
-          fileChipCardPadding,
-          "focus-ring cursor-pointer text-left hover:border-accent",
+        {...stylex.props(
+          fileChip.card,
+          fileChip.link,
+          focusStyles.ring,
+          styles.pasteTrigger,
         )}
       >
-        <span className={fileChipThumb}>
-          <IconFileText2 size={15} />
+        <span {...stylex.props(fileChip.badge)}>
+          <IconFileText2 size={20} />
         </span>
-        <span className={fileChipMeta}>
-          <span className={fileChipName}>Pasted text</span>
-          <span className={fileChipSub}>
+        <span {...stylex.props(fileChip.meta)}>
+          <span {...stylex.props(fileChip.name)}>Pasted text</span>
+          <span {...stylex.props(fileChip.sub)}>
             {pastedTextLineLabel(shown)}
             {partial ? " · partial" : ""}
             {" · "}
@@ -868,11 +1513,16 @@ function PastedTextCard({
           </span>
         </span>
       </Collapsible.Trigger>
-      <Collapsible.Panel className={cn(collapsiblePanelClasses, "w-full")}>
+      <Collapsible.Panel
+        className={cn(
+          collapsiblePanelClasses,
+          stylex.props(styles.fullWidth).className,
+        )}
+      >
         {/* A <pre> for the preserved whitespace: a paste is usually a log or
             a diff, so it keeps its columns. `font-sans` because the app ships
             no Preflight and the UA would set monospace. */}
-        <pre className="mt-1.5 max-h-[50vh] overflow-auto whitespace-pre-wrap break-words rounded-md bg-surface p-3 font-sans text-label leading-relaxed text-fg">
+        <pre {...stylex.props(styles.plainPre, styles.plainPrePaste)}>
           {shown}
         </pre>
       </Collapsible.Panel>
@@ -894,7 +1544,10 @@ export const MessageBubble = function MessageBubble({
   sessionId,
   onEdit,
   optimistic,
+  onDeletePending,
+  onEditPending,
   onContinue,
+  step = false,
 }: Props) {
   const me = useCurrentUser();
   // How this entry reads — an operational notice, someone else's words, or an
@@ -916,70 +1569,20 @@ export const MessageBubble = function MessageBubble({
   if (e.notice?.kind === "ask" && e.notice.ask)
     return <AnsweredAskCard record={e.notice.ask} entryId={e.id} />;
 
-  const outgoing = outgoingAgentMessage(e);
-  const peerMessage =
-    e.notice?.kind === "session-notice" || e.notice?.kind === "worker-report";
-  if (outgoing || peerMessage) {
-    const senderId = outgoing ? sessionId : e.notice?.link?.sessionId;
+  if (
+    outgoingAgentMessage(e) ||
+    e.notice?.kind === "session-notice" ||
+    e.notice?.kind === "worker-report"
+  )
     return (
-      <div
-        className={cn(msgRow, enterClass)}
-        data-eid={e.id}
-        data-agent-message={outgoing ? "outgoing" : "incoming"}
-        role="group"
-        aria-label={
-          outgoing ? "Outgoing agent message" : "Incoming agent message"
-        }
-      >
-        <div
-          className={cn(
-            "mb-1 flex w-fit max-w-full min-w-0 items-center gap-1 text-meta text-faint",
-            outgoing ? "self-end" : "self-start",
-          )}
-          data-agent-message-header=""
-        >
-          <span className="inline-flex shrink-0 items-center gap-0.5">
-            <IconArrowUpRight
-              className={cn("size-3.5", !outgoing && "rotate-180")}
-            />
-            {outgoing ? "To agent" : "From agent"}
-          </span>
-          <AgentIdentity
-            sessionId={outgoing?.to ?? senderId}
-            linked
-            current={(outgoing?.to ?? senderId) === sessionId}
-            className="max-w-96 flex-1"
-          />
-          <MsgTime ts={e.timestamp} />
-          {outgoing && <AgentDeliveryMark result={toolResult} />}
-        </div>
-        {e.notice?.kind === "worker-report" && (
-          <span className="mb-1 text-meta text-faint">Worker report</span>
-        )}
-        <div
-          className={cn(
-            msgBubbleUser,
-            "flex w-fit min-w-0 flex-col rounded-xl p-0",
-            outgoing ? "bg-accent/10" : "self-start",
-          )}
-        >
-          <AgentMessageBody
-            entry={entry}
-            content={outgoing?.content ?? displayContent}
-            outgoing={!!outgoing}
-            sessionId={sessionId}
-          />
-        </div>
-        <EntryImages
-          images={unplacedMedia(e.images, e.content)}
-          sessionId={sessionId}
-        />
-        <EntryVideos videos={unplacedMedia(e.videos, e.content)} />
-        <EntryFiles files={e.files} />
-        <EntryPastedTexts entry={e} sessionId={sessionId} />
-      </div>
+      <AgentMessageStep
+        entry={entry}
+        toolResult={toolResult}
+        sessionId={sessionId}
+        step={step}
+        enterClass={enterClass}
+      />
     );
-  }
 
   // A side agent's note gets the plugin's answers, not a bare show toggle.
   if (e.notice?.kind === "you-should-know")
@@ -999,31 +1602,39 @@ export const MessageBubble = function MessageBubble({
     );
 
   // A teammate's answer routed back into the session (human-in-the-loop):
-  // their words, so their own bubble — the "who" lives in the label.
+  // their words, in the bubble any teammate's turn wears (your own bubble
+  // with the panel fill back): the "who" lives in the label.
   if (e.type === "user" && e.sender && e.senderVia) {
     return (
       <div
-        className={cn(
-          msgRow,
-          msgOwnTurn,
-          enterClass,
-          pendingDelivery && "opacity-70",
+        {...sx(
+          [
+            msgStyles.row,
+            msgStyles.rowTurn,
+            msgStyles.ownTurn,
+            pendingDelivery && styles.pending,
+          ],
+          cn("msg", enterClass),
         )}
         data-delivery-pending={pendingDelivery || undefined}
         data-eid={e.id}
       >
-        <div className={cn(msgLabel, msgLabelHuman)}>
-          <TeammateAvatar name={e.sender} />
+        <div {...sx(msgStyles.label, "msg-label")}>
           {e.sender} · via Slack
           <MsgTime ts={e.timestamp} />
+          <TeammateAvatar name={e.sender} />
         </div>
+        <EntryImages images={e.images} sessionId={sessionId} right above />
         <ClampedBody
-          className={cn(msgBubbleHuman, "markdown")}
-          content={displayContent}
+          className={bubbleClass(msgStyles.bubbleOther)}
+          content={
+            e.contentClamped
+              ? displayContent
+              : stripSlackDeliveryNotes(displayContent)
+          }
           entry={e}
           sessionId={sessionId}
         />
-        <EntryImages images={e.images} sessionId={sessionId} right />
         <EntryVideos videos={e.videos} right />
         <EntryFiles files={e.files} right />
         <EntryPastedTexts entry={e} sessionId={sessionId} right />
@@ -1060,43 +1671,81 @@ export const MessageBubble = function MessageBubble({
     const bodyEntry = e.pastedTexts?.length
       ? { ...e, contentClamped: undefined, contentLength: undefined }
       : e;
+    // A comment made on a page or an asset shows where as a card over the
+    // bubble, with its screenshot (the one picture the layer sends), and the
+    // bubble keeps only what the person wrote.
+    const pageComment =
+      displayContent && !e.contentClamped
+        ? parseBrowserComment(displayContent)
+        : null;
+    const commentShot =
+      pageComment && e.images?.length === 1 ? e.images[0] : undefined;
+    // A Slack mention arrives as the thread it was asked in plus the ask:
+    // the thread shows as a card over the bubble, which keeps only the ask.
+    // The attachment note is for the agent; the files show under the bubble.
+    const slackThread =
+      !pageComment && displayContent && !e.contentClamped
+        ? parseSlackThreadPrompt(displayContent)
+        : null;
+    const threadVideos = slackThread
+      ? placeThreadVideos(slackThread, e.videos)
+      : null;
+    const bubbleText =
+      pageComment?.text ??
+      slackThread?.request ??
+      (displayContent && !e.contentClamped
+        ? stripSlackDeliveryNotes(displayContent)
+        : displayContent);
     // Your own settled messages skip the label entirely — the right-aligned
     // bubble already says "you". Turns sent by someone else keep the
     // attribution label.
     return (
       <div
-        className={cn(
-          msgRow,
-          "msg-user",
-          msgOwnTurn,
-          enterClass,
-          // Person turns hang their quiet actions below the bubble. Reserve
-          // that clearance from the optimistic mount: when Edit appears on the
-          // durable row, the phone timeline must not grow underneath it.
-          "mb-8.75",
-          pendingDelivery && "opacity-70",
+        {...sx(
+          [
+            msgStyles.row,
+            msgStyles.rowTurn,
+            msgStyles.ownTurn,
+            // Person turns hang their quiet actions below the bubble. Reserve
+            // that clearance from the optimistic mount: when Edit appears on
+            // the durable row, the phone timeline must not grow underneath it.
+            styles.personTurn,
+            pendingDelivery && styles.pending,
+            messageMarker,
+          ],
+          cn("msg msg-user", enterClass),
         )}
         data-delivery-pending={pendingDelivery || undefined}
         data-eid={e.id}
       >
         {fromOther && (
-          <div className={msgLabel}>
-            <TeammateAvatar name={fromOther} />
+          <div {...sx(msgStyles.label, "msg-label")}>
             {fromOther}
-            <MsgTime ts={e.timestamp} />
+            <TeammateAvatar name={fromOther} />
           </div>
         )}
         {/* One stack anchors the quiet actions below both the bubble and attachments. */}
-        <div className="group/bubble relative flex min-w-0 flex-col">
-          {/* A teammate's turn shows its time in the label and offers only
-              its link: copy and edit stay with your own words. */}
+        <div {...stylex.props(styles.bubbleStack)}>
+          {/* Every turn's time sits under it. A teammate's offers Comment
+              out front: copy and edit stay with your own words. */}
           <BubbleMeta
-            ts={fromOther ? undefined : e.timestamp}
+            ts={e.timestamp}
             onEdit={!fromOther && onEdit ? () => onEdit(e) : undefined}
+            pending={
+              !fromOther && pendingDelivery && onDeletePending
+                ? {
+                    onEdit: onEditPending
+                      ? () => onEditPending(e.id)
+                      : undefined,
+                    onDelete: () => onDeletePending(e.id),
+                  }
+                : undefined
+            }
             copy={
               !fromOther && displayContent ? { entry: e, sessionId } : undefined
             }
             linkEntryId={optimistic ? undefined : e.id}
+            commentInRow={!!fromOther}
             message={
               optimistic
                 ? undefined
@@ -1107,22 +1756,46 @@ export const MessageBubble = function MessageBubble({
                   }
             }
           />
-          {displayContent && (
+          {pageComment ? (
+            <PageCommentCard
+              comment={pageComment}
+              screenshot={
+                commentShot
+                  ? resolveEntryImageSrc(commentShot, sessionId)
+                  : undefined
+              }
+            />
+          ) : null}
+          <EntryImages
+            images={commentShot ? undefined : e.images}
+            sessionId={sessionId}
+            right
+            above
+          />
+          {slackThread ? (
+            <SlackThreadCard
+              thread={slackThread}
+              sessionId={sessionId}
+              videos={threadVideos?.placed}
+            />
+          ) : null}
+          {bubbleText && (
             <ClampedBody
-              className={cn(msgBubbleUser, "markdown")}
-              content={displayContent}
+              // Only your own words wear the accent; a teammate's stay neutral.
+              className={bubbleClass(!!fromOther && msgStyles.bubbleOther)}
+              pillWhenSingleLine
+              content={bubbleText}
               entry={bodyEntry}
               sessionId={sessionId}
             />
           )}
-          <EntryImages images={e.images} sessionId={sessionId} right />
-          <EntryVideos videos={e.videos} right />
+          <EntryVideos videos={threadVideos?.rest ?? e.videos} right />
           <EntryFiles files={e.files} right />
           <EntryPastedTexts entry={e} sessionId={sessionId} right />
           {!optimistic && (
             <MessageThreadSummary
               align="end"
-              className="mt-1"
+              className={stylex.props(styles.threadSummary).className}
               message={{
                 entryId: e.id,
                 author: fromOther || owner || "You",
@@ -1136,23 +1809,14 @@ export const MessageBubble = function MessageBubble({
   }
 
   if (reasoning || e.isReasoning) {
-    const { title, body } = reasoningDisplay(displayContent);
     return (
-      <div
-        className={cn(msgRow, "mb-2", enterClass)}
-        data-eid={e.id}
-        data-reasoning=""
-      >
-        {title && <div className={msgReasoningTitle}>{title}</div>}
-        {body && (
-          <ClampedBody
-            className={cn(msgReasoningBody, "markdown")}
-            content={body}
-            entry={e}
-            sessionId={sessionId}
-            transformContent={reasoningBody}
-          />
-        )}
+      <div {...sx(msgStyles.row, cn("msg", enterClass))}>
+        <ReasoningStep
+          entries={[{ ...e, content: displayContent }]}
+          active={enter}
+          expandAll={false}
+          sessionId={sessionId}
+        />
       </div>
     );
   }
@@ -1160,9 +1824,21 @@ export const MessageBubble = function MessageBubble({
   // Ordinary replies need no speaker label: the conversation header identifies
   // this agent. Only agent-to-agent messages need the extra routing context.
   return (
-    <div className={cn(msgRow, enterClass)} data-eid={e.id}>
+    <div
+      {...sx(
+        // answerMarker: inside a fold the answer's TurnFooter is the next
+        // sibling and shows with this hover.
+        [
+          msgStyles.row,
+          step ? msgStyles.rowStep : msgStyles.rowTurn,
+          answerMarker,
+        ],
+        cn("msg", enterClass),
+      )}
+      data-eid={e.id}
+    >
       <ClampedBody
-        className={cn(msgBody, "markdown text-fg")}
+        className={bodyClass(msgStyles.fg)}
         content={displayContent}
         entry={e}
         sessionId={sessionId}
@@ -1175,3 +1851,137 @@ export const MessageBubble = function MessageBubble({
     </div>
   );
 };
+
+/** The one line a folded thinking step shows: the latest heading, else the
+ * first line of its prose, without Markdown syntax. */
+function reasoningExcerpt(
+  displays: ReadonlyArray<{ title: string; body: string }>,
+): string {
+  const title = displays.findLast((display) => display.title)?.title;
+  if (title) return plainStatusText(title.split("\n").at(-1) ?? "");
+  const body = displays.find((display) => display.body)?.body ?? "";
+  const line = body
+    .split("\n")
+    .map((row) => row.replace(/^\s*(?:[#>*-]+|\d+\.)\s+/, "").trim())
+    .find(Boolean);
+  return line ? plainStatusText(line) : "";
+}
+
+/** One thinking step inside the work rail, drawn like a tool row: a glyph,
+ * "Thinking", and one line of what it was about. Opening it shows the full
+ * trace. Adjacent provider events join one step instead of a ladder of
+ * near-identical traces. */
+export function ReasoningStep({
+  entries,
+  active,
+  expandAll,
+  sessionId,
+}: {
+  entries: TranscriptEntry[];
+  active: boolean;
+  /** The work is always open: show the trace in place. */
+  expandAll: boolean;
+  sessionId?: string;
+}) {
+  const displays = entries.map((entry) => reasoningDisplay(entry.content));
+  const excerpt = reasoningExcerpt(displays);
+  const last = entries[entries.length - 1];
+  const ids = entries.map((entry) => entry.id);
+  const live = useLiveReasoningStatus(active);
+  const [remembered] = useState(() =>
+    transcriptDisclosureLedger.read("reasoning", sessionId, ids),
+  );
+  const [open, setOpen] = useState(remembered ?? expandAll);
+  const hasBody =
+    displays.some((display) => display.body) ||
+    entries.some((entry) => entry.images?.length);
+  const label = live.thinking ? (
+    <TextShimmer
+      className={
+        stylex.props(styles.thinkingLabel, msgStyles.activityShimmer).className
+      }
+    >
+      Thinking
+    </TextShimmer>
+  ) : (
+    <span {...stylex.props(styles.thinkingLabel, styles.thinkingRest)}>
+      Thinking
+    </span>
+  );
+  const row = (
+    <>
+      <span {...stylex.props(styles.thinkingGlyph)}>
+        <span {...stylex.props(hasBody && styles.thinkingGlyphSwap)}>
+          <IconLightbulb size={20} />
+        </span>
+        {hasBody && (
+          <IconChevronRight
+            size={20}
+            // The row's glyph swaps for its disclosure chevron under the
+            // pointer; the row itself is the control.
+            {...stylex.props(styles.thinkingChevron, open && styles.rotated)}
+          />
+        )}
+      </span>
+      {label}
+      {excerpt && !(open && hasBody) && (
+        <span {...stylex.props(styles.truncate, styles.excerpt)}>
+          {excerpt}
+        </span>
+      )}
+    </>
+  );
+  return (
+    <div
+      {...stylex.props(styles.reasoning)}
+      data-eid={last.id}
+      data-reasoning=""
+    >
+      {hasBody ? (
+        <ListRow
+          variant="bare"
+          {...stepRow(styles.reasoningRow, reasoningRowMarker)}
+          aria-expanded={open}
+          onClick={() => {
+            transcriptDisclosureLedger.write(
+              "reasoning",
+              sessionId,
+              ids,
+              !open,
+            );
+            setOpen(!open);
+          }}
+        >
+          {row}
+        </ListRow>
+      ) : (
+        // The same line, at rest: nothing to open.
+        <div {...stylex.props(styles.reasoningRest)}>{row}</div>
+      )}
+      {open && hasBody && (
+        <div {...stylex.props(styles.reasoningTrace)}>
+          {entries.map((entry, index) => {
+            const body = displays[index].body;
+            return body ? (
+              <ClampedBody
+                key={entry.id}
+                className={cn("msg-reasoning-body", bodyClass(msgStyles.dim))}
+                content={body}
+                entry={entry}
+                sessionId={sessionId}
+                transformContent={reasoningBody}
+              />
+            ) : null;
+          })}
+          {entries.map((entry) => (
+            <EntryImages
+              key={`${entry.id}:images`}
+              images={entry.images}
+              sessionId={sessionId}
+            />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}

@@ -6,18 +6,23 @@ import AVKit
 import ImageIO
 import UIKit
 
-/// Native counterpart of mobile web's title-opened workspace info page.
+/// The chat's overview page, opened from its title. Pushed onto the stack
+/// the conversation is on, like a messaging app's contact page, so the
+/// chevron and the edge swipe come back to the chat. A host that presents it
+/// on its own (the sidebar row's menu) wraps it in a stack and asks for a
+/// close button.
 struct WorktreeInfoView: View {
     @Bindable var viewModel: SessionViewModel
     let sessions: [Session]
     let catalog: ModelCatalog?
+    /// Draw a close button: set when this is a sheet rather than a push.
+    var showsClose = false
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
-    /// A detail of this session opened one level deeper INSIDE this sheet —
-    /// its assets, one of those files, its pull request. Pushed on the sheet's
-    /// own stack rather than the session's: this page is where you are, so
-    /// the chevron comes back here and the sheet never has to be dismissed.
+    /// A detail of this session opened one level deeper than this page: its
+    /// assets, one of those files, its pull request. Pushed on the same
+    /// stack, so the chevron comes back here rather than to the chat.
     @State private var panel: SessionPanel?
     @State private var gitStatus: OS1API.GitStatus?
     @State private var diff: OS1API.SessionDiff?
@@ -49,172 +54,247 @@ struct WorktreeInfoView: View {
     @State private var switchError: String?
     /// A switch lands before the 5s sessions poll carries it back, so the
     /// answer is held here and read through `currentSession` until the polled
-    /// row agrees. Without it the sheet keeps showing the repo just left.
+    /// row agrees. Without it the page keeps showing the repo just left.
     @State private var switchedRepo: OS1API.SwitchedRepo?
     /// Account pools as this device last fetched them, for the Speed row.
     @State private var accountPools = SettingsAPI.cachedProviderAccountPools()
+    /// The merge method waiting on its confirmation, from the merge card.
+    @State private var pendingMerge: String?
+    /// How the slide merges; picked from the menu beside the branches.
+    @State private var mergeMethod = "squash"
+    @State private var merging = false
+    /// The server's refusal, already one short sentence; shown on the card.
+    @State private var mergeError: String?
+    /// The force merge waiting on its confirmation, from the method menu.
+    @State private var confirmingForceMerge = false
 
     var body: some View {
-        NavigationStack {
-            ScrollViewReader { proxy in
-            ScrollView {
-                // Ordered by what the sheet is opened to find out: what this
-                // workspace is doing and what came out of it. The worktree's
-                // own metadata — branch, path, mode — changes once and is
-                // reference material, so it sits below the answer rather than
-                // filling the first screen with it.
-                LazyVStack(alignment: .leading, spacing: 22) {
-                    hero
-                    overviewSection
-                    conversationSection
-                    reviewSection
-                        .id("review")
-                    pullRequestSection
-                    workSection
-                    assetsSection
-                    worktreeSection
-                    sandboxSection
-                        .id("sandbox")
-                    runtimeSection
-                        .id("runtime")
-                    runnerSection
-                    runSettingsSection
-                        .id("run-settings")
+        ScrollViewReader { proxy in
+        ScrollView {
+            // Ordered by what the page is opened to find out: what this
+            // workspace is doing and what came out of it. The worktree's
+            // own metadata — branch, path, mode — changes once and is
+            // reference material, so it sits below the answer rather than
+            // filling the first screen with it.
+            // The top answers "can this ship?": the title and its state,
+            // the pull request with its one action, where it is deployed,
+            // and what it looks like. Everything else is reference below.
+            LazyVStack(alignment: .leading, spacing: 22) {
+                hero
+                mergeSection
+                deploymentsSection
+                demosSection
+                overviewSection
+                reviewSection
+                    .id("review")
+                pullRequestSection
+                workSection
+                assetsSection
+                worktreeSection
+                sandboxSection
+                    .id("sandbox")
+                runtimeSection
+                    .id("runtime")
+                runnerSection
+                runSettingsSection
+                    .id("run-settings")
+            }
+            .padding(.horizontal, 16)
+            .padding(.bottom, 28)
+        }
+        #if DEBUG
+        // `OS1_SCROLL_TO=review|sandbox|runtime|run-settings` brings a section below the fold
+        // into the capture tool's screenshot once the page has loaded.
+        .onChange(of: scrollToForCapture) { _, target in
+            guard let target else { return }
+            withAnimation(nil) { proxy.scrollTo(target, anchor: .top) }
+        }
+        #endif
+        }
+        .background(OS1VisualStyle.background)
+        // The page carries its own large title, so the bar is only its
+        // floating buttons. The title still names the back button of
+        // anything pushed from here.
+        .navigationTitle("Overview")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(.hidden, for: .navigationBar)
+        .toolbar {
+            ToolbarItem(placement: .principal) { Color.clear.frame(width: 1, height: 1) }
+            if showsClose {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button { dismiss() } label: {
+                        Image(systemName: "xmark")
+                    }
+                    .accessibilityLabel("Close")
                 }
-                .padding(.horizontal, 16)
-                .padding(.bottom, 28)
             }
-            #if DEBUG
-            // `OS1_SCROLL_TO=review|sandbox|runtime|run-settings` brings a section below the fold
-            // into the capture tool's screenshot once the sheet has loaded.
-            .onChange(of: scrollToForCapture) { _, target in
-                guard let target else { return }
-                withAnimation(nil) { proxy.scrollTo(target, anchor: .top) }
-            }
-            #endif
-            }
-            .background(OS1VisualStyle.background)
-            .navigationTitle("Workspace")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
+            if let url = viewModel.prDetails?.url.flatMap(URL.init(string:)) {
+                ToolbarItem(placement: .primaryAction) {
+                    ShareLink(item: url) {
+                        Image(systemName: "square.and.arrow.up")
+                    }
+                    .accessibilityLabel("Share pull request")
                 }
             }
-            .task(id: loadIdentity) { await load() }
-            .refreshable { await refresh() }
-            .onChange(of: viewModel.isRunning) { wasRunning, isRunning in
-                if wasRunning && !isRunning {
-                    // The completed turn may have produced conversation media
-                    // and assets as well as worktree changes.
-                    Task { await load() }
-                }
+        }
+        .confirmationDialog(
+            mergeConfirmationTitle,
+            isPresented: Binding(
+                get: { pendingMerge != nil },
+                set: { if !$0 { pendingMerge = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button(Self.mergeButtonLabel(pendingMerge ?? "squash")) {
+                merge(method: pendingMerge ?? "squash")
             }
-            .navigationDestination(item: $panel) { panel in
-                SessionPanelView(panel: panel, viewModel: viewModel)
+            Button("Cancel", role: .cancel) { pendingMerge = nil }
+        } message: {
+            Text(mergeConfirmationMessage)
+        }
+        .confirmationDialog(
+            forceMergeConfirmationTitle,
+            isPresented: $confirmingForceMerge,
+            titleVisibility: .visible
+        ) {
+            Button("Force merge", role: .destructive) { forceMerge() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(forceMergeConfirmationMessage)
+        }
+        .task(id: loadIdentity) { await load() }
+        .refreshable { await refresh() }
+        .onChange(of: viewModel.isRunning) { wasRunning, isRunning in
+            if wasRunning && !isRunning {
+                // The completed turn may have produced conversation media
+                // and assets as well as worktree changes.
+                Task { await load() }
             }
-            .fullScreenCover(item: $conversationImage) { selection in
-                // Opened from the workspace sheet, so the viewer keeps saying
-                // which workspace the picture belongs to.
-                FullScreenImagePreview(
-                    items: conversationImageGallery,
-                    index: selection.index,
-                    title: workspaceTitle
-                )
+        }
+        .navigationDestination(item: $panel) { panel in
+            SessionPanelView(panel: panel, viewModel: viewModel)
+        }
+        .fullScreenCover(item: $conversationImage) { selection in
+            // Opened from the overview page, so the viewer keeps saying
+            // which workspace the picture belongs to.
+            FullScreenImagePreview(
+                items: conversationImageGallery,
+                index: selection.index,
+                title: workspaceTitle
+            )
+        }
+        .fullScreenCover(item: $conversationVideo) { media in
+            WorkspaceVideoPreview(media: media)
+        }
+        .confirmationDialog(
+            "Recreate this sandbox?",
+            isPresented: $confirmingSandboxRecreate,
+            titleVisibility: .visible
+        ) {
+            Button("Recreate sandbox", role: .destructive) {
+                Task { await performSandboxAction(.recreate) }
             }
-            .fullScreenCover(item: $conversationVideo) { media in
-                WorkspaceVideoPreview(media: media)
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Unpushed files that exist only inside this sandbox will be deleted.")
+        }
+        .alert(
+            "Couldn't update sandbox",
+            isPresented: Binding(
+                get: { sandboxError != nil },
+                set: { if !$0 { sandboxError = nil } }
+            )
+        ) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(sandboxError ?? "Please try again.")
+        }
+        .sandboxMovePrompts(sandboxMove, onMoved: adoptSandboxMove)
+        .confirmationDialog(
+            "Switch repository?",
+            isPresented: Binding(
+                get: { confirmRepoTarget != nil },
+                set: { if !$0 { confirmRepoTarget = nil } }
+            ),
+            titleVisibility: .visible,
+            presenting: confirmRepoTarget
+        ) { target in
+            Button("Switch to \(RepoTile.label(for: target))") {
+                Task { await switchRepo(to: target) }
             }
-            .confirmationDialog(
-                "Recreate this sandbox?",
-                isPresented: $confirmingSandboxRecreate,
-                titleVisibility: .visible
-            ) {
-                Button("Recreate sandbox", role: .destructive) {
-                    Task { await performSandboxAction(.recreate) }
-                }
-                Button("Cancel", role: .cancel) {}
-            } message: {
-                Text("Unpushed files that exist only inside this sandbox will be deleted.")
-            }
-            .alert(
-                "Couldn't update sandbox",
-                isPresented: Binding(
-                    get: { sandboxError != nil },
-                    set: { if !$0 { sandboxError = nil } }
-                )
-            ) {
-                Button("OK", role: .cancel) {}
-            } message: {
-                Text(sandboxError ?? "Please try again.")
-            }
-            .sandboxMovePrompts(sandboxMove, onMoved: adoptSandboxMove)
-            .confirmationDialog(
-                "Switch repository?",
-                isPresented: Binding(
-                    get: { confirmRepoTarget != nil },
-                    set: { if !$0 { confirmRepoTarget = nil } }
-                ),
-                titleVisibility: .visible,
-                presenting: confirmRepoTarget
-            ) { target in
-                Button("Switch to \(RepoTile.label(for: target))") {
-                    Task { await switchRepo(to: target) }
-                }
-                Button("Cancel", role: .cancel) {}
-            } message: { target in
-                Text(repoSwitchWarning(target: target))
-            }
-            .alert(
-                "Couldn't switch repository",
-                isPresented: Binding(
-                    get: { switchError != nil },
-                    set: { if !$0 { switchError = nil } }
-                )
-            ) {
-                Button("OK", role: .cancel) {}
-            } message: {
-                Text(switchError ?? "Please try again.")
-            }
+            Button("Cancel", role: .cancel) {}
+        } message: { target in
+            Text(repoSwitchWarning(target: target))
+        }
+        .alert(
+            "Couldn't switch repository",
+            isPresented: Binding(
+                get: { switchError != nil },
+                set: { if !$0 { switchError = nil } }
+            )
+        ) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(switchError ?? "Please try again.")
         }
     }
 
+    /// The page's title block, left-aligned like a document: the name, then
+    /// what state it is in as pills, then where it runs.
     private var hero: some View {
-        VStack(spacing: 9) {
-            RepoTile(name: currentSession.effectiveRepo, size: 52, round: true)
+        VStack(alignment: .leading, spacing: 12) {
             Text(currentSession.displayTitle)
-                .font(.title2.weight(.bold))
-                .multilineTextAlignment(.center)
+                .font(.largeTitle.weight(.bold))
+                .foregroundStyle(OS1VisualStyle.text)
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+            FlowLayout(spacing: 8) {
+                if let stateLabel {
+                    HStack(spacing: 5) {
+                        Label(stateLabel.text, systemImage: stateLabel.icon)
+                        // The state alone can't say whether this started a
+                        // minute ago or an hour ago.
+                        if viewModel.isRunning, let since = viewModel.runStartedAt {
+                            Text("·").foregroundStyle(stateLabel.color.opacity(0.6))
+                            RunElapsedLabel(since: since)
+                        }
+                    }
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(stateLabel.color)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 6)
+                    .background(stateLabel.color.opacity(0.12), in: Capsule())
+                }
+                if let diff, diff.totalAdditions + diff.totalDeletions > 0 {
+                    Button {
+                        panel = .changes(sessionId: currentSession.id)
+                    } label: {
+                        HStack(spacing: 6) {
+                            Text(verbatim: "+\(diff.totalAdditions)")
+                                .foregroundStyle(OS1VisualStyle.greenInk)
+                            Text(verbatim: "−\(diff.totalDeletions)")
+                                .foregroundStyle(OS1VisualStyle.redInk)
+                        }
+                        .font(.subheadline.weight(.semibold).monospacedDigit())
+                        .padding(.horizontal, 11)
+                            .padding(.vertical, 6)
+                            .background(OS1VisualStyle.raised, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Open changes")
+                }
+            }
             Text(heroSubtitle)
                 .font(.subheadline)
                 .foregroundStyle(OS1VisualStyle.textDim)
-                .multilineTextAlignment(.center)
-            if let stateLabel {
-                HStack(spacing: 5) {
-                    Label(stateLabel.text, systemImage: stateLabel.icon)
-                    // The state alone can't say whether this started a minute
-                    // ago or has been going for an hour, which is the whole
-                    // question when you open the sheet on a running workspace.
-                    if viewModel.isRunning, let since = viewModel.runStartedAt {
-                        Text("·").foregroundStyle(stateLabel.color.opacity(0.6))
-                        RunElapsedLabel(since: since)
-                    }
-                }
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(stateLabel.color)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(stateLabel.color.opacity(0.12), in: Capsule())
-            }
             if let heroFooter {
                 Text(heroFooter)
                     .font(.caption)
                     .foregroundStyle(OS1VisualStyle.textFaint)
-                    .multilineTextAlignment(.center)
             }
         }
-        .frame(maxWidth: .infinity)
-        .padding(.top, 18)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.top, 4)
     }
 
     /// The line under the state: how long ago this stopped, what is queued
@@ -252,13 +332,20 @@ struct WorktreeInfoView: View {
         // already reads "<repo> · <model>", so a row that only repeated it
         // would push the worktree's own details off the screen. It appears
         // only where the repo can still be changed.
+        // The Changes card above names the branch once git status is in;
+        // until then it is here, so the page always says which branch.
         InfoSection(title: "Worktree") {
-            repositoryRow
-            if let branch = gitStatus?.branch ?? currentSession.branch, !branch.isEmpty {
-                InfoRow(label: "Branch", value: branch, icon: "arrow.triangle.branch")
+            if repoSwitchable && !repos.isEmpty {
+                repositoryRow
+                RowDivider()
+            }
+            if gitStatus == nil, let branch = currentSession.branch, !branch.isEmpty {
+                InfoRow(label: "Branch", value: branch, icon: "arrow.triangle.branch", monospaced: true)
+                RowDivider()
             }
             if let path = currentSession.worktreeDir, !path.isEmpty {
                 InfoRow(label: "Path", value: path, icon: "folder", monospaced: true)
+                RowDivider()
             }
             InfoRow(
                 label: "Mode",
@@ -266,9 +353,11 @@ struct WorktreeInfoView: View {
                 icon: "terminal"
             )
             if let startedBy = oldestSession?.startedBy, !startedBy.isEmpty {
+                RowDivider()
                 InfoRow(label: "Started by", value: startedBy, icon: "person")
             }
             ForEach(currentSession.attachedRepos ?? []) { repo in
+                RowDivider()
                 InfoRow(
                     label: "Attached",
                     value: "\(RepoTile.label(for: repo.repo)) · \(repo.branch)",
@@ -378,50 +467,42 @@ struct WorktreeInfoView: View {
                         value: sandboxStateLabel,
                         icon: sandboxStateIcon
                     )
-                    Divider()
+                    RowDivider()
                     InfoRow(label: "Provider", value: sandboxStatus?.provider ?? sandbox.provider, icon: "shippingbox")
                     if let workspace = sandboxStatus?.workspace ?? sandbox.workspace,
                        !workspace.isEmpty {
-                        Divider()
+                        RowDivider()
                         InfoRow(label: "Workspace", value: workspace.capitalized, icon: "externaldrive")
                     }
                     if let cwd = sandboxStatus?.cwd, !cwd.isEmpty {
-                        Divider()
+                        RowDivider()
                         InfoRow(label: "Path", value: cwd, icon: "folder", monospaced: true)
                     }
                     if sandboxState == "awake", sandboxStatus?.canPause == true {
-                        Divider()
+                        RowDivider()
                         sandboxActionButton(.pause, title: "Pause compute", icon: "pause.circle")
                     }
                     if sandboxState == "sleeping" || sandboxState == "needs_attention", sandboxStatus?.canResume == true {
-                        Divider()
+                        RowDivider()
                         sandboxActionButton(.resume, title: "Wake sandbox", icon: "play.circle")
                     }
                     if canRecreateSandbox {
-                        Divider()
+                        RowDivider()
                         Button {
                             confirmingSandboxRecreate = true
                         } label: {
-                            HStack(spacing: 10) {
-                                if sandboxAction == .recreate {
-                                    ProgressView().controlSize(.small)
-                                } else {
-                                    Image(systemName: "arrow.clockwise")
-                                }
-                                Text(sandboxAction == .recreate ? "Recreating sandbox…" : "Recreate from clean image")
-                                Spacer()
-                            }
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(OS1VisualStyle.redInk)
-                            .padding(.horizontal, 12)
-                            .frame(minHeight: 48)
-                            .contentShape(Rectangle())
+                            ActionRow(
+                                title: sandboxAction == .recreate ? "Recreating sandbox…" : "Recreate from clean image",
+                                icon: "arrow.clockwise",
+                                tint: OS1VisualStyle.redInk,
+                                working: sandboxAction == .recreate
+                            )
                         }
                         .buttonStyle(.plain)
                         .disabled(sandboxAction != nil || sandboxStatus?.busy == true)
                     }
                     if sandboxError != nil {
-                        Divider()
+                        RowDivider()
                         Button("Retry") { Task { await reloadSandbox() } }
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(OS1VisualStyle.link)
@@ -432,7 +513,7 @@ struct WorktreeInfoView: View {
                     if let error = sandboxStatus?.lastLifecycleError
                         ?? currentSession.sandbox?.lastLifecycleError,
                        !error.isEmpty {
-                        Divider()
+                        RowDivider()
                         Text(error)
                             .font(.footnote)
                             .foregroundStyle(OS1VisualStyle.redInk)
@@ -448,16 +529,16 @@ struct WorktreeInfoView: View {
         if let runner = currentSession.runner {
             InfoSection(title: "Runner") {
                 InfoRow(label: "Machine", value: runner.name, icon: "desktopcomputer")
-                Divider()
+                RowDivider()
                 InfoRow(
                     label: "Status",
                     value: RunnerStatus(lifecycle: runner.lifecycle).label,
                     icon: RunnerStatus(lifecycle: runner.lifecycle).icon
                 )
-                Divider()
+                RowDivider()
                 InfoRow(label: "Workspace", value: runner.workspacePath, icon: "folder", monospaced: true)
                 if let error = runner.lastLifecycleError, !error.isEmpty {
-                    Divider()
+                    RowDivider()
                     Text(error)
                         .font(.footnote)
                         .foregroundStyle(OS1VisualStyle.redInk)
@@ -467,17 +548,456 @@ struct WorktreeInfoView: View {
         }
     }
 
-    /// Git state and the diff in one card. They answer the same question —
-    /// what this workspace did to the tree — and on most workspaces each is a
-    /// line or two, so two titled cards for them cost a third of the first
-    /// screen and pushed the PR and the overview below the fold.
+    /// The pull request as one card: where it stands, who signed off and
+    /// how its checks went, and its one action as a slide to merge.
+    @ViewBuilder
+    private var mergeSection: some View {
+        if let pr = viewModel.prDetails {
+            let tone = mergeTone(pr)
+            VStack(alignment: .leading, spacing: 14) {
+                Button {
+                    panel = .review(sessionId: currentSession.id)
+                } label: {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(mergeHeadline(pr))
+                            .font(.headline)
+                            .foregroundStyle(OS1VisualStyle.text)
+                        HStack(spacing: 5) {
+                            Text(verbatim: "#\(pr.number)").monospacedDigit()
+                            Text(pr.title ?? "Pull request").lineLimit(1)
+                        }
+                        .font(.subheadline)
+                        .foregroundStyle(OS1VisualStyle.textDim)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    panel = .review(sessionId: currentSession.id)
+                } label: {
+                    // How the checks went on the left, who reviewed on the
+                    // right: a status is not a person, so it does not join
+                    // the faces' pile.
+                    HStack(spacing: 10) {
+                        Image(systemName: mergeStatusIcon(pr))
+                            .font(.system(size: 11, weight: .heavy))
+                            .foregroundStyle(.white)
+                            .frame(width: 22, height: 22)
+                            .background(tone, in: Circle())
+                        // The words get the rest of the row and wrap rather
+                        // than truncate at larger text sizes.
+                        Text(mergeStatusLine(pr))
+                            .font(.body.weight(.medium))
+                            .foregroundStyle(OS1VisualStyle.text)
+                            .lineLimit(3)
+                            .multilineTextAlignment(.leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .layoutPriority(1)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        ReviewerPile(logins: mergeReviewers(pr).map(\.login))
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(OS1VisualStyle.textFaint)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                if pr.isOpen {
+                    let block = pr.mergeBlock
+                    // Where it lands and how, then the slide that does it.
+                    HStack(spacing: 10) {
+                        if let head = pr.headRefName, let base = pr.baseRefName {
+                            HStack(spacing: 5) {
+                                Text(base).foregroundStyle(OS1VisualStyle.text)
+                                Image(systemName: "arrow.left")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(OS1VisualStyle.textFaint)
+                                Text(head)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                            }
+                            .font(.footnote.monospaced())
+                            .foregroundStyle(OS1VisualStyle.textDim)
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel("\(head) into \(base)")
+                        }
+                        Spacer(minLength: 8)
+                        // With auto-merge on there is nothing to pick: the
+                        // host lands it the way it was queued.
+                        if block != .mergesWhenReady {
+                            Menu {
+                                Picker("Merge method", selection: $mergeMethod) {
+                                    Text("Squash and merge").tag("squash")
+                                    Text("Create a merge commit").tag("merge")
+                                    Text("Rebase and merge").tag("rebase")
+                                }
+                                // A blocked PR's plain merge would only be
+                                // refused; going around the rules is offered
+                                // here, a step away from the slide.
+                                if block != nil, pr.canForceMerge {
+                                    Divider()
+                                    Button(role: .destructive) {
+                                        confirmingForceMerge = true
+                                    } label: {
+                                        Label("Force merge", systemImage: "exclamationmark.triangle")
+                                    }
+                                }
+                            } label: {
+                                HStack(spacing: 3) {
+                                    Text(Self.mergeMethodShortLabel(mergeMethod))
+                                    Image(systemName: "chevron.up.chevron.down")
+                                        .font(.caption2.weight(.semibold))
+                                }
+                                .font(.footnote.weight(.medium))
+                                .foregroundStyle(OS1VisualStyle.textDim)
+                                .frame(minHeight: 32)
+                                .contentShape(Rectangle())
+                            }
+                            .accessibilityLabel("Merge method, \(Self.mergeButtonLabel(mergeMethod))")
+                            .disabled(merging)
+                        }
+                    }
+
+                    switch block {
+                    case .mergesWhenReady:
+                        // The headline says it will land; nothing to slide.
+                        EmptyView()
+                    case .blocked, .reviewRequired:
+                        // The host refuses a plain merge, so the slide
+                        // queues one that lands once the rules pass.
+                        if pr.canAutoMerge {
+                            SlideToMerge(
+                                label: "Slide to auto-merge",
+                                tint: OS1VisualStyle.green,
+                                busy: merging || confirmingForceMerge
+                            ) {
+                                autoMerge(method: mergeMethod)
+                            }
+                        }
+                    case nil:
+                        // The slide is the confirmation. A PR with something
+                        // wrong (conflicts, failing checks, a draft) still
+                        // asks first, and says what.
+                        SlideToMerge(
+                            label: "Slide to merge",
+                            tint: OS1VisualStyle.green,
+                            busy: merging || pendingMerge != nil
+                        ) {
+                            if mergeWarnings(pr).isEmpty {
+                                merge(method: mergeMethod)
+                            } else {
+                                pendingMerge = mergeMethod
+                            }
+                        }
+                    }
+
+                    if let mergeError {
+                        Text(mergeError)
+                            .font(.footnote)
+                            .foregroundStyle(OS1VisualStyle.redInk)
+                            .lineLimit(2)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+            }
+            .padding(16)
+            // A neutral card: the status mark carries the state, and the
+            // slider's green thumb is the one colour on it.
+            .background(
+                OS1VisualStyle.raised,
+                in: RoundedRectangle(cornerRadius: 22, style: .continuous)
+            )
+        }
+    }
+
+    private func mergeTone(_ pr: PrDetails) -> Color {
+        if pr.isOpen, pr.mergeable == "CONFLICTING" || pr.reviewDecision == "CHANGES_REQUESTED" {
+            return OS1VisualStyle.red
+        }
+        if let block = pr.mergeBlock {
+            return block.isGreen ? OS1VisualStyle.green : OS1VisualStyle.yellow
+        }
+        return pr.summary.color
+    }
+
+    private func mergeHeadline(_ pr: PrDetails) -> String {
+        switch pr.summary {
+        case .merged: return "Merged"
+        case .closed: return "Closed"
+        case .draft: return "Draft"
+        case .failing: return "Checks failing"
+        case .pending: return "Checks running"
+        case .passing:
+            if pr.mergeable == "CONFLICTING" { return "Merge conflicts" }
+            if pr.reviewDecision == "CHANGES_REQUESTED" { return "Changes requested" }
+            // Nothing above holds it, yet the host refuses the merge.
+            if let block = pr.mergeBlock { return block.headline }
+            if pr.reviewDecision == "REVIEW_REQUIRED" { return "Waiting for review" }
+            return "Ready to merge"
+        }
+    }
+
+    private func mergeStatusIcon(_ pr: PrDetails) -> String {
+        switch pr.summary {
+        case .merged: "arrow.triangle.merge"
+        case .closed, .failing: "xmark"
+        case .draft: "pencil"
+        case .pending: "clock"
+        case .passing:
+            pr.mergeable == "CONFLICTING" ? "exclamationmark"
+                : pr.mergeBlock.map { $0.isGreen ? "clock" : "lock" } ?? "checkmark"
+        }
+    }
+
+    /// People, not teams: a team row says nobody in particular looked.
+    private func mergeReviewers(_ pr: PrDetails) -> [PrReviewer] {
+        Array((pr.reviewers ?? []).filter { $0.isTeam != true }.prefix(3))
+    }
+
+    private func mergeStatusLine(_ pr: PrDetails) -> String {
+        let checks = (pr.checks ?? []).filter { !Self.isDeployment($0) }
+        let failed = checks.filter { $0.rank == .failure }.count
+        let pending = checks.filter { $0.rank == .pending }.count
+        if failed > 0 { return "\(failed) of \(checks.count) checks failed" }
+        if pending > 0 { return "\(pending) of \(checks.count) checks running" }
+        if !checks.isEmpty { return "All checks passed" }
+        return pr.reviewDecision == "APPROVED" ? "Approved" : "No checks"
+    }
+
+    private var mergeConfirmationTitle: String {
+        guard let number = viewModel.prDetails?.number else { return "Merge pull request?" }
+        return "Merge PR #\(number)?"
+    }
+
+    private var mergeConfirmationMessage: String {
+        guard let pr = viewModel.prDetails else { return "This cannot be undone." }
+        let warnings = mergeWarnings(pr)
+        let base = pr.baseRefName ?? "the base branch"
+        guard !warnings.isEmpty else { return "This merges into \(base)." }
+        return "This merges into \(base) even though \(warnings.joined(separator: ", "))."
+    }
+
+    /// What should make someone think twice before merging.
+    private func mergeWarnings(_ pr: PrDetails) -> [String] {
+        var warnings: [String] = []
+        if pr.mergeable == "CONFLICTING" { warnings.append("it has conflicts") }
+        if (pr.checks ?? []).contains(where: { $0.rank == .failure }) {
+            warnings.append("checks are failing")
+        } else if (pr.checks ?? []).contains(where: { $0.rank == .pending }) {
+            warnings.append("checks are still running")
+        }
+        if pr.isDraft == true { warnings.append("it’s still a draft") }
+        if pr.reviewDecision == "CHANGES_REQUESTED" { warnings.append("changes were requested") }
+        return warnings
+    }
+
+    private static func mergeMethodShortLabel(_ method: String) -> String {
+        switch method {
+        case "merge": "Merge commit"
+        case "rebase": "Rebase"
+        default: "Squash"
+        }
+    }
+
+    private static func mergeButtonLabel(_ method: String) -> String {
+        switch method {
+        case "merge": "Create a merge commit"
+        case "rebase": "Rebase and merge"
+        default: "Squash and merge"
+        }
+    }
+
+    private func merge(method: String) {
+        pendingMerge = nil
+        runMerge { try await viewModel.mergePr(method: method) }
+    }
+
+    private func autoMerge(method: String) {
+        runMerge { try await viewModel.autoMergePr(method: method) }
+    }
+
+    private func forceMerge() {
+        let headSha = viewModel.prDetails?.headRefOid
+        let method = mergeMethod
+        runMerge { try await viewModel.forceMergePr(method: method, headSha: headSha) }
+    }
+
+    /// One merge request at a time; the server's refusal stays on the card.
+    private func runMerge(_ work: @escaping () async throws -> Void) {
+        guard !merging else { return }
+        merging = true
+        mergeError = nil
+        Task {
+            do {
+                try await work()
+                Haptics.play(.commit)
+            } catch {
+                mergeError = (error as? LocalizedError)?.errorDescription
+                    ?? error.localizedDescription
+            }
+            merging = false
+        }
+    }
+
+    private var forceMergeConfirmationTitle: String {
+        guard let number = viewModel.prDetails?.number else { return "Force merge?" }
+        return "Force merge #\(number)?"
+    }
+
+    /// The web's wording: what lands where, what it skips, whose rights.
+    private var forceMergeConfirmationMessage: String {
+        guard let pr = viewModel.prDetails else { return "This cannot be undone." }
+        let base = pr.baseRefName ?? "the base branch"
+        let verb = switch mergeMethod {
+        case "merge": "Merge"
+        case "rebase": "Rebase"
+        default: "Squash"
+        }
+        let bypasses = pr.forceMergeBypasses
+        let skipping = bypasses.isEmpty ? "" : ", skipping \(bypasses.joined(separator: ", "))"
+        return "\(verb) into \(base) now\(skipping), using your GitHub permissions."
+    }
+
+    /// A check that is a deploy rather than a test, as the web's
+    /// `isDeployment` reads it: a provider's preview status, or a job named
+    /// for deploying.
+    private static func isDeployment(_ check: PrCheck) -> Bool {
+        let name = check.name
+        if check.workflowName == nil || check.workflowName?.isEmpty == true,
+           name.range(of: "^(preview|vercel)\\s*([–—-]|/)", options: [.regularExpression, .caseInsensitive]) != nil {
+            return true
+        }
+        return name.range(of: "^deploy\\b", options: [.regularExpression, .caseInsensitive]) != nil
+    }
+
+    private struct DeploymentRow: Identifiable {
+        let id: String
+        let name: String
+        let detail: String
+        let rank: PrCheck.Rank
+        let url: URL?
+    }
+
+    private var deployments: [DeploymentRow] {
+        guard let pr = viewModel.prDetails else { return [] }
+        var rows: [DeploymentRow] = []
+        if let href = pr.staging?.href(previewPath: currentSession.previewPath) {
+            rows.append(DeploymentRow(
+                id: "staging",
+                name: pr.staging?.production == true ? "Production" : "Preview environment",
+                detail: href.host() ?? href.absoluteString,
+                rank: .success,
+                url: href
+            ))
+        }
+        for check in (pr.checks ?? []) where Self.isDeployment(check) {
+            let name = check.name.replacingOccurrences(
+                of: "^(vercel|preview)\\s*([–—-]|/)\\s*",
+                with: "",
+                options: [.regularExpression, .caseInsensitive]
+            )
+            let state: String = switch check.rank {
+            case .success: "Ready"
+            case .failure: "Failed"
+            case .pending: "Building"
+            case .neutral: "Skipped"
+            }
+            rows.append(DeploymentRow(
+                id: "check|\(check.name)",
+                name: name.isEmpty ? check.name : name,
+                detail: [state, Self.checkDuration(check)].compactMap { $0 }.joined(separator: " · "),
+                rank: check.rank,
+                url: check.url.flatMap(URL.init(string:))
+            ))
+        }
+        return rows
+    }
+
+    private static func checkDuration(_ check: PrCheck) -> String? {
+        guard let start = Session.parseISO(check.startedAt),
+              let end = Session.parseISO(check.completedAt)
+        else { return nil }
+        let seconds = Int(end.timeIntervalSince(start).rounded())
+        if seconds <= 0 { return nil }
+        return seconds < 60 ? "\(seconds)s" : "\(Int((Double(seconds) / 60).rounded()))m"
+    }
+
+    /// Where this change runs: the PR's preview environment and every deploy
+    /// its checks report.
+    @ViewBuilder
+    private var deploymentsSection: some View {
+        let rows = deployments
+        if !rows.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                OverviewHeading(title: "Deployments", count: rows.count)
+                VStack(spacing: 0) {
+                    ForEach(rows) { row in
+                        Button {
+                            if let url = row.url { openURL(url) }
+                        } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: row.id == "staging" ? "globe" : "triangle.fill")
+                                    .font(.system(size: row.id == "staging" ? 17 : 13, weight: .semibold))
+                                    .foregroundStyle(OS1VisualStyle.text)
+                                    .frame(width: 38, height: 38)
+                                    .background(OS1VisualStyle.background, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(row.name)
+                                        .font(.body.weight(.medium))
+                                        .foregroundStyle(OS1VisualStyle.text)
+                                        .lineLimit(1)
+                                    HStack(spacing: 5) {
+                                        Circle()
+                                            .fill(Self.deployColor(row.rank))
+                                            .frame(width: 7, height: 7)
+                                        Text(row.detail)
+                                            .lineLimit(1)
+                                    }
+                                    .font(.footnote)
+                                    .foregroundStyle(OS1VisualStyle.textDim)
+                                }
+                                Spacer(minLength: 8)
+                                if row.url != nil {
+                                    Image(systemName: "arrow.up.right")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(OS1VisualStyle.textFaint)
+                                }
+                            }
+                            .padding(.horizontal, 12)
+                            .frame(minHeight: 62)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(row.url == nil)
+                        if row.id != rows.last?.id { Divider().padding(.leading, 62) }
+                    }
+                }
+                .background(OS1VisualStyle.raised, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            }
+        }
+    }
+
+    private static func deployColor(_ rank: PrCheck.Rank) -> Color {
+        switch rank {
+        case .success: OS1VisualStyle.green
+        case .failure: OS1VisualStyle.red
+        case .pending: OS1VisualStyle.yellow
+        case .neutral: OS1VisualStyle.textFaint
+        }
+    }
+
+    /// Git state and the diff in one card. They answer the same question,
+    /// what this workspace did to the tree, and on most workspaces each is a
+    /// line or two.
     @ViewBuilder
     private var workSection: some View {
         let files = diff?.files ?? []
         InfoSection(
-            title: files.isEmpty
-                ? "Git status"
-                : "\(files.count) file\(files.count == 1 ? "" : "s") changed",
+            title: "Changes",
+            count: files.isEmpty ? nil : files.count,
             trailing: files.isEmpty ? nil : diff.map { AnyView(diffTotals($0)) }
         ) {
             gitStatusRow
@@ -485,86 +1005,77 @@ struct WorktreeInfoView: View {
         }
     }
 
+    /// Where the branch stands, as one row: the branch, then what is not
+    /// pushed or not pulled yet, or that there is nothing.
     @ViewBuilder
     private var gitStatusRow: some View {
         if loading && gitStatus == nil {
-            HStack(spacing: 9) {
+            HStack(spacing: 12) {
                 ProgressView().controlSize(.small)
+                    .frame(width: 30, height: 30)
                 Text("Checking worktree…")
                     .font(.subheadline)
                     .foregroundStyle(OS1VisualStyle.textDim)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(12)
+            .frame(maxWidth: .infinity, minHeight: 56, alignment: .leading)
+            .padding(.horizontal, 12)
         } else if let gitStatus {
-            FlowLayout(spacing: 7) {
-                    if gitStatus.uncommittedFiles > 0 {
-                        StatusPill(
-                            text: "\(gitStatus.uncommittedFiles) uncommitted",
-                            icon: "pencil",
-                            color: OS1VisualStyle.yellow
-                        )
+            let pending = gitPendingParts(gitStatus)
+            HStack(spacing: 12) {
+                RowIcon(symbol: "arrow.triangle.branch")
+                VStack(alignment: .leading, spacing: 2) {
+                    Text((gitStatus.branch ?? currentSession.branch).flatMap { $0.isEmpty ? nil : $0 } ?? "No branch")
+                        .font(.subheadline.weight(.medium).monospaced())
+                        .foregroundStyle(OS1VisualStyle.text)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(pending.isEmpty ? OS1VisualStyle.green : OS1VisualStyle.yellow)
+                            .frame(width: 7, height: 7)
+                        Text(pending.isEmpty ? "Up to date" : pending.joined(separator: " · "))
+                            .lineLimit(2)
                     }
-                    if gitStatus.ahead > 0 {
-                        StatusPill(
-                            text: "\(gitStatus.ahead) ahead",
-                            icon: "arrow.up",
-                            color: OS1VisualStyle.blue
-                        )
-                    }
-                    if gitStatus.behind > 0 {
-                        StatusPill(
-                            text: "\(gitStatus.behind) behind upstream",
-                            icon: "arrow.down",
-                            color: OS1VisualStyle.yellow
-                        )
-                    } else if gitStatus.behindBase > 0,
-                              currentSession.prState != "MERGED" {
-                        StatusPill(
-                            text: "\(gitStatus.behindBase) behind \(gitStatus.baseBranch)",
-                            icon: "arrow.down",
-                            color: OS1VisualStyle.yellow
-                        )
-                    }
-                    if gitStatus.uncommittedFiles == 0,
-                       gitStatus.ahead == 0,
-                       gitStatus.behind == 0,
-                       (gitStatus.behindBase == 0 || currentSession.prState == "MERGED") {
-                        StatusPill(
-                            text: "Up to date",
-                            icon: "checkmark",
-                            color: OS1VisualStyle.green
-                        )
-                    }
+                    .font(.footnote)
+                    .foregroundStyle(OS1VisualStyle.textDim)
+                }
+                Spacer(minLength: 0)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(12)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity, minHeight: 60, alignment: .leading)
         }
+    }
+
+    private func gitPendingParts(_ status: OS1API.GitStatus) -> [String] {
+        var parts: [String] = []
+        if status.uncommittedFiles > 0 { parts.append("\(status.uncommittedFiles) uncommitted") }
+        if status.ahead > 0 { parts.append("\(status.ahead) to push") }
+        if status.behind > 0 {
+            parts.append("\(status.behind) behind upstream")
+        } else if status.behindBase > 0, currentSession.prState != "MERGED" {
+            parts.append("\(status.behindBase) behind \(status.baseBranch)")
+        }
+        return parts
     }
 
     @ViewBuilder
     private func changedFileRows(_ files: [OS1API.DiffFile]) -> some View {
         if !files.isEmpty {
-            let shown = Array(files.prefix(8))
-            Divider()
-                ForEach(shown) { file in
-                    Button {
-                        panel = .changes(
-                            sessionId: currentSession.id,
-                            path: file.path
-                        )
-                    } label: {
-                        HStack(spacing: 10) {
-                            Image(systemName: DiffFileStyle.icon(file.status))
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(DiffFileStyle.color(file.status))
-                                .frame(width: 20)
-                            Text(file.path)
-                                .font(.footnote.monospaced())
-                                .foregroundStyle(OS1VisualStyle.text)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                            Spacer(minLength: 8)
+            let shown = Array(files.prefix(6))
+            if gitStatus != nil || loading { RowDivider() }
+            ForEach(shown) { file in
+                Button {
+                    panel = .changes(
+                        sessionId: currentSession.id,
+                        path: file.path
+                    )
+                } label: {
+                    HStack(spacing: 12) {
+                        RowIcon(symbol: DiffFileStyle.icon(file.status))
+                        FileName(path: file.path)
+                        Spacer(minLength: 8)
+                        HStack(spacing: 5) {
                             if file.additions > 0 {
                                 Text(verbatim: "+\(file.additions)")
                                     .foregroundStyle(OS1VisualStyle.greenInk)
@@ -573,39 +1084,37 @@ struct WorktreeInfoView: View {
                                 Text(verbatim: "−\(file.deletions)")
                                     .foregroundStyle(OS1VisualStyle.redInk)
                             }
-                            Image(systemName: "chevron.right")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(OS1VisualStyle.textDim)
                         }
-                        .font(.caption.monospacedDigit())
-                        .padding(.horizontal, 12)
-                        .frame(minHeight: 44)
-                        .contentShape(Rectangle())
+                        .font(.footnote.weight(.medium).monospacedDigit())
+                        RowChevron()
                     }
-                    .buttonStyle(.plain)
-                    if file.id != shown.last?.id { Divider() }
-                }
-                Divider()
-                Button {
-                    panel = .changes(sessionId: currentSession.id)
-                } label: {
-                    HStack(spacing: 6) {
-                        Text(
-                            files.count > shown.count
-                                ? "Show all \(files.count) files"
-                                : "Open changes"
-                        )
-                        Image(systemName: "chevron.right")
-                            .font(.caption2.weight(.semibold))
-                    }
-                    .font(.footnote.weight(.medium))
-                    .foregroundStyle(OS1VisualStyle.accentInk)
-                    .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 12)
-                    .frame(minHeight: 44)
+                    .frame(minHeight: 56)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                RowDivider()
+            }
+            Button {
+                panel = .changes(sessionId: currentSession.id)
+            } label: {
+                HStack {
+                    Text(
+                        files.count > shown.count
+                            ? "Show all \(files.count) files"
+                            : "Open changes"
+                    )
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(OS1VisualStyle.accentInk)
+                    Spacer()
+                    RowChevron()
+                }
+                .padding(.leading, 54)
+                .padding(.trailing, 12)
+                .frame(minHeight: 48)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
         }
     }
 
@@ -614,80 +1123,59 @@ struct WorktreeInfoView: View {
     /// workspace page.
     @ViewBuilder
     private var assetsSection: some View {
-        if !assets.isEmpty {
-            InfoSection(
-                title: "Assets",
-                trailing: AnyView(
-                    Text(verbatim: "\(assets.count)")
-                        .font(.caption.weight(.semibold).monospacedDigit())
-                        .foregroundStyle(OS1VisualStyle.textDim)
-                )
-            ) {
-                if !visualAssets.isEmpty {
-                    WorkspaceMediaStrip(
-                        items: visualAssets.map {
-                            WorkspaceMediaItem.asset($0, sessionId: currentSession.id)
-                        },
-                        onOpen: { item in
-                            guard case .asset(let asset) = item.source else { return }
-                            panel = .asset(sessionId: currentSession.id, path: asset.path)
-                        }
-                    )
-                }
-                let shown = Array(fileAssets.prefix(8))
-                if !visualAssets.isEmpty, !shown.isEmpty { Divider() }
+        if !fileAssets.isEmpty {
+            InfoSection(title: "Files", count: fileAssets.count) {
+                let shown = Array(fileAssets.prefix(6))
                 ForEach(shown) { asset in
                     Button {
                         panel = .asset(sessionId: currentSession.id, path: asset.path)
                     } label: {
-                        HStack(alignment: asset.description == nil ? .center : .top, spacing: 10) {
-                            Image(systemName: AssetKind.of(asset).symbol)
-                                .symbolRenderingMode(.hierarchical)
-                                .font(.system(size: 13))
-                                .foregroundStyle(OS1VisualStyle.textDim)
-                                .frame(width: 20)
-                                .padding(.top, asset.description == nil ? 0 : 2)
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(asset.path)
-                                    .font(.footnote.monospaced())
+                        HStack(spacing: 12) {
+                            RowIcon(symbol: AssetKind.of(asset).symbol)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(asset.name)
+                                    .font(.subheadline.weight(.medium))
                                     .foregroundStyle(OS1VisualStyle.text)
                                     .lineLimit(1)
                                     .truncationMode(.middle)
-                                if let description = asset.description, !description.isEmpty {
-                                    Text(description)
-                                        .font(.caption)
-                                        .foregroundStyle(OS1VisualStyle.textDim)
-                                        .lineLimit(2)
-                                        .multilineTextAlignment(.leading)
-                                }
+                                Text(assetDetail(asset))
+                                    .font(.footnote)
+                                    .foregroundStyle(OS1VisualStyle.textDim)
+                                    .lineLimit(2)
+                                    .multilineTextAlignment(.leading)
                             }
                             Spacer(minLength: 8)
-                            Text(ByteCountFormatter.string(
-                                fromByteCount: Int64(asset.size),
-                                countStyle: .file
-                            ))
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(OS1VisualStyle.textDim)
-                            Image(systemName: "chevron.right")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(OS1VisualStyle.textFaint)
+                            RowChevron()
                         }
                         .padding(.horizontal, 12)
-                        .frame(minHeight: 44)
+                        .padding(.vertical, 8)
+                        .frame(minHeight: 56)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    if asset.id != shown.last?.id { Divider() }
+                    if asset.id != shown.last?.id { RowDivider() }
                 }
                 if fileAssets.count > shown.count {
-                    Text("\(fileAssets.count - shown.count) more in the Assets tab.")
-                        .font(.caption)
+                    RowDivider()
+                    Text("\(fileAssets.count - shown.count) more in the Assets tab")
+                        .font(.footnote)
                         .foregroundStyle(OS1VisualStyle.textDim)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(12)
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .padding(.leading, 54)
                 }
             }
         }
+    }
+
+    /// The description when the agent wrote one, else where the file is and
+    /// its size.
+    private func assetDetail(_ asset: OS1API.SessionAsset) -> String {
+        let size = ByteCountFormatter.string(fromByteCount: Int64(asset.size), countStyle: .file)
+        if let description = asset.description, !description.isEmpty {
+            return "\(size) · \(description)"
+        }
+        let folder = (asset.path as NSString).deletingLastPathComponent
+        return folder.isEmpty ? size : "\(size) · \(folder)"
     }
 
     private var visualAssets: [OS1API.SessionAsset] {
@@ -699,7 +1187,7 @@ struct WorktreeInfoView: View {
     }
 
     /// Both reviewers of this change in one section, above the pull request
-    /// itself: whether anybody has looked at this is the question the sheet is
+    /// itself: whether anybody has looked at this is the question the page is
     /// opened with, and the PR's own details are what you read afterwards.
     private var reviewSection: some View {
         InfoSection(title: "Review") {
@@ -711,11 +1199,12 @@ struct WorktreeInfoView: View {
                 onOpenPr: { panel = .review(sessionId: currentSession.id) },
                 onOpenRun: { id in
                     // The run is a session of its own, so it opens where every
-                    // other session link does: the list behind this sheet.
+                    // other session link does: the list behind this page.
                     guard let url = SessionLinks.url(for: id) else { return }
                     dismiss()
                     openURL(url)
-                }
+                },
+                plain: true
             )
         }
     }
@@ -723,8 +1212,9 @@ struct WorktreeInfoView: View {
     @ViewBuilder
     private var pullRequestSection: some View {
         let rows = SessionPrSeries.rows(for: currentSession)
-        let primaryNumber = viewModel.prDetails?.number ?? currentSession.prNumber
-        if !rows.isEmpty || primaryNumber != nil {
+        // Once the merge card has the primary PR this lists only the others.
+        let primaryNumber = viewModel.prDetails == nil ? currentSession.prNumber : nil
+        if rows.contains(where: { !$0.isPrimary }) || primaryNumber != nil {
             InfoSection(
                 title: rows.count == 1 ? "Pull request" : "Pull requests",
                 trailing: primaryNumber.flatMap { number in
@@ -742,11 +1232,11 @@ struct WorktreeInfoView: View {
                         }
                     }
                     .buttonStyle(.plain)
-                    if rows.contains(where: { !$0.isPrimary }) { Divider() }
+                    if rows.contains(where: { !$0.isPrimary }) { RowDivider() }
                 }
                 SessionPrSeriesRows(
                     session: currentSession,
-                    includePrimary: primaryNumber == nil
+                    includePrimary: primaryNumber == nil && viewModel.prDetails == nil
                 ) { row in
                     if row.isPrimary {
                         panel = .review(sessionId: currentSession.id)
@@ -889,12 +1379,12 @@ struct WorktreeInfoView: View {
                     SummaryBlock(label: "Latest update", content: lastMessage.content)
                 }
                 if let prompt = overview.prompt {
-                    if overview.lastMessage != nil { Divider() }
+                    if overview.lastMessage != nil { RowDivider(inset: 14) }
                     SummaryBlock(label: "Started with", content: prompt.content, lines: 4)
                 }
             }
         } else if loading {
-            // The overview is the slowest thing on the sheet (it reads every
+            // The overview is the slowest thing on the page (it reads every
             // session's transcript) and now the topmost, so it holds its place
             // instead of shoving the whole page down when it lands.
             InfoSection(title: "Overview") {
@@ -917,26 +1407,37 @@ struct WorktreeInfoView: View {
         }
     }
 
+    /// What the work looks like: recordings first, then screenshots, from
+    /// the conversation and the session's assets alike, as one large
+    /// carousel. Called Demos when there is a recording to play.
     @ViewBuilder
-    private var conversationSection: some View {
+    private var demosSection: some View {
         let media = conversationMedia
-        if !media.isEmpty {
-            // The strip carries recordings too, but screenshots are what people
-            // call the set. Same word the web card and panel head it with.
-            InfoSection(
-                title: "Screenshots",
-                trailing: AnyView(
-                    Text(verbatim: "\(media.count)")
-                        .font(.caption.weight(.semibold).monospacedDigit())
-                        .foregroundStyle(OS1VisualStyle.textDim)
+        let items = (
+            media.map { WorkspaceMediaItem.conversation($0, label: mediaLabel($0)) }
+            + visualAssets.map { WorkspaceMediaItem.asset($0, sessionId: currentSession.id) }
+        )
+        .enumerated()
+        .sorted { lhs, rhs in
+            let l = lhs.element.kind == .video ? 0 : 1
+            let r = rhs.element.kind == .video ? 0 : 1
+            return l == r ? lhs.offset < rhs.offset : l < r
+        }
+        .map(\.element)
+        if !items.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                OverviewHeading(
+                    title: items.contains { $0.kind == .video } ? "Demos" : "Screenshots",
+                    count: items.count
                 )
-            ) {
-                WorkspaceMediaStrip(
-                    items: media.map {
-                        WorkspaceMediaItem.conversation($0, label: mediaLabel($0))
-                    },
-                    onOpen: openConversationMedia
-                )
+                WorkspaceMediaStrip(items: items, large: true) { item in
+                    switch item.source {
+                    case .conversation:
+                        openConversationMedia(item)
+                    case .asset(let asset):
+                        panel = .asset(sessionId: currentSession.id, path: asset.path)
+                    }
+                }
             }
         }
     }
@@ -997,10 +1498,16 @@ struct WorktreeInfoView: View {
                 // sits with the choice that drives it.
                 UsageMenuSection(usage: viewModel.usage)
                 if let catalog {
-                    ForEach(catalog.presets + catalog.regular) { option in
+                    ModelMenuRows(
+                        catalog: catalog,
+                        isSelected: { $0.id == ModelCatalog.baseID(currentModel) }
+                    ) { option in
                         let routed = ModelCatalog.routedID(option.id, engine: currentEngine)
                         Button {
-                            if let routed { viewModel.changeModel(to: routed, option: option) }
+                            if let routed {
+                                viewModel.changeModel(to: routed, option: option)
+                                TopModels.recordPick(option.id)
+                            }
                         } label: {
                             if option.id == ModelCatalog.baseID(currentModel) {
                                 Label(option.displayLabel, systemImage: "checkmark")
@@ -1021,7 +1528,7 @@ struct WorktreeInfoView: View {
             .buttonStyle(.plain)
 
             if engineChoices.count > 1 {
-                Divider()
+                RowDivider()
                 Menu {
                     ForEach(engineChoices) { engine in
                         let routed = ModelCatalog.routedID(currentModel, engine: engine.id)
@@ -1052,7 +1559,7 @@ struct WorktreeInfoView: View {
 
             if let efforts = catalog?.option(for: currentModel)?.efforts,
                !efforts.isEmpty {
-                Divider()
+                RowDivider()
                 Menu {
                     ForEach(efforts, id: \.self) { effort in
                         Button {
@@ -1078,7 +1585,7 @@ struct WorktreeInfoView: View {
             let speeds = speedChoices
             if !speeds.isEmpty {
                 let effective = speeds.effective(viewModel.speed)
-                Divider()
+                RowDivider()
                 Menu {
                     ForEach(speeds.options) { option in
                         Button {
@@ -1140,7 +1647,7 @@ struct WorktreeInfoView: View {
         if remoteSandbox == nil, SandboxMove.canMove(currentSession) {
             InfoSection(title: "Runtime") {
                 InfoRow(label: "Runs on", value: "This machine", icon: "desktopcomputer")
-                Divider()
+                RowDivider()
                 if let providers = sandboxMove.providers {
                     if providers.isEmpty {
                         Text(SandboxMoveCopy.noneReady)
@@ -1153,11 +1660,11 @@ struct WorktreeInfoView: View {
                             .foregroundStyle(OS1VisualStyle.textDim)
                             .padding(12)
                         ForEach(providers, id: \.self) { provider in
-                            Divider()
+                            RowDivider()
                             sandboxMoveButton(provider)
                         }
                         if viewModel.isRunning {
-                            Divider()
+                            RowDivider()
                             Text(SandboxMoveCopy.waitForAgent)
                                 .font(.footnote)
                                 .foregroundStyle(OS1VisualStyle.textDim)
@@ -1187,20 +1694,12 @@ struct WorktreeInfoView: View {
                 }
             }
         } label: {
-            HStack(spacing: 10) {
-                if working {
-                    ProgressView().controlSize(.small)
-                } else {
-                    Image(systemName: "cube")
-                }
-                Text(SandboxMoveCopy.action(provider, working: working))
-                Spacer()
-            }
-            .font(.subheadline.weight(.medium))
-            .foregroundStyle(OS1VisualStyle.link)
-            .padding(.horizontal, 12)
-            .frame(minHeight: 48)
-            .contentShape(Rectangle())
+            ActionRow(
+                title: SandboxMoveCopy.action(provider, working: working),
+                icon: "cube",
+                tint: OS1VisualStyle.link,
+                working: working
+            )
         }
         .buttonStyle(.plain)
         .disabled(
@@ -1266,20 +1765,12 @@ struct WorktreeInfoView: View {
         Button {
             Task { await performSandboxAction(action) }
         } label: {
-            HStack(spacing: 10) {
-                if sandboxAction == action {
-                    ProgressView().controlSize(.small)
-                } else {
-                    Image(systemName: icon)
-                }
-                Text(sandboxAction == action ? "\(title)…" : title)
-                Spacer()
-            }
-            .font(.subheadline.weight(.medium))
-            .foregroundStyle(OS1VisualStyle.link)
-            .padding(.horizontal, 12)
-            .frame(minHeight: 48)
-            .contentShape(Rectangle())
+            ActionRow(
+                title: sandboxAction == action ? "\(title)…" : title,
+                icon: icon,
+                tint: OS1VisualStyle.link,
+                working: sandboxAction == action
+            )
         }
         .buttonStyle(.plain)
         .disabled(sandboxAction != nil || sandboxStatus?.busy == true)
@@ -1309,9 +1800,13 @@ struct WorktreeInfoView: View {
         if viewModel.isRunning {
             return ("Working", "sparkles", OS1VisualStyle.green)
         }
-        switch currentSession.prState {
-        case "OPEN": return ("In review", "arrow.triangle.pull", OS1VisualStyle.yellow)
-        case "MERGED": return ("Merged", "checkmark", OS1VisualStyle.purple)
+        switch viewModel.prDetails?.state ?? currentSession.prState {
+        case "OPEN":
+            return viewModel.prDetails?.isDraft == true
+                ? ("Draft", "pencil", OS1VisualStyle.textDim)
+                : ("Open", "arrow.triangle.pull", OS1VisualStyle.green)
+        case "MERGED": return ("Merged", "arrow.triangle.merge", OS1VisualStyle.purple)
+        case "CLOSED": return ("Closed", "xmark", OS1VisualStyle.red)
         default: return nil
         }
     }
@@ -1522,7 +2017,7 @@ struct WorktreeInfoView: View {
     private var currentSession: Session {
         var session = sessions.first(where: { $0.id == viewModel.session.id }) ?? viewModel.session
         // Carry a switch that the sessions poll hasn't returned yet. Every
-        // part of this sheet reads the session (the hero tile, the branch and
+        // part of this page reads the session (the hero tile, the branch and
         // path rows, the git status keyed on `loadIdentity`), so the whole
         // page moves to the new worktree at once rather than in pieces.
         if let switchedRepo, session.repo != switchedRepo.repo {
@@ -1560,9 +2055,26 @@ struct WorktreeInfoView: View {
                 Text(verbatim: "−\(diff.totalDeletions)").foregroundStyle(OS1VisualStyle.redInk)
             }
         }
-        .font(.caption.weight(.semibold).monospacedDigit())
+        .font(.subheadline.weight(.semibold).monospacedDigit())
     }
 
+}
+
+/// The overview as a pushed page. The conversation hands over its live view
+/// model; the model list the run settings pick from is fetched here, once.
+struct WorktreeOverviewPage: View {
+    let viewModel: SessionViewModel
+    let sessions: [Session]
+    @State private var catalog: ModelCatalog?
+
+    var body: some View {
+        WorktreeInfoView(viewModel: viewModel, sessions: sessions, catalog: catalog)
+            .task(id: viewModel.session.workspaceId) {
+                catalog = try? await OS1API.models(
+                    workspaceId: viewModel.session.workspaceId
+                )
+            }
+    }
 }
 
 /// Opens workspace details directly from a list-row context menu while still
@@ -1587,7 +2099,14 @@ struct WorktreeInfoSheet: View {
             workspace.sessions.contains { $0.id == viewModel.session.id }
         } ?? fallbackWorkspace
 
-        WorktreeInfoView(viewModel: viewModel, sessions: workspace.sessions, catalog: catalog)
+        NavigationStack {
+            WorktreeInfoView(
+                viewModel: viewModel,
+                sessions: workspace.sessions,
+                catalog: catalog,
+                showsClose: true
+            )
+        }
             .task {
                 viewModel.start()
                 if !AppLifecycle.isActive { viewModel.appDidEnterBackground() }
@@ -1613,25 +2132,170 @@ struct WorktreeInfoSheet: View {
     }
 }
 
+/// A titled card on the overview, in the same heading and plate as the
+/// Deployments and Demos sections above it, so the page reads as one design
+/// from the merge card to the run settings.
 private struct InfoSection<Content: View>: View {
     let title: String
+    var count: Int? = nil
     var trailing: AnyView? = nil
     @ViewBuilder let content: Content
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text(title)
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(OS1VisualStyle.textDim)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline) {
+                OverviewHeading(title: title, count: count)
                 Spacer()
                 trailing
             }
             VStack(spacing: 0) { content }
                 .background(
                     OS1VisualStyle.raised,
-                    in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    in: RoundedRectangle(cornerRadius: 18, style: .continuous)
                 )
+        }
+    }
+}
+
+/// Who reviewed the pull request, as the app's squircle faces overlapping by
+/// a quarter. Reading order is depth order: each face tucks behind the one to
+/// its left, separated by a halo of the card's grey that follows the front
+/// face's outline.
+private struct ReviewerPile: View {
+    let logins: [String]
+
+    private let size: CGFloat = 26
+    private let halo: CGFloat = 2
+
+    var body: some View {
+        if !logins.isEmpty {
+            // Measured face to face: each halo adds its width on both sides,
+            // so it comes off the spacing too.
+            HStack(spacing: -(size / 4) - halo * 2) {
+                ForEach(Array(logins.enumerated()), id: \.element) { index, login in
+                    UserAvatar(person: login, login: login, size: size)
+                        .padding(halo)
+                        .background(OS1VisualStyle.raised, in: SquircleCapsule())
+                        .zIndex(Double(logins.count - index))
+                }
+            }
+            .fixedSize()
+        }
+    }
+}
+
+/// A row's glyph on an overview card: an SF Symbol on a small tile of the
+/// page's own colour, the way the deployment rows draw theirs.
+private struct RowIcon: View {
+    let symbol: String
+    var tint: Color = OS1VisualStyle.textDim
+
+    var body: some View {
+        Image(systemName: symbol)
+            .symbolRenderingMode(.hierarchical)
+            .font(.system(size: 14, weight: .semibold))
+            .foregroundStyle(tint)
+            .frame(width: 30, height: 30)
+            .background(
+                OS1VisualStyle.background,
+                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+            )
+    }
+}
+
+/// The hairline between rows of a card, starting where the text does
+/// (past the icon tile) like a system list.
+private struct RowDivider: View {
+    var inset: CGFloat = 54
+
+    var body: some View {
+        Divider().padding(.leading, inset)
+    }
+}
+
+private struct RowChevron: View {
+    var body: some View {
+        Image(systemName: "chevron.right")
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(OS1VisualStyle.textFaint)
+    }
+}
+
+/// A file as a name with its folder under it: the name is what you look
+/// for, and a full path in one line truncates exactly that part away.
+private struct FileName: View {
+    let path: String
+
+    var body: some View {
+        let folder = (path as NSString).deletingLastPathComponent
+        VStack(alignment: .leading, spacing: 2) {
+            Text((path as NSString).lastPathComponent)
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(OS1VisualStyle.text)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            if !folder.isEmpty {
+                Text(folder)
+                    .font(.footnote)
+                    .foregroundStyle(OS1VisualStyle.textDim)
+                    .lineLimit(1)
+                    .truncationMode(.head)
+            }
+        }
+    }
+}
+
+/// A row that does something to the workspace (wake, pause, move): its
+/// glyph on a tile and the action in its colour, a spinner while it runs.
+private struct ActionRow: View {
+    let title: String
+    let icon: String
+    let tint: Color
+    var working = false
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Group {
+                if working {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Image(systemName: icon)
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(tint)
+                }
+            }
+            .frame(width: 30, height: 30)
+            .background(
+                OS1VisualStyle.background,
+                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+            )
+            Text(title)
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(tint)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 12)
+        .frame(minHeight: 52)
+        .contentShape(Rectangle())
+    }
+}
+
+/// A section title on the overview: larger than the reference sections'
+/// labels, because these are the page's main answers.
+private struct OverviewHeading: View {
+    let title: String
+    var count: Int? = nil
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Text(title)
+                .font(.title3.weight(.bold))
+                .foregroundStyle(OS1VisualStyle.text)
+            if let count {
+                Text(verbatim: "\(count)")
+                    .font(.subheadline.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(OS1VisualStyle.textDim)
+            }
         }
     }
 }
@@ -1691,16 +2355,18 @@ private struct WorkspaceMediaItem: Identifiable {
     }
 }
 
-/// A glanceable row of pictures and recordings in the workspace sheet. This
+/// A glanceable row of pictures and recordings on the overview page. This
 /// follows native canvas grammar rather than copying the browser's responsive
 /// arithmetic: stable touch-sized cards, view-aligned horizontal scrolling,
 /// and a clipped next card that leaves the continuation discoverable.
 private struct WorkspaceMediaStrip: View {
     let items: [WorkspaceMediaItem]
+    /// The overview's carousel: cards most of the page wide, one at a time.
+    var large = false
     let onOpen: (WorkspaceMediaItem) -> Void
 
-    private let frameWidth: CGFloat = 152
-    private let frameHeight: CGFloat = 96
+    private var frameWidth: CGFloat { large ? 300 : 152 }
+    private var frameHeight: CGFloat { large ? 188 : 96 }
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
@@ -1708,9 +2374,9 @@ private struct WorkspaceMediaStrip: View {
                 ForEach(items) { item in
                     Button { onOpen(item) } label: {
                         VStack(alignment: .leading, spacing: 6) {
-                            WorkspaceMediaFrame(item: item)
+                            WorkspaceMediaFrame(item: item, fill: large)
                                 .frame(width: frameWidth, height: frameHeight)
-                            if let caption = item.caption {
+                                            if let caption = item.caption {
                                 Text(caption)
                                     .font(.caption)
                                     .foregroundStyle(OS1VisualStyle.textDim)
@@ -1726,14 +2392,21 @@ private struct WorkspaceMediaStrip: View {
             }
             .scrollTargetLayout()
         }
-        .contentMargins(.horizontal, 12, for: .scrollContent)
-        .contentMargins(.vertical, 12, for: .scrollContent)
+        .contentMargins(.horizontal, large ? 0 : 12, for: .scrollContent)
+        .contentMargins(.vertical, large ? 0 : 12, for: .scrollContent)
+        // On the overview the strip keeps the page's margin, so the first
+        // card lines up with the text above, and draws past it so the next
+        // card peeks in from the screen edge.
+        .scrollClipDisabled(large)
         .scrollTargetBehavior(.viewAligned(limitBehavior: .always))
     }
 }
 
 private struct WorkspaceMediaFrame: View {
     let item: WorkspaceMediaItem
+    /// Fill the frame edge to edge (the overview's carousel) rather than
+    /// letterboxing the whole picture inside it.
+    var fill = false
 
     @State private var image: UIImage?
     @State private var failed = false
@@ -1744,7 +2417,16 @@ private struct WorkspaceMediaFrame: View {
     var body: some View {
         ZStack {
             OS1VisualStyle.background
-            if let image {
+            if let image, fill {
+                // Sized by the frame, not the picture, so filling it cannot
+                // grow the card past its slot.
+                Color.clear.overlay {
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFill()
+                }
+                .clipped()
+            } else if let image {
                 Image(uiImage: image)
                     .resizable()
                     .scaledToFit()
@@ -1765,9 +2447,9 @@ private struct WorkspaceMediaFrame: View {
                     .offset(x: 1)
             }
         }
-        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: fill ? 18 : 10, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
+            RoundedRectangle(cornerRadius: fill ? 18 : 10, style: .continuous)
                 .stroke(OS1VisualStyle.border, lineWidth: 0.5)
         }
         .task(id: item.id) { await load() }
@@ -1836,7 +2518,7 @@ private struct WorkspaceMediaFrame: View {
         }
         let generator = AVAssetImageGenerator(asset: asset)
         generator.appliesPreferredTrackTransform = true
-        generator.maximumSize = CGSize(width: 608, height: 384)
+        generator.maximumSize = CGSize(width: 960, height: 600)
         let result = try await generator.image(at: CMTime(seconds: 0.1, preferredTimescale: 600))
         return UIImage(cgImage: result.image)
     }
@@ -1849,7 +2531,7 @@ private struct WorkspaceMediaFrame: View {
                   [
                       kCGImageSourceCreateThumbnailFromImageAlways: true,
                       kCGImageSourceCreateThumbnailWithTransform: true,
-                      kCGImageSourceThumbnailMaxPixelSize: 608,
+                      kCGImageSourceThumbnailMaxPixelSize: 960,
                   ] as CFDictionary
               )
         else { return nil }
@@ -1901,19 +2583,22 @@ private struct InfoRow: View {
     var monospaced = false
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Label(label, systemImage: icon)
+        HStack(spacing: 12) {
+            RowIcon(symbol: icon)
+            Text(label)
                 .font(.subheadline)
-                .foregroundStyle(OS1VisualStyle.textDim)
+                .foregroundStyle(OS1VisualStyle.text)
+                .layoutPriority(1)
             Spacer(minLength: 12)
             Text(value)
-                .font(monospaced ? .caption.monospaced() : .subheadline)
-                .foregroundStyle(OS1VisualStyle.text)
+                .font(monospaced ? .footnote.monospaced() : .subheadline)
+                .foregroundStyle(OS1VisualStyle.textDim)
                 .multilineTextAlignment(.trailing)
                 .textSelection(.enabled)
         }
         .padding(.horizontal, 12)
-        .frame(minHeight: 46)
+        .padding(.vertical, 8)
+        .frame(minHeight: 52)
     }
 }
 
@@ -1923,11 +2608,13 @@ private struct SettingsRow: View {
     let icon: String
 
     var body: some View {
-        HStack(spacing: 10) {
-            Label(label, systemImage: icon)
+        HStack(spacing: 12) {
+            RowIcon(symbol: icon)
+            Text(label)
                 .font(.subheadline)
                 .foregroundStyle(OS1VisualStyle.text)
-            Spacer()
+                .layoutPriority(1)
+            Spacer(minLength: 12)
             Text(value)
                 .font(.subheadline)
                 .foregroundStyle(OS1VisualStyle.textDim)
@@ -1937,7 +2624,7 @@ private struct SettingsRow: View {
                 .foregroundStyle(OS1VisualStyle.textFaint)
         }
         .padding(.horizontal, 12)
-        .frame(minHeight: 48)
+        .frame(minHeight: 52)
         .contentShape(Rectangle())
     }
 }
@@ -1963,17 +2650,18 @@ private struct SummaryBlock: View {
     var lines = 5
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
+        VStack(alignment: .leading, spacing: 6) {
             Text(label)
-                .font(.caption.weight(.semibold))
+                .font(.footnote.weight(.semibold))
                 .foregroundStyle(OS1VisualStyle.textDim)
             Text(Self.inline(content))
                 .font(.subheadline)
                 .foregroundStyle(OS1VisualStyle.text)
+                .lineSpacing(2)
                 .lineLimit(lines)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(12)
+        .padding(14)
     }
 
     /// Agent messages are markdown, and a preview that prints the syntax —

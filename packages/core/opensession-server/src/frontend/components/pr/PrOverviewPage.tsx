@@ -1,7 +1,24 @@
 import type { ReactNode } from "react";
+import * as stylex from "@stylexjs/stylex";
+import { a11y } from "../../ui/visually-hidden";
 import type { PrStatusMark } from "../../lib/pr-status";
+import { prScale } from "../../lib/prs.stylex";
+import { SELECTABLE } from "../../ui/dialog-styles";
+import { appBodyMarker } from "../../ui/markers.stylex";
+import { sx } from "../../ui/sx";
+import {
+  color,
+  corner,
+  font,
+  geometry,
+  leading,
+  media,
+  radius,
+  space,
+  text,
+  weight,
+} from "../../ui/tokens.stylex";
 import type { Provider } from "../../lib/provider";
-import { WS_SUMMARY_REVIEW_CANVAS_CLEARANCE } from "../../lib/workspace-summary-classes";
 import type {
   PrComment,
   PrDetails,
@@ -10,7 +27,7 @@ import type {
 } from "../../lib/types";
 import { DiffStat } from "../DiffStat";
 import { IconArrowRight } from "../icons";
-import { CopyTextButton } from "./CopyTextButton";
+import { PrIdentityLine } from "./PrIdentityLine";
 import { SelectionToSession } from "../SelectionToSession";
 import { UserAvatar } from "../UserAvatar";
 import { WalkthroughCard } from "../WalkthroughCard";
@@ -55,11 +72,12 @@ export function PrOverviewPage({
   onAddToInput,
 }: Props) {
   return (
-    <div
-      className={`flex min-h-0 flex-1 ${compactToolbar ? `${WS_SUMMARY_REVIEW_CANVAS_CLEARANCE} desktop:flex-none desktop:[--review-file-tree-gap:0px] desktop:[--review-file-tree-top:60px]` : ""}`}
-    >
+    <div {...stylex.props(styles.frame, compactToolbar && styles.frameCompact)}>
       <main
-        className={`min-w-0 flex-1 bg-surface ${compactToolbar ? "overflow-y-visible" : "overflow-y-auto"} pb-4`}
+        {...stylex.props(
+          styles.main,
+          compactToolbar ? styles.mainVisible : styles.mainScroll,
+        )}
       >
         <SelectionToSession
           sessionId={sessionId}
@@ -67,9 +85,12 @@ export function PrOverviewPage({
           send={send}
         >
           <div
-            className={`mx-auto w-full max-w-[1120px] px-6 py-6 phone:px-3 ${railStacked ? "flex flex-col gap-6" : "flex gap-8"}`}
+            {...stylex.props(
+              styles.column,
+              railStacked ? styles.stacked : styles.beside,
+            )}
           >
-            <div className="flex min-w-0 flex-1 flex-col gap-5">
+            <div {...stylex.props(styles.content)}>
               {/* Phone only: the bar above names the PR by number, so the
                   page opens on everything a reviewer checks first. */}
               <PhoneIdentity
@@ -128,10 +149,10 @@ function PhoneIdentity({
 }) {
   const fileCount = pr.changedFiles || pr.files?.length || 0;
   return (
-    <header className="hidden space-y-2.5 phone:block">
-      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-supporting">
+    <header {...stylex.props(styles.phoneIdentity)}>
+      <div {...sx(styles.phoneFacts, SELECTABLE)}>
         <span
-          className={`flex h-6 items-center gap-1.5 rounded-control px-2 font-medium ${statusMark.bgClassName} ${statusMark.className}`}
+          {...stylex.props(styles.phoneState, statusMark.wash, statusMark.ink)}
           title={statusMark.label}
         >
           <PrStateIcon state={pr.state} isDraft={pr.isDraft} />
@@ -143,35 +164,30 @@ function PhoneIdentity({
           deletions={pr.deletions}
         />
         {fileCount > 0 && (
-          <span className="text-dim tabular-nums">
+          <span {...stylex.props(styles.dim, styles.tabular)}>
             {fileCount} {fileCount === 1 ? "file" : "files"}
           </span>
         )}
       </div>
-      <h1 className="m-0 break-words text-lg font-semibold leading-snug text-fg">
-        {pr.title}
-      </h1>
+      <h1 {...stylex.props(styles.phoneTitle)}>{pr.title}</h1>
       {pr.author && (
-        <div className="flex min-w-0 items-center gap-2 text-supporting font-medium text-fg">
+        <div {...sx(styles.phoneAuthor, SELECTABLE)}>
           <UserAvatar
             name={pr.author}
             login={provider.key === "github" ? pr.author : null}
             size={20}
             edge={false}
           />
-          <span className="min-w-0 truncate">{pr.author}</span>
+          <span {...stylex.props(styles.truncate)}>{pr.author}</span>
         </div>
       )}
       {/* Its own line, wrapping rather than truncating: a branch name's
           distinguishing part is usually its end. */}
       {pr.headRefName && pr.baseRefName && (
-        <p className="m-0 break-all font-mono text-meta leading-relaxed text-dim">
+        <p {...stylex.props(styles.branches)}>
           {pr.headRefName}
-          <IconArrowRight
-            size={12}
-            className="mx-1 inline-block align-[-1px] text-faint"
-          />
-          <span className="sr-only"> into </span>
+          <IconArrowRight size={20} {...stylex.props(styles.arrow)} />
+          <span {...stylex.props(a11y.visuallyHidden)}> into </span>
           {pr.baseRefName}
         </p>
       )}
@@ -193,13 +209,13 @@ function DesktopIdentity({
   provider: Provider;
   statusMark: PrStatusMark;
 }) {
-  const fileCount = pr.changedFiles || pr.files?.length || 0;
   return (
-    <header className="mx-auto w-full max-w-[760px] space-y-3 pb-1 phone:hidden">
-      <h1 className="m-0 break-words text-page-title font-semibold leading-tight text-fg">
+    // The new layout's Review top bar carries the title and these facts.
+    <header {...stylex.props(styles.desktopIdentity)}>
+      <h1 {...stylex.props(styles.desktopTitle)}>
         {pr.title}{" "}
         <a
-          className="font-normal text-faint no-underline hover:text-link"
+          {...stylex.props(styles.number)}
           href={pr.url}
           target="_blank"
           rel="noopener"
@@ -207,57 +223,151 @@ function DesktopIdentity({
           #{pr.number}
         </a>
       </h1>
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-2 text-supporting">
-        <span
-          className={`flex h-7 items-center gap-1.5 rounded-[999px] px-2.5 font-medium ${statusMark.bgClassName} ${statusMark.className}`}
-          title={statusMark.label}
-        >
-          <PrStateIcon state={pr.state} isDraft={pr.isDraft} />
-          {pr.isDraft && pr.state === "OPEN" ? "Draft" : STATE_LABEL[pr.state]}
-        </span>
-        {pr.author && (
-          <span className="flex min-w-0 items-center gap-1.5 text-dim">
-            <UserAvatar
-              name={pr.author}
-              login={provider.key === "github" ? pr.author : null}
-              size={20}
-              edge={false}
-            />
-            <span className="font-medium text-fg">{pr.author}</span>
-            {pr.state === "MERGED" ? "merged into" : "wants to merge into"}
-          </span>
-        )}
-        {pr.headRefName && pr.baseRefName && (
-          <span className="flex min-w-0 items-center gap-1.5">
-            <BranchChip name={pr.baseRefName} />
-            <span className="text-faint">from</span>
-            <BranchChip name={pr.headRefName} copyable />
-          </span>
-        )}
-        <span className="flex items-center gap-2">
-          <DiffStat
-            files={pr.files ?? []}
-            additions={pr.additions}
-            deletions={pr.deletions}
-          />
-          {fileCount > 0 && (
-            <span className="text-dim tabular-nums">
-              {fileCount} {fileCount === 1 ? "file" : "files"}
-            </span>
-          )}
-        </span>
-      </div>
+      <PrIdentityLine pr={pr} provider={provider} statusMark={statusMark} />
     </header>
   );
 }
 
-function BranchChip({ name, copyable }: { name: string; copyable?: boolean }) {
-  return (
-    <span className="inline-flex min-w-0 items-center gap-0.5 rounded-md bg-control py-0.5 pl-2 pr-0.5 font-mono text-meta text-link">
-      <span className={`min-w-0 truncate ${copyable ? "" : "pr-1.5"}`}>
-        {name}
-      </span>
-      {copyable && <CopyTextButton text={name} label="Copy branch name" />}
-    </span>
-  );
-}
+/** The new layout's Review top bar carries the title and its facts, and the
+ *  page runs to the pane's width. */
+// (StyleX compiles `stylex.when.ancestor` only inline, so each key below
+// spells out the new-layout condition.)
+
+const styles = stylex.create({
+  frame: { display: "flex", minHeight: 0, flex: 1 },
+  /** Beside the standing summary card: clear it, and pin the file tree under
+   *  the toolbar. */
+  frameCompact: {
+    marginRight: { default: null, [media.desktop]: prScale.canvasClearance },
+    flex: { default: 1, [media.desktop]: "none" },
+    "--review-file-tree-gap": { default: null, [media.desktop]: space.s0 },
+    "--review-file-tree-top": {
+      default: null,
+      [media.desktop]: prScale.fileTreeTop,
+    },
+  },
+  main: {
+    minWidth: 0,
+    flex: 1,
+    backgroundColor: color.page,
+    paddingBottom: space.s16,
+  },
+  mainVisible: { overflowY: "visible" },
+  mainScroll: { overflowY: "auto" },
+  column: {
+    marginInline: "auto",
+    width: "100%",
+    maxWidth: {
+      default: prScale.overviewMax,
+      [stylex.when.ancestor(":is([data-new-layout])", appBodyMarker)]: "none",
+    },
+    paddingInline: { default: space.s24, [media.phone]: space.s12 },
+    paddingBlock: space.s24,
+    display: "flex",
+  },
+  stacked: { flexDirection: "column", gap: space.s24 },
+  beside: { gap: space.s32 },
+  content: {
+    display: "flex",
+    minWidth: 0,
+    flex: 1,
+    flexDirection: "column",
+    gap: space.s20,
+  },
+  /** 10px under the facts and the author; the title sits tight on the
+   *  author line under it. */
+  phoneIdentity: {
+    display: { default: "none", [media.phone]: "flex" },
+    flexDirection: "column",
+  },
+  phoneFacts: {
+    display: "flex",
+    flexWrap: "wrap",
+    alignItems: "center",
+    columnGap: space.s10,
+    rowGap: space.s4,
+    marginBottom: space.s10,
+    fontSize: text.label,
+    fontWeight: weight.regular,
+  },
+  phoneState: {
+    display: "flex",
+    height: space.s24,
+    alignItems: "center",
+    gap: space.s6,
+    borderRadius: radius.control,
+    ["cornerShape"]: corner.squircle,
+    paddingInline: space.s8,
+    fontWeight: weight.medium,
+  },
+  dim: { color: color.dim },
+  tabular: { fontVariantNumeric: "tabular-nums" },
+  phoneTitle: {
+    margin: 0,
+    overflowWrap: "break-word",
+    fontSize: prScale.phoneTitle,
+    fontWeight: weight.strong,
+    lineHeight: leading.snug,
+    color: color.fg,
+  },
+  phoneAuthor: {
+    display: "flex",
+    minWidth: 0,
+    alignItems: "center",
+    gap: space.s8,
+    marginBottom: { default: space.s10, ":last-child": 0 },
+    fontSize: text.label,
+    fontWeight: weight.medium,
+    color: color.fg,
+  },
+  truncate: {
+    minWidth: 0,
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+  },
+  branches: {
+    margin: 0,
+    wordBreak: "break-all",
+    fontFamily: font.mono,
+    fontSize: text.meta,
+    fontWeight: weight.regular,
+    lineHeight: leading.relaxed,
+    color: color.dim,
+  },
+  arrow: {
+    marginInline: space.s4,
+    display: "inline-block",
+    verticalAlign: prScale.arrowDrop,
+    color: color.faint,
+  },
+  desktopIdentity: {
+    marginInline: "auto",
+    width: "100%",
+    maxWidth: geometry.pageNarrow,
+    display: {
+      default: "flex",
+      [media.phone]: "none",
+      [stylex.when.ancestor(":is([data-new-layout])", appBodyMarker)]: "none",
+    },
+    flexDirection: "column",
+    gap: space.s12,
+    paddingBottom: space.s4,
+  },
+  desktopTitle: {
+    margin: 0,
+    overflowWrap: "break-word",
+    fontSize: text.pageTitle,
+    fontWeight: weight.strong,
+    lineHeight: leading.tight,
+    color: color.fg,
+  },
+  number: {
+    fontWeight: weight.regular,
+    textDecorationLine: "none",
+    color: {
+      default: color.faint,
+      ":hover": { default: color.faint, [media.hover]: color.link },
+    },
+  },
+});

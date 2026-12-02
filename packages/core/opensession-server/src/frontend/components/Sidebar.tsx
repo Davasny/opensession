@@ -1,3 +1,5 @@
+import * as stylex from "@stylexjs/stylex";
+import { IconStyle, chromeGlyph } from "../ui/control-scale";
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useIsPhone } from "../hooks/useIsPhone";
@@ -26,11 +28,13 @@ import type { ReviewQueueItem } from "../lib/review-queue";
 import { personKey } from "../lib/review-queue";
 import { useCanonicalNames } from "../lib/session-owner";
 import {
-  SIDEBAR_DENSITY_VARS,
   SIDEBAR_GROUP,
-  SIDEBAR_INDEPENDENT_SECTION,
+  SIDEBAR_GROUP_NAME,
+  SIDEBAR_LANE_NAME,
   SIDEBAR_LIST,
-  SIDEBAR_NAV_X,
+  SIDEBAR_STATUS_GROUP,
+  sidebarStyles,
+  sidebarHeader,
 } from "../lib/sidebar-classes";
 import { createSidebarCollapseController } from "../lib/sidebar-collapse-controller";
 import {
@@ -68,6 +72,7 @@ import {
   sessionRepo,
   setFilter,
   useSidebarFilter,
+  filterForPlace,
 } from "../lib/sidebar-filter";
 import { sortActiveRows } from "../lib/active-order";
 import { useActiveRowDrag } from "../hooks/useActiveRowDrag";
@@ -115,6 +120,7 @@ import type {
   FeedItem,
   SupportThread,
   UnifiedSession,
+  Workspace,
 } from "../lib/types";
 import { getWsTimePref, onWsTimeChanged } from "../lib/workspace-time";
 import { Button } from "../ui/button";
@@ -126,14 +132,23 @@ import { IconDotsHorizontal, IconMessages } from "./icons";
 import { AddProjectDialog, type AddRepoMode } from "./SetupRepos";
 import { PrRow } from "./PrRow";
 import { AutomationsBand } from "./sidebar/AutomationsBand";
+import { PlaceNav } from "./shell/PlaceNav";
+import { SupportQueueList } from "./SupportQueueList";
+import { placeNavGroups } from "./shell/place-nav-model";
+import { ChannelsSidebar } from "./channels/ChannelsSidebar";
 import { DraftRow } from "./sidebar/DraftRow";
+import { NeedsYouRow } from "./sidebar/NeedsYouRow";
+import { toast } from "../ui/toast";
 import { FeedRow } from "./sidebar/FeedRows";
 import { FilterPopover, RepoFilterChip } from "./sidebar/Filters";
 import { PeopleBand } from "./sidebar/PeopleBand";
+import { TeamViewMenu } from "./sidebar/TeamViewMenu";
+import { personGroupsByRepo } from "../lib/sidebar-people";
+import { useTeamGrouping } from "../lib/team-grouping-pref";
+import { repoLabel } from "../lib/repo-label";
 import { PersonalBand } from "./sidebar/PersonalBand";
 import { ProjectBands } from "./sidebar/ProjectBands";
 import { SetupWidget } from "./sidebar/SetupWidget";
-import { SidebarAccountFooter } from "./sidebar/SidebarAccountFooter";
 import { SidebarChrome } from "./sidebar/SidebarChrome";
 import { SidebarCustomizeDialog } from "./sidebar/SidebarCustomizeDialog";
 import { SidebarItem } from "./sidebar/SidebarItem";
@@ -142,9 +157,97 @@ import { WorkspaceContextMenu } from "./sidebar/WorkspaceContextMenu";
 import { useTeamPresence } from "./TeamPresence";
 import { githubLoginFor } from "./UserAvatar";
 import { useCurrentUser } from "./UserPicker";
+import { useViewingUnkept } from "../lib/viewing-unkept";
+import { ListRow } from "../ui/list-row";
+import {
+  color,
+  geometry,
+  media,
+  sidebarScale,
+  space,
+} from "../ui/tokens.stylex";
+import { sidebarScroll } from "../lib/sidebar.stylex";
+import { useRememberedHeight } from "../hooks/useRememberedHeight";
 
 // Re-exported for App.tsx, which holds the sidebar ref.
 export type { SidebarHandle } from "../lib/sidebar-types";
+
+const styles = stylex.create({
+  scroll: {
+    display: "flex",
+    width: "100%",
+    minHeight: 0,
+    flex: "1 1 0%",
+    flexDirection: "column",
+    overflowX: "hidden",
+    overflowY: "auto",
+    scrollbarWidth: "none",
+    "::-webkit-scrollbar": { display: "none" },
+    // Keyboard navigation calls scrollIntoView on the next row. Teach that
+    // native scroll where the pinned lane caption ends, otherwise it aligns
+    // the row with the scrollport and parks it underneath Active, making a
+    // two-row lane look as though it contains one.
+    scrollPaddingTop: {
+      default: null,
+      [media.desktop]: sidebarScale.captionVar,
+    },
+  },
+  // The whole sidebar scrolls as one on phones, so the tools (and the
+  // Workspaces header) scroll away with the list instead of staying pinned
+  // above a separately-scrolling list. The top bar floats over it
+  // (.app-header-overlay), so the scroll's top is padded by the bar height,
+  // the list fades into the bar, and the last section clears the home
+  // indicator.
+  scrollPhone: {
+    paddingTop: geometry.headerHeight,
+    paddingBottom: sidebarScroll.phoneBottom,
+    WebkitMaskImage: sidebarScroll.phoneFade,
+    maskImage: sidebarScroll.phoneFade,
+  },
+  block: { display: "block", maxWidth: "100%", minWidth: 0, flex: "none" },
+  chipRow: {
+    marginLeft: space.s16,
+    marginRight: { default: space.s16, [sidebarScroll.md]: space.s8 },
+    marginTop: `calc(-1 * ${space.s2})`,
+    marginBottom: space.s8,
+    display: "flex",
+    minWidth: 0,
+  },
+  // The band heading these lanes sit under is fixed chrome above the
+  // scrollport on desktop, not a pinned row inside it, so there is no band
+  // slot for them to clear: a lane pins at the scroll's own top. Scoped here
+  // rather than on the scroll root because the bands below this list
+  // (Automations, People) still pin inside it and their lanes still have to
+  // clear them.
+  listNoBand: {
+    "--sidebar-band-slot": { default: null, [media.desktop]: space.s0 },
+  },
+  // Longhands, so they outrank the skeleton's own padding shorthands.
+  skeleton: { paddingTop: space.s8, paddingBottom: space.s8 },
+  // Held at the list's remembered height until it settles (the height is
+  // inline); the rows past it are clipped rather than pushing below.
+  listReserved: { overflow: "hidden", flexShrink: 0 },
+  skeletonRow: {
+    paddingLeft: { default: space.s10, [media.phone]: space.s8 },
+    paddingRight: { default: space.s10, [media.phone]: space.s8 },
+    paddingTop: { default: space.s8, [media.phone]: space.s12 },
+    paddingBottom: { default: space.s8, [media.phone]: space.s12 },
+  },
+  // An empty state inset into the rail. Longhands, so they outrank the
+  // state's own padding block and gap.
+  // The air is padding, not margin: a margin on the list's last child
+  // collapses out past its bottom, so the list's remembered height came up
+  // short of the room it really takes.
+  empty: {
+    marginInline: space.s16,
+    paddingTop: space.s32,
+    paddingBottom: space.s32,
+  },
+  emptyTight: { rowGap: space.s6, columnGap: space.s6 },
+  emptyPhone: { paddingTop: space.s48, paddingBottom: space.s48 },
+  red: { color: color.red },
+  archived: { marginTop: space.s4 },
+});
 
 export const Sidebar = React.forwardRef<SidebarHandle, Props>(function Sidebar(
   {
@@ -169,13 +272,22 @@ export const Sidebar = React.forwardRef<SidebarHandle, Props>(function Sidebar(
     reportsActive,
     databasesActive,
     analyticsActive,
+    chartmogulActive,
+    mcpAnalyticsActive,
+    meetingsActive,
+    roadmapActive,
     showDraftRow,
-    footerAccessory,
     draftRowActive,
     onRenameWorkspace,
     onDeleteWorkspace,
     archivedActive,
     catchUpActive,
+    needsYouActive,
+    place,
+    toolPage,
+    libraryHomeActive = false,
+    channelId,
+    supportThreadId,
     onUnreadChatsChange,
     onArchive,
     onArchiveWorkspace,
@@ -192,6 +304,17 @@ export const Sidebar = React.forwardRef<SidebarHandle, Props>(function Sidebar(
     navigation.openSession(session.id);
   };
   const isPhone = useIsPhone();
+  // The list's loading rows take the room the list took last time, so the
+  // rows, Archived and the setup card under it stay put when it arrives.
+  // The list is whole once the workspaces have landed as well as the
+  // sessions: an empty filter's "No matching workspaces" only shows then.
+  const sessionListLoading = sessionsLoading && sessions.length === 0;
+  const sessionListSettled = !sessionsLoading && workspaceDataReady;
+  const { ref: sessionListRef, reserved: sessionListReserved } =
+    useRememberedHeight(`sidebar-list:${place ?? "all"}`, sessionListSettled);
+  // Held until the workspaces are in too: sessions without their groups
+  // lay out taller than the grouped list that follows a moment later.
+  const sessionListHeld = !sessionListSettled && sessionListReserved !== null;
   const [search, setSearch] = useState("");
   const peopleActivityNow = useSidebarPeopleActivityNow(sessions);
   // Groups are collapsed by default; the expanded set persists per browser
@@ -251,7 +374,7 @@ export const Sidebar = React.forwardRef<SidebarHandle, Props>(function Sidebar(
   // Filter popover (group by / repo / sort) — its choices persist together.
   // The person lens is shared with Home's facepile (lib/sidebar-filter), so
   // a face picked there is the sidebar you come back to.
-  const filter = useSidebarFilter();
+  const filter = filterForPlace(useSidebarFilter(), place);
   const [filterOpen, setFilterOpen] = useState(false);
   const [addProject, setAddProject] = useState<AddRepoMode | null>(null);
   const [customizeOpen, setCustomizeOpen] = useState(false);
@@ -444,6 +567,10 @@ export const Sidebar = React.forwardRef<SidebarHandle, Props>(function Sidebar(
   }, [savedRepoOrder, completeRepoOrder]);
 
   const roster = usePeople();
+  // Team's one list or its band per repo. Only the Team place offers the
+  // choice; the Team band under your sessions in the classic layout stays one
+  // list.
+  const teamByRepo = useTeamGrouping() === "repo" && place === "team";
   const canonical = useCanonicalNames(roster);
   const people = sidebarPeople(sessions, canonical, openPrs ?? []);
 
@@ -684,6 +811,27 @@ export const Sidebar = React.forwardRef<SidebarHandle, Props>(function Sidebar(
     });
   }
 
+  // Deleting a workspace with sessions, from the right-click menu or the
+  // phone's long-press sheet. A sessionless draft uses confirmDeleteDraft.
+  function confirmDeleteWorkspace(workspace: Workspace) {
+    confirm({
+      title: `Delete workspace "${workspace.name}"?`,
+      description:
+        "All sessions in this workspace will be permanently deleted.",
+      confirmLabel: "Delete",
+      destructive: true,
+      onConfirm: () => {
+        void Promise.resolve(onDeleteWorkspace(workspace.id)).catch((error) =>
+          onToast?.(
+            error instanceof Error
+              ? error.message
+              : "Couldn't delete the workspace.",
+          ),
+        );
+      },
+    });
+  }
+
   // Closing a PR from a row's context menu — optimistic spinner per URL; the
   // PR_CLOSED_EVENT listener above prunes the open-PR list on success.
   const [closingPrUrls, setClosingPrUrls] = useState<Set<string>>(
@@ -785,6 +933,8 @@ export const Sidebar = React.forwardRef<SidebarHandle, Props>(function Sidebar(
         mine={false}
         showOwner={false}
         alwaysShowAddToSidebar
+        // Under a repo band the band names it; in one list nothing does.
+        showRepoInCard={!teamByRepo}
         onClick={() => openSidebarSession(session)}
         onArchive={(current) => archiveWithNext(session, current)}
         pinned={pin.pinned}
@@ -846,6 +996,14 @@ export const Sidebar = React.forwardRef<SidebarHandle, Props>(function Sidebar(
   // (its flag waits for the first list request to settle, which the local
   // `productEmpty` above cannot know); this decides where it can be shown.
   const draftRow = !!showDraftRow && !isPhone && !sessionsError;
+  // The open session when it is not in your sidebar heads the list as a
+  // Viewing row with the add mark. When the list already shows it (a
+  // teammate's row the lens keeps), that row carries the same mark instead.
+  const viewing = useViewingUnkept();
+  const viewingSession =
+    viewing && !viewing.session.desk && !wsRows.some(rowOwnsSelection)
+      ? (sessions.find((s) => s.id === viewing.session.id) ?? viewing.session)
+      : null;
 
   // The repo band a workspace row files under. The workspace's own repo wins:
   // it's what the work is *about*, while a session's repo is only the checkout it
@@ -917,30 +1075,39 @@ export const Sidebar = React.forwardRef<SidebarHandle, Props>(function Sidebar(
     });
   }
 
-  const { archivedLink, sidebarMenuSources, sidebarMenuTools, visibleTools } =
-    createSidebarToolsModel({
-      navigation,
-      feedActive,
-      prsActive,
-      issuesActive,
-      tasksActive,
-      taskCount,
-      plainActive,
-      catchUpActive,
-      catchUpCount,
-      supportTinderActive,
-      reportsActive,
-      databasesActive,
-      analyticsActive,
-      isPhone,
-      toolOrder,
-      hiddenTools,
-      hiddenFeeds,
-      borrowedLens,
-      productEmpty,
-      feeds,
-      archivedActive,
-    });
+  const {
+    allTools,
+    archivedLink,
+    sidebarMenuSources,
+    sidebarMenuTools,
+    visibleTools,
+  } = createSidebarToolsModel({
+    navigation,
+    feedActive,
+    prsActive,
+    issuesActive,
+    tasksActive,
+    taskCount,
+    plainActive,
+    catchUpActive,
+    catchUpCount,
+    supportTinderActive,
+    reportsActive,
+    databasesActive,
+    analyticsActive,
+    chartmogulActive,
+    mcpAnalyticsActive,
+    meetingsActive,
+    roadmapActive,
+    isPhone,
+    toolOrder,
+    hiddenTools,
+    hiddenFeeds,
+    borrowedLens,
+    productEmpty,
+    feeds,
+    archivedActive,
+  });
   const setToolVisible = setSidebarToolVisible;
 
   const {
@@ -948,7 +1115,6 @@ export const Sidebar = React.forwardRef<SidebarHandle, Props>(function Sidebar(
     hideRow,
     isDraftWsRow,
     newSessionKeys,
-    renderReviewWsRow,
     renderWsRow,
     renderWsRowImpl,
     rowIsSnoozed,
@@ -1010,7 +1176,7 @@ export const Sidebar = React.forwardRef<SidebarHandle, Props>(function Sidebar(
       onSetStatus,
       onUnreadChatsChange,
       onToast,
-      confirm,
+      confirmDeleteWorkspace,
     },
   });
 
@@ -1324,7 +1490,7 @@ export const Sidebar = React.forwardRef<SidebarHandle, Props>(function Sidebar(
   // strip that used to name whose sidebar this is went with the same move: the
   // Workspaces band heading says it once.
   //
-  // The band used to earn its place by pinning (SIDEBAR_STICKY_BAND, still on
+  // The band used to earn its place by pinning (`stickyBand`, still on
   // it for the phone layout). Out here it does not have to: it is simply above
   // the scrollport, which is what pinning was imitating. That also means the
   // tier-2 lane headers inside the list pin at the scroll's own top rather than
@@ -1366,6 +1532,17 @@ export const Sidebar = React.forwardRef<SidebarHandle, Props>(function Sidebar(
     />
   );
 
+  // The new layout gives this column one place at a time. Sessions lists your
+  // sessions and nothing else; a place with pages lists those, and Channels
+  // and Support list their own conversations (below). Team adds the teammates who used to
+  // trail your sessions, and Library the automation runs.
+  const placeGroups = place
+    ? placeNavGroups(place, allTools, navigation, toolPage, libraryHomeActive)
+    : null;
+  const listsSessions = !placeGroups;
+  const listsTeam = !place || place === "team";
+  const listsAutomations = !place || place === "library";
+
   const workspaceMenuWorkspace = workspaceMenu
     ? workspaces.find((workspace) => workspace.id === workspaceMenu.id)
     : undefined;
@@ -1377,62 +1554,84 @@ export const Sidebar = React.forwardRef<SidebarHandle, Props>(function Sidebar(
       )
     : undefined;
 
+  // Channels lists your Slack instead of your sessions: its own column.
+  if (place === "channels" && !isPhone)
+    return (
+      <ChannelsSidebar
+        density={density}
+        activeId={channelId}
+        onOpen={(id) => navigation.openChannels(id)}
+      />
+    );
+
+  // Support lists the Plain queue instead of your sessions, the ticket you
+  // pick opening on the Support page beside it.
+  if (place === "support" && !isPhone)
+    return (
+      <SupportQueueList
+        variant="sidebar"
+        density={density}
+        threadId={supportThreadId ?? null}
+        sessions={sessions}
+        onSelectThread={(id) => navigation.openPlain(id)}
+      />
+    );
+
+  // The scrollport, which is also the right-click target for the sidebar's
+  // own menu (the ContextMenu below renders as it).
+  const scrollport = (
+    <div
+      // One element sets the rail's whole vertical scale and carries the
+      // attribute the compact values key off, so density is a property the
+      // rows inherit rather than a flag every family has to be handed.
+      data-density={density}
+      {...stylex.props(
+        styles.scroll,
+        sidebarStyles.density,
+        sidebarStyles.navX,
+        isPhone && styles.scrollPhone,
+      )}
+      ref={sidebarScrollRef}
+      onDragOver={handleRepoAutoScroll}
+      onDragLeave={(event) => {
+        if (
+          !(event.relatedTarget instanceof Node) ||
+          !event.currentTarget.contains(event.relatedTarget)
+        )
+          stopRepoAutoScroll();
+      }}
+    />
+  );
+
   return (
     <>
       {/* Desktop: fixed chrome above the scrollport. It is a sibling of the
 		    scroll rather than its first child, so the organization row, the tools
 		    and the Workspaces heading hold their place while the list runs under
 		    them. */}
-      {!isPhone && sidebarChrome}
+      {!isPhone &&
+        (placeGroups && place ? (
+          <PlaceNav
+            place={place}
+            density={density}
+            groups={placeGroups}
+            actions={place === "team" ? <TeamViewMenu /> : undefined}
+          />
+        ) : (
+          sidebarChrome
+        ))}
       {/* The scrollport is the right-click target for the sidebar's own menu.
 		    Only the background reaches it, since every row stops the event on its
 		    way up to open its own menu. Phones are left alone because row sheets
 		    own the long-press gesture there. */}
       <ContextMenu.Root disabled={isPhone}>
-        <ContextMenu.Trigger
-          render={
-            <div
-              // One element sets the rail's whole vertical scale and carries the
-              // attribute the compact values key off, so density is a property the
-              // rows inherit rather than a flag every family has to be handed.
-              data-density={density}
-              className={cn(
-                "flex w-full min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
-                SIDEBAR_DENSITY_VARS,
-                SIDEBAR_NAV_X,
-                // Keyboard navigation calls scrollIntoView on the next row. Teach
-                // that native scroll where the pinned lane caption ends, otherwise
-                // it aligns the row with the scrollport and parks it underneath
-                // Active, making a two-row lane look as though it contains one.
-                "desktop:scroll-pt-[var(--sidebar-cap-h)]",
-                // The whole sidebar scrolls as one on phones, so the tools (and the
-                // Workspaces header) scroll away with the list instead of staying
-                // pinned above a separately-scrolling list. The top bar floats over
-                // it (.app-header-overlay), so pad the scroll's top by the bar height.
-                // The tools clear the pills at rest and the list scrolls under them.
-                // Fade the list into the bar with a mask, and keep the last section
-                // clear of the home indicator.
-                isPhone &&
-                  "pt-[var(--header-h)] pb-[max(24px,env(safe-area-inset-bottom,0px))] [-webkit-mask-image:linear-gradient(to_bottom,transparent_0,#000_var(--header-h))] [mask-image:linear-gradient(to_bottom,transparent_0,#000_var(--header-h))]",
-              )}
-              ref={sidebarScrollRef}
-              onDragOver={handleRepoAutoScroll}
-              onDragLeave={(event) => {
-                if (
-                  !(event.relatedTarget instanceof Node) ||
-                  !event.currentTarget.contains(event.relatedTarget)
-                )
-                  stopRepoAutoScroll();
-              }}
-            />
-          }
-        >
+        <ContextMenu.Trigger render={scrollport}>
           {isPhone && sidebarChrome}
 
-          <div className="block max-w-full min-w-0 flex-none">
+          <div {...stylex.props(styles.block)}>
             {/* Fallback row: only when the chip doesn't fit inline. */}
-            {filter.repo !== "all" && !repoInline && (
-              <div className="mx-4 mt-[-2px] mb-2 flex min-w-0 md:mr-2 md:ml-4">
+            {listsSessions && filter.repo !== "all" && !repoInline && (
+              <div {...stylex.props(styles.chipRow)}>
                 <RepoFilterChip
                   repo={filter.repo}
                   repos={repos}
@@ -1449,16 +1648,18 @@ export const Sidebar = React.forwardRef<SidebarHandle, Props>(function Sidebar(
               !borrowedLens &&
               headerActionsEl &&
               createPortal(
-                <>
-                  <button
+                // The top bar's grouped capsule sizes its glyphs.
+                <IconStyle value={chromeGlyph.capsule}>
+                  <ListRow
+                    variant="bare"
                     ref={setMobileFilterButton}
                     className={mobileFilterBtn(filterOpen)}
                     onClick={() => setFilterOpen((o) => !o)}
                     aria-label="Workspace options"
                   >
                     <IconDotsHorizontal size={22} />
-                  </button>
-                </>,
+                  </ListRow>
+                </IconStyle>,
                 headerActionsEl,
               )}
 
@@ -1469,6 +1670,7 @@ export const Sidebar = React.forwardRef<SidebarHandle, Props>(function Sidebar(
                 repos={repos}
                 people={peopleWithAgent}
                 currentUser={currentUser}
+                personPinned={place === "sessions"}
                 onChange={setFilter}
                 onClose={() => setFilterOpen(false)}
                 onCustomize={() => {
@@ -1518,30 +1720,40 @@ export const Sidebar = React.forwardRef<SidebarHandle, Props>(function Sidebar(
                     onDeleteWorkspace(workspace.id, { draftOnly: true }),
                   )
                 }
+                onDelete={confirmDeleteWorkspace}
                 onClose={() => setWorkspaceMenu(null)}
               />
             )}
-            {workspacesOpen && (
+            {workspacesOpen && listsSessions && (
               <div
-                className={cn(
-                  SIDEBAR_LIST,
-                  // The band heading these lanes sit under is fixed chrome above the
-                  // scrollport on desktop, not a pinned row inside it, so there is no
-                  // band slot for them to clear: a lane pins at the scroll's own top.
-                  // Scoped here rather than on the scroll root because the bands BELOW
-                  // this list (Automations, People) still pin inside it and their lanes
-                  // still have to clear them.
-                  "desktop:[--sidebar-band-slot:0px]",
+                ref={sessionListRef}
+                {...stylex.props(
+                  sidebarStyles.list,
+                  styles.listNoBand,
+                  sessionListHeld && styles.listReserved,
                 )}
+                style={
+                  sessionListHeld
+                    ? { height: sessionListReserved ?? undefined }
+                    : undefined
+                }
                 data-sidebar-list
               >
-                {sessionsLoading && sessions.length === 0 && (
+                {/* Needs you heads your own list. A borrowed lens is someone
+                    else's list, and what waits on them is not yours. */}
+                {!borrowedLens && (
+                  <NeedsYouRow
+                    selected={!!needsYouActive}
+                    onClick={navigation.openNeedsYou}
+                  />
+                )}
+                {sessionListLoading && (
                   <ListSkeleton
                     variant="bare"
                     rows={8}
                     label="Loading sessions"
-                    className="py-2"
-                    rowClassName="px-2.5 py-[9px] phone:px-2 phone:py-[13px]"
+                    className={stylex.props(styles.skeleton).className}
+                    rowClassName={stylex.props(styles.skeletonRow).className}
                   />
                 )}
                 {/* A list that failed to fetch is an empty list with a reason, not a
@@ -1551,7 +1763,7 @@ export const Sidebar = React.forwardRef<SidebarHandle, Props>(function Sidebar(
 				    sidebar's own column in a border and outshouted the rows. */}
                 {sessionsError && sessions.length === 0 && !sessionsLoading && (
                   <EmptyState
-                    className="mx-4 my-7 gap-1.5 py-0"
+                    xstyle={[styles.empty, styles.emptyTight]}
                     action={
                       <Button size="sm" onClick={onRetrySessions}>
                         Try again
@@ -1562,16 +1774,56 @@ export const Sidebar = React.forwardRef<SidebarHandle, Props>(function Sidebar(
 						    the failure is legible at a glance without a box around
 						    it. EmptyState's own copy colour is `text-dim`, which a
 						    class on the wrapper would not beat. */}
-                    <span className="text-red">Couldn't load sessions</span>
+                    <span {...stylex.props(styles.red)}>
+                      Couldn't load sessions
+                    </span>
                   </EmptyState>
+                )}
+                {viewing && viewingSession && (
+                  <div className={SIDEBAR_GROUP}>
+                    <div className={SIDEBAR_STATUS_GROUP} data-status-group>
+                      <div
+                        className={sidebarHeader({ kind: "lane", inert: true })}
+                      >
+                        <span
+                          className={cn(SIDEBAR_GROUP_NAME, SIDEBAR_LANE_NAME)}
+                        >
+                          Viewing
+                        </span>
+                      </div>
+                      <SidebarItem
+                        session={viewingSession}
+                        selected={viewingSession.id === selectedId}
+                        unread={false}
+                        mine={
+                          !!viewingSession.startedBy &&
+                          viewingSession.startedBy.toLowerCase() ===
+                            currentUser.toLowerCase()
+                        }
+                        alwaysShowAddToSidebar
+                        onKeepInSidebar={viewing.keep}
+                        onClick={() => openSidebarSession(viewingSession)}
+                        onArchive={(current) =>
+                          archiveWithNext(viewingSession, current)
+                        }
+                        pinned={sessionPinState(viewingSession).pinned}
+                        onTogglePin={sessionPinState(viewingSession).toggle}
+                        shipsDirectlyToMain={shipsDirectlyToMain(
+                          viewingSession.repo,
+                          viewingSession.branch,
+                        )}
+                        onRename={(title) => onRename(viewingSession, title)}
+                      />
+                    </div>
+                  </div>
                 )}
                 {workspaceListEmpty &&
                   !sessionsLoading &&
                   !sessionsError &&
                   hasWorkspaceFilter && (
-                    <div className="mx-4 my-7 text-center text-label leading-[1.4] text-faint">
+                    <EmptyState xstyle={styles.empty}>
                       No matching workspaces
-                    </div>
+                    </EmptyState>
                   )}
                 {/* One row even with nothing in the list: the session you have not
 				    started yet, whose input is the main panel. It stands in for the
@@ -1591,41 +1843,40 @@ export const Sidebar = React.forwardRef<SidebarHandle, Props>(function Sidebar(
                   !hasWorkspaceFilter &&
                   !draftRow &&
                   (!isPhone || !productEmpty) && (
-                    <div className="mx-4 my-7 text-center text-label leading-[1.4] text-faint">
+                    <EmptyState xstyle={styles.empty}>
                       No workspaces yet
-                    </div>
+                    </EmptyState>
                   )}
                 {productEmpty &&
                   !sessionsLoading &&
                   !sessionsError &&
                   !hasWorkspaceFilter &&
                   isPhone && (
-                    <div className="flex min-h-[360px] flex-col items-center justify-center px-7 py-12 text-center">
-                      <IconMessages size={30} className="mb-3 text-dim" />
-                      <div className="text-section-title leading-[1.15] font-semibold tracking-[-0.02em] text-fg">
-                        No sessions
-                      </div>
-                      <p className="m-0 mt-1 max-w-[26ch] text-body leading-[1.45] text-dim text-pretty">
-                        Start one and it shows up here.
-                      </p>
-                      <div className="mt-4 flex flex-col items-center gap-1">
-                        <Button
-                          variant="soft"
-                          size="md"
-                          className="rounded-full px-4"
-                          onClick={navigation.openNewWorkspace}
-                        >
-                          New session
-                        </Button>
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          onClick={navigation.openArchived}
-                        >
-                          Archived
-                        </Button>
-                      </div>
-                    </div>
+                    <EmptyState
+                      xstyle={styles.emptyPhone}
+                      icon={<IconMessages size={22} />}
+                      title="No sessions"
+                      action={
+                        <>
+                          <Button
+                            variant="soft"
+                            size="sm"
+                            onClick={navigation.openNewWorkspace}
+                          >
+                            New session
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={navigation.openArchived}
+                          >
+                            Archived
+                          </Button>
+                        </>
+                      }
+                    >
+                      Start one and it shows up here.
+                    </EmptyState>
                   )}
 
                 <PersonalBand
@@ -1634,13 +1885,11 @@ export const Sidebar = React.forwardRef<SidebarHandle, Props>(function Sidebar(
                     name: "needsreview",
                     rows: topBandRows(needsReviewRows),
                     prs: groupsByRepo ? [] : requestedPrItems,
-                    renderRow: renderReviewWsRow,
                   })}
                   approved={renderLabeledBand({
                     label: "Approved",
                     name: "approvedreview",
                     rows: topBandRows(approvedReviewRows),
-                    renderRow: renderReviewWsRow,
                   })}
                   awaitingReview={renderLabeledBand({
                     label: "Awaiting review",
@@ -1664,7 +1913,6 @@ export const Sidebar = React.forwardRef<SidebarHandle, Props>(function Sidebar(
                             workspaceGrouping: renderWorkspaceGrouping,
                             labeledLane: renderLabeledLane,
                             workspaceRow: renderWsRow,
-                            reviewWorkspaceRow: renderReviewWsRow,
                             prRow: renderPrRow,
                           }}
                           selection={{
@@ -1717,46 +1965,81 @@ export const Sidebar = React.forwardRef<SidebarHandle, Props>(function Sidebar(
           </div>
 
           {/* ── Automations (one collapsible band, one group per automation) ── */}
-          <AutomationsBand
-            groups={groups}
-            automationOverview={automationOverview}
-            open={automationsOpen}
-            hasPeople={activePersonGroups.length > 0}
-            isGroupOpen={isOpen}
-            onToggleBand={() => toggleBand("automations")}
-            onToggleGroup={toggleGroup}
-            onOpenAutomation={(name) => navigation.openAutomation(name)}
-            onOpenReport={(automationId, reportId) =>
-              navigation.openReports({ automationId, reportId })
-            }
-            renderSession={renderAutomationSession}
-          />
+          {listsAutomations && (
+            <AutomationsBand
+              groups={groups}
+              automationOverview={automationOverview}
+              open={automationsOpen}
+              hasPeople={listsTeam && activePersonGroups.length > 0}
+              isGroupOpen={isOpen}
+              onToggleBand={() => toggleBand("automations")}
+              onToggleGroup={toggleGroup}
+              onOpenAutomation={(name) => navigation.openAutomation(name)}
+              onOpenReport={(automationId, reportId) =>
+                navigation.openReports({ automationId, reportId })
+              }
+              renderSession={renderAutomationSession}
+            />
+          )}
 
           {/* ── Team: independently collapsible active teammates ── */}
-          <PeopleBand
-            groups={activePersonGroups}
-            open={peopleOpen}
-            isGroupOpen={isOpen}
-            onToggleBand={() => toggleBand("people")}
-            onToggleGroup={toggleGroup}
-            renderSession={renderPersonSession}
-          />
+          {listsTeam &&
+            teamByRepo &&
+            activePersonGroups.length > 0 &&
+            // Split by repo: one band per repo in place of Working now, each
+            // with the same people inside, folded per repo.
+            personGroupsByRepo(activePersonGroups, (session) =>
+              repoLabel(sessionRepo(session)),
+            ).map(({ repo, groups: repoGroups }, index, all) => (
+              <PeopleBand
+                key={repo}
+                title={repo}
+                tightEnd={index < all.length - 1}
+                groupKeyPrefix={`team:${repo}:person:`}
+                groups={repoGroups}
+                open={isOpen(`team:${repo}`)}
+                isGroupOpen={isOpen}
+                onToggleBand={() => toggleGroup(`team:${repo}`)}
+                onToggleGroup={toggleGroup}
+                renderSession={renderPersonSession}
+              />
+            ))}
+          {listsTeam && !(teamByRepo && activePersonGroups.length > 0) && (
+            <PeopleBand
+              // In the Team place the place names them; the band says when.
+              title={place === "team" ? "Working now" : "Team"}
+              emptyHint={
+                place === "team" ? "Nobody is working right now" : undefined
+              }
+              groups={activePersonGroups}
+              open={peopleOpen}
+              isGroupOpen={isOpen}
+              onToggleBand={() => toggleBand("people")}
+              onToggleGroup={toggleGroup}
+              renderSession={renderPersonSession}
+            />
+          )}
 
           {/* Archived closes the sidebar, below every section rather than inside
 			    the workspace list. It is the end of the list, so anything ordered
 			    after the workspaces (Automations and People) used to render past it,
 			    which read as "the sidebar ended, and then there was more". */}
-          {(!isPhone || !productEmpty || hasWorkspaceFilter) && (
-            <div
-              // It sits outside the workspace list, so it takes the same inset
-              // its other out-of-list siblings do. Without it the row is the one
-              // thing in the sidebar whose fill runs edge to edge.
-              className={cn(SIDEBAR_INDEPENDENT_SECTION, SIDEBAR_GROUP, "mt-1")}
-              style={{ order: 99 }}
-            >
-              {archivedLink}
-            </div>
-          )}
+          {listsSessions &&
+            (!isPhone || !productEmpty || hasWorkspaceFilter) && (
+              <div
+                // It sits outside the workspace list, so it takes the same inset
+                // its other out-of-list siblings do. Without it the row is the one
+                // thing in the sidebar whose fill runs edge to edge.
+                {...stylex.props(
+                  sidebarStyles.independentSection,
+                  sidebarStyles.group,
+                  styles.archived,
+                )}
+                style={{ order: 99 }}
+              >
+                {archivedLink}
+              </div>
+            )}
 
           {/* Phones keep setup in the sidebar's normal scroll flow. The bottom
 			    margin clears the paired new-session and Desk controls. */}
@@ -1788,12 +2071,6 @@ export const Sidebar = React.forwardRef<SidebarHandle, Props>(function Sidebar(
           hasCreatedSession={sessions.length > 0}
           onOpenSettings={navigation.openSettings}
           onNewSession={navigation.openNewWorkspace}
-        />
-      )}
-      {!isPhone && (
-        <SidebarAccountFooter
-          onOpenSettings={navigation.openSettings}
-          accessory={footerAccessory}
         />
       )}
       <SidebarCustomizeDialog

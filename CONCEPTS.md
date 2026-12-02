@@ -93,7 +93,7 @@ turning it on for anything else.
 
 A feed project is defined as data, not code: which connected MCP server backs
 it, which tool lists its items, and how that tool's fields map onto
-title/preview/timestamp. Add one from Connections → Projects. Any MCP server
+title/preview/timestamp. Add one from Settings → Connections → Feed projects. Any MCP server
 with a list-shaped tool can become a band.
 
 Config-created feeds default their sessions to the backing MCP server and can
@@ -172,8 +172,8 @@ A session's mode decides what it can touch:
 
 - **`ask`** — read-only. No worktree of its own; it shares a per-repo checkout
   pinned to the default branch. A shared-checkout repository may use its main
-  clone instead. Cannot write files. Use it for questions, investigation and
-  code reading.
+  clone instead. Cannot write files, start script runs or Portals, or run
+  workflows. Use it for questions, investigation and code reading.
 - **`code`** — write tools in a branch checkout. A new code workspace normally
   gets an isolated worktree; later sessions share it by default, while stacked
   sessions request another. Ordinary sessions use the main clone when the
@@ -201,6 +201,14 @@ until answered, which is what puts it in the "needs input" lane.
 Sessions can spawn other sessions. An orchestrator delegates focused work to workers
 (their own context, possibly a different model), reads their reports and keeps
 the final call. Spawn depth is capped so this cannot run away.
+
+A code session can also ask for a review of its own change before it ships
+(`request_review`). The reviewer is the same one that reviews pull requests:
+its prompt, the calibration it learned in the repository, and a model from
+another family than the author's. It reads the branch's commits and the edits
+not committed yet in the session's checkout, and reports a verdict and findings
+by severity back to the session that asked. It runs read-only, so it cannot
+change the checkout it is reviewing.
 
 ## Where a session runs
 
@@ -299,13 +307,14 @@ not inherit the mode; they do the work, each on its own branch, which the
 workspace adds to its branch list. A coordinating workspace carries a small
 mark in the sidebar.
 
-Any conversation that has started threads shows them: each as a live card in
-the transcript with what it is doing right now, and all of them in the side
-panel's **Threads** tab (the top of the details page on a phone), grouped by
-where they stand: blocked, ready to ship, working, idle, shipped. Clicking a
-card opens the thread beside the conversation, where you can read it and
-message its agent without leaving. A coordinating session's panel opens on
-the Threads tab.
+Any conversation that has started threads shows them: under the turn that
+started them, one card lists each thread with an agent mark, its state dot and
+where it stands (its current step while it works), and the side panel's
+**Threads** tab (the top of the details page on a phone) lists all of them,
+grouped by where they stand: blocked, ready to ship, working, idle, shipped.
+Clicking a thread opens it in its own tab (its own page on a phone), where you
+can read it and message its agent; closing the tab returns to the
+conversation. A coordinating session's panel opens on the Threads tab.
 
 Workspaces made as "spaces" before coordinator mode was a setting keep their
 root session coordinating until someone switches it off.

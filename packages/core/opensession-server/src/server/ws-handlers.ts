@@ -1,3 +1,4 @@
+import { signedInUserName } from "./shared/user-mappings";
 import { registerMemoryProbe } from "./memory-probes";
 import { huddles } from "./huddles-live";
 import { noteSessionHumanActivity } from "./sandbox/idle";
@@ -134,6 +135,10 @@ import { subscribeTranscript } from "./transcript-bus";
 import { resumeSessionFeed } from "./session-feed";
 import type { SeqEntry } from "./transcript-store";
 import { importLegacyTranscript, transcript } from "./actor-transcript";
+import {
+  takePendingPromptForEdit,
+  withdrawPendingPrompt,
+} from "./withdraw-pending-prompt";
 import { startTranscriptWatch } from "./transcript-watch";
 import { type CompressibleSocket, sendCompressedFrame } from "./ws-compression";
 import { clampV2InitEntries } from "./transcript-wire";
@@ -315,6 +320,14 @@ async function sendWatchExtras(
       sessionId,
       ws.data.sinceFeedSeq,
       ws.data.feedEpoch,
+      // The run itself, background holds aside: an adopted run this process
+      // has no prompt record for must not read as "no prompt running".
+      session.isRunning ||
+        isAgentSessionBusy(
+          session.claudeSessionId,
+          session.codexThreadId,
+          session.id,
+        ),
     );
     for (const frame of frames) ws.send(JSON.stringify(frame));
     ws.send(JSON.stringify(snapshot));
@@ -711,7 +724,9 @@ export const websocketHandlers: WebSocketHandler<WSClientData> = {
           );
           return;
         }
-        const firstName = identity.name.split(" ")[0] || identity.name;
+        // The first name, or a name only this person answers to when a
+        // teammate shares it (signedInUserName).
+        const firstName = signedInUserName(identity);
         ws.data.authUser = firstName;
         ws.data.user = firstName;
         msg.user = firstName;
@@ -1720,25 +1735,37 @@ export const websocketHandlers: WebSocketHandler<WSClientData> = {
         }
 
         case "delete_queued_prompt": {
-          const { sessionId, queueId, queueIndex } = msg;
+          const { sessionId, queueId, queueIndex, entryId } = msg;
+          if (entryId) {
+            const session = await findSessionAsync(sessionId);
+            if (session) await withdrawPendingPrompt(session, entryId);
+            break;
+          }
           await deleteQueuedPrompt(sessionId, queueId, queueIndex);
           break;
         }
 
         case "take_queued_prompt": {
-          const { sessionId, queueId } = msg;
-          const item = await takeQueuedPrompt(
-            sessionId,
-            queueId,
-            ws.data.authUser || ws.data.user || undefined,
-          );
+          const { sessionId, queueId, entryId } = msg;
+          const actor = ws.data.authUser || ws.data.user || undefined;
+          // An entry id names a waiting conversation message, not a queue row.
+          const session = entryId ? await findSessionAsync(sessionId) : null;
+          const item = !entryId
+            ? await takeQueuedPrompt(sessionId, queueId, actor)
+            : session
+              ? await takePendingPromptForEdit(session, entryId, actor)
+              : undefined;
           const response = {
             type: "queued_prompt_taken",
             sessionId,
             queueId,
             ...(item
               ? { item: queueItemForClient(item) }
-              : { message: "That queued message could not be edited." }),
+              : {
+                  message: entryId
+                    ? "That message was already picked up."
+                    : "That queued message could not be edited.",
+                }),
           };
           recordInternalKernelResult(
             kernelDispatchTokens,
@@ -1806,8 +1833,8 @@ export const websocketHandlers: WebSocketHandler<WSClientData> = {
               JSON.stringify({
                 type: "notice",
                 sessionId,
-                message:
-                  "Could not steer that queued message right now. It is still queued.",
+                message: "Couldn't steer · still queued",
+                tone: "warn",
               }),
             );
           }
@@ -1821,8 +1848,8 @@ export const websocketHandlers: WebSocketHandler<WSClientData> = {
               JSON.stringify({
                 type: "notice",
                 sessionId,
-                message:
-                  "Could not interrupt with that message right now. It is still queued.",
+                message: "Couldn't interrupt · still queued",
+                tone: "warn",
               }),
             );
           }
@@ -1874,8 +1901,8 @@ export const websocketHandlers: WebSocketHandler<WSClientData> = {
                 try {
                   await appendTranscriptEntries(session.claudeSessionId, [
                     transcriptLineRunnerNotice(
-                      `Stopped by ${data.user || "someone"}.`,
-                      `stop-${msg.requestId}`,
+                      `Stopped by ${data.user || "someone"}`,
+                      { tone: "info", id: `stop-${msg.requestId}` },
                     ),
                   ]);
                 } catch {}
@@ -1884,7 +1911,8 @@ export const websocketHandlers: WebSocketHandler<WSClientData> = {
             if (requeued > 0) {
               broadcastToSession(sessionId, {
                 type: "notice",
-                message: `Stopped — ${requeued} steered message${requeued === 1 ? "" : "s"} returned to the queue.`,
+                message: `Stopped · ${requeued} back in queue`,
+                tone: "info",
               });
             }
           }

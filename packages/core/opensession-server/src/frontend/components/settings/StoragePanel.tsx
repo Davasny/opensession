@@ -11,6 +11,7 @@ import { Button } from "../../ui/button";
 import { Input } from "../../ui/input";
 import { OptionSelect } from "../../ui/select";
 import {
+  SettingCard,
   SettingCardSkeleton,
   SettingsField,
   SettingsForm,
@@ -25,6 +26,50 @@ import {
 import { InlineAlert } from "../../ui/state";
 import { Switch } from "../../ui/switch";
 import { toast } from "../../ui/toast";
+import {
+  getServerHealthMonitorPref,
+  onServerHealthMonitorChanged,
+  setServerHealthMonitorPref,
+} from "../../lib/server-health-pref";
+import { SettingRow } from "./shared";
+import * as stylex from "@stylexjs/stylex";
+import {
+  color,
+  controlHeight,
+  space,
+  text,
+  weight,
+} from "../../ui/tokens.stylex";
+
+/** The server's own CPU, memory and disk, shown in the sidebar. A per-device
+ *  readout for whoever looks after the server, so it lives with the Server
+ *  pages rather than in Preferences. */
+function ServerHealthSection() {
+  const [on, setOn] = useState(getServerHealthMonitorPref);
+  useEffect(
+    () =>
+      onServerHealthMonitorChanged(() => setOn(getServerHealthMonitorPref())),
+    [],
+  );
+  return (
+    <>
+      <SettingsGroupLabel>This server</SettingsGroupLabel>
+      <SettingCard>
+        <SettingRow
+          title="Server health"
+          desc="CPU, memory and disk in the sidebar, on this device."
+          control={
+            <Switch
+              aria-label="Server health"
+              checked={on}
+              onCheckedChange={setServerHealthMonitorPref}
+            />
+          }
+        />
+      </SettingCard>
+    </>
+  );
+}
 
 interface StorageDraft {
   provider: "local" | "s3";
@@ -153,23 +198,7 @@ export function StoragePanel() {
 
   return (
     <SettingsPanel>
-      <SettingsHeader
-        title="Storage"
-        description="Choose where session assets are kept."
-      />
-      <SettingsGroupLabel
-        actions={
-          draft?.provider === "s3" && (tested || saved?.provider === "s3") ? (
-            <StatusChip
-              label={tested ? "Tested" : "Configured"}
-              dot="var(--green)"
-            />
-          ) : undefined
-        }
-      >
-        Asset storage
-      </SettingsGroupLabel>
-
+      <SettingsHeader title="Storage" />
       {error && (
         <InlineAlert onDismiss={() => setError(null)}>{error}</InlineAlert>
       )}
@@ -177,143 +206,177 @@ export function StoragePanel() {
       {!draft ? (
         <SettingCardSkeleton rows={4} label="Loading asset storage" />
       ) : (
-        <SettingsForm>
-          <SettingsField>
-            Storage backend
-            <OptionSelect
-              label="Storage backend"
-              value={draft.provider}
-              disabled={!!busy}
-              className="w-full"
-              options={[
-                { value: "local", label: "Local disk" },
-                { value: "s3", label: "S3-compatible" },
-              ]}
-              onChange={(provider) => patch({ provider })}
+        <>
+          <SettingCard>
+            <SettingRow
+              title="Kept on"
+              desc="S3 works with AWS S3, Cloudflare R2 and compatible services."
+              control={
+                <>
+                  {draft.provider === "s3" &&
+                    (tested || saved?.provider === "s3") && (
+                      <StatusChip
+                        label={tested ? "Tested" : "Connected"}
+                        dot="var(--green)"
+                      />
+                    )}
+                  <OptionSelect
+                    label="Kept on"
+                    value={draft.provider}
+                    disabled={!!busy}
+                    options={[
+                      { value: "local", label: "Local disk" },
+                      { value: "s3", label: "S3" },
+                    ]}
+                    onChange={(provider) => patch({ provider })}
+                  />
+                </>
+              }
             />
-          </SettingsField>
+          </SettingCard>
+          {(draft.provider === "s3" || changed) && (
+            <SettingsForm>
+              {draft.provider === "s3" && (
+                <>
+                  <SettingsFormRow>
+                    <SettingsField>
+                      Bucket
+                      <Input
+                        value={draft.bucket}
+                        disabled={!!busy}
+                        placeholder="opensession-assets"
+                        autoCapitalize="none"
+                        spellCheck={false}
+                        onChange={(event) =>
+                          patch({ bucket: event.target.value })
+                        }
+                      />
+                    </SettingsField>
+                    <SettingsField>
+                      Region
+                      <Input
+                        value={draft.region}
+                        disabled={!!busy}
+                        placeholder="us-east-1"
+                        autoCapitalize="none"
+                        spellCheck={false}
+                        onChange={(event) =>
+                          patch({ region: event.target.value })
+                        }
+                      />
+                    </SettingsField>
+                  </SettingsFormRow>
+                  <SettingsField>
+                    Endpoint
+                    <Input
+                      value={draft.endpoint}
+                      disabled={!!busy}
+                      placeholder="https://account-id.r2.cloudflarestorage.com"
+                      autoCapitalize="none"
+                      spellCheck={false}
+                      onChange={(event) =>
+                        patch({ endpoint: event.target.value })
+                      }
+                    />
+                  </SettingsField>
+                  <SettingsFormRow>
+                    <SettingsField>
+                      Access key ID
+                      <Input
+                        value={draft.accessKeyId}
+                        disabled={!!busy}
+                        autoComplete="off"
+                        autoCapitalize="none"
+                        spellCheck={false}
+                        onChange={(event) =>
+                          patch({ accessKeyId: event.target.value })
+                        }
+                      />
+                    </SettingsField>
+                    <SettingsField>
+                      Secret access key
+                      <Input
+                        type="password"
+                        value={draft.secretAccessKey}
+                        disabled={!!busy}
+                        autoComplete="off"
+                        placeholder={
+                          draft.secretAccessKeySet
+                            ? "Leave blank to keep current key"
+                            : "Secret key"
+                        }
+                        onChange={(event) =>
+                          patch({ secretAccessKey: event.target.value })
+                        }
+                      />
+                    </SettingsField>
+                  </SettingsFormRow>
+                  <SettingsFormRow>
+                    <SettingsField>
+                      Object prefix
+                      <Input
+                        value={draft.prefix}
+                        disabled={!!busy}
+                        placeholder="opensession-assets"
+                        autoCapitalize="none"
+                        spellCheck={false}
+                        onChange={(event) =>
+                          patch({ prefix: event.target.value })
+                        }
+                      />
+                    </SettingsField>
+                    <label {...stylex.props(styles.field)}>
+                      Path-style URLs
+                      <Switch
+                        aria-label="Path-style URLs"
+                        checked={draft.forcePathStyle}
+                        disabled={!!busy}
+                        onCheckedChange={(forcePathStyle) =>
+                          patch({ forcePathStyle })
+                        }
+                      />
+                    </label>
+                  </SettingsFormRow>
+                </>
+              )}
 
-          {draft.provider === "s3" && (
-            <>
-              <SettingsFormRow>
-                <SettingsField>
-                  Bucket
-                  <Input
-                    value={draft.bucket}
-                    disabled={!!busy}
-                    placeholder="opensession-assets"
-                    autoCapitalize="none"
-                    spellCheck={false}
-                    onChange={(event) => patch({ bucket: event.target.value })}
-                  />
-                </SettingsField>
-                <SettingsField>
-                  Region
-                  <Input
-                    value={draft.region}
-                    disabled={!!busy}
-                    placeholder="us-east-1"
-                    autoCapitalize="none"
-                    spellCheck={false}
-                    onChange={(event) => patch({ region: event.target.value })}
-                  />
-                </SettingsField>
-              </SettingsFormRow>
-              <SettingsField>
-                Endpoint
-                <Input
-                  value={draft.endpoint}
-                  disabled={!!busy}
-                  placeholder="https://account-id.r2.cloudflarestorage.com"
-                  autoCapitalize="none"
-                  spellCheck={false}
-                  onChange={(event) => patch({ endpoint: event.target.value })}
-                />
-              </SettingsField>
-              <SettingsFormRow>
-                <SettingsField>
-                  Access key ID
-                  <Input
-                    value={draft.accessKeyId}
-                    disabled={!!busy}
-                    autoComplete="off"
-                    autoCapitalize="none"
-                    spellCheck={false}
-                    onChange={(event) =>
-                      patch({ accessKeyId: event.target.value })
-                    }
-                  />
-                </SettingsField>
-                <SettingsField>
-                  Secret access key
-                  <Input
-                    type="password"
-                    value={draft.secretAccessKey}
-                    disabled={!!busy}
-                    autoComplete="off"
-                    placeholder={
-                      draft.secretAccessKeySet
-                        ? "Leave blank to keep current key"
-                        : "Secret key"
-                    }
-                    onChange={(event) =>
-                      patch({ secretAccessKey: event.target.value })
-                    }
-                  />
-                </SettingsField>
-              </SettingsFormRow>
-              <SettingsFormRow>
-                <SettingsField>
-                  Object prefix
-                  <Input
-                    value={draft.prefix}
-                    disabled={!!busy}
-                    placeholder="opensession-assets"
-                    autoCapitalize="none"
-                    spellCheck={false}
-                    onChange={(event) => patch({ prefix: event.target.value })}
-                  />
-                </SettingsField>
-                <label className="mb-3 flex min-h-10 items-center justify-between gap-4 text-label font-medium text-dim">
-                  Path-style URLs
-                  <Switch
-                    aria-label="Path-style URLs"
-                    checked={draft.forcePathStyle}
-                    disabled={!!busy}
-                    onCheckedChange={(forcePathStyle) =>
-                      patch({ forcePathStyle })
-                    }
-                  />
-                </label>
-              </SettingsFormRow>
-            </>
+              <SettingsFormActions>
+                {draft.provider === "s3" && (
+                  <Button
+                    variant="soft"
+                    disabled={!!busy || !ready}
+                    onClick={() => void testConnection()}
+                  >
+                    {busy === "test" ? "Testing…" : "Test connection"}
+                  </Button>
+                )}
+                <Button
+                  variant="primary"
+                  disabled={!!busy || !changed || !ready}
+                  onClick={() => void save()}
+                >
+                  {busy === "save" ? "Saving…" : "Save"}
+                </Button>
+              </SettingsFormActions>
+            </SettingsForm>
           )}
-
-          <SettingsFormActions>
-            {draft.provider === "s3" && (
-              <Button
-                variant="soft"
-                disabled={!!busy || !ready}
-                onClick={() => void testConnection()}
-              >
-                {busy === "test" ? "Testing…" : "Test connection"}
-              </Button>
-            )}
-            <Button
-              variant="primary"
-              disabled={!!busy || !changed || !ready}
-              onClick={() => void save()}
-            >
-              {busy === "save" ? "Saving…" : "Save"}
-            </Button>
-          </SettingsFormActions>
-        </SettingsForm>
+        </>
       )}
-      <SettingsHint>
-        S3-compatible mode works with AWS S3, Cloudflare R2, and compatible
-        services. New assets go directly to the bucket. Existing local assets
-        stay readable.
-      </SettingsHint>
+      <ServerHealthSection />
     </SettingsPanel>
   );
 }
+
+const styles = stylex.create({
+  field: {
+    marginBottom: space.s12,
+    display: "flex",
+    minHeight: controlHeight.xl,
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: space.s16,
+    fontSize: text.label,
+    fontWeight: weight.medium,
+    color: color.dim,
+  },
+});

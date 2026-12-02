@@ -8,12 +8,17 @@ import {
   getKeptFrame,
   getKeptFrames,
   hideKeptFrame,
+  hideKeptFrameThumb,
   keptFrameLoaded,
   keptFrameNavigated,
   keptFrameStepped,
+  keptFrameInPanel,
   loadKeptFrame,
+  preloadKeptFrame,
+  reloadKeptFrame,
   resetKeptFrames,
   showKeptFrame,
+  showKeptFrameThumb,
 } from "./kept-frames";
 
 // SAFETY: the store only compares slots by identity; it never reads them.
@@ -35,6 +40,30 @@ test("a hidden frame keeps what it navigated to", () => {
   expect(frame.address).toBe("https://a.example.test/deep");
   expect(frame.loading).toBe(false);
   expect(frame.nonce).toBe(1);
+});
+
+test("a preloaded frame is the one its tab shows, already loaded", () => {
+  preloadKeptFrame("panel:s1", spec("https://pr.example.test/"));
+  expect(getKeptFrame("panel:s1")!.slot).toBeNull();
+  keptFrameLoaded("panel:s1", 1);
+  showKeptFrame("panel:s1", spec("https://pr.example.test/"), slot());
+  const frame = getKeptFrame("panel:s1")!;
+  expect(frame.loading).toBe(false);
+  expect(frame.nonce).toBe(0);
+});
+
+test("preloading leaves an existing frame alone", () => {
+  const el = slot();
+  showKeptFrame("staging:a", spec("https://a.example.test/"), el);
+  preloadKeptFrame("staging:a", spec("https://b.example.test/"));
+  expect(getKeptFrame("staging:a")!.address).toBe("https://a.example.test/");
+  expect(getKeptFrame("staging:a")!.slot).toBe(el);
+});
+
+test("only side panel keys live in the panel's layer", () => {
+  expect(keptFrameInPanel("panel:s1")).toBe(true);
+  expect(keptFrameInPanel("staging:s1")).toBe(false);
+  expect(keptFrameInPanel("portal:panel")).toBe(false);
 });
 
 test("a pane asking for a new URL starts the frame over", () => {
@@ -126,4 +155,60 @@ test("a session's view tabs live under its workspace, worktree, or itself", () =
     "/home/x/worktrees/b",
   );
   expect(viewTabScope({ id: "s1", worktreeDir: "/home/x/repo" })).toBe("s1");
+});
+
+test("a thumbnail shows the same page, loading it when no frame has it", () => {
+  const tile = slot();
+  showKeptFrameThumb("panel:s1", spec("https://pr.example.test/"), tile);
+  expect(getKeptFrame("panel:s1")!.thumb).toBe(tile);
+  keptFrameLoaded("panel:s1", 1);
+  loadKeptFrame("panel:s1", "https://pr.example.test/deep");
+  const pane = slot();
+  showKeptFrame("panel:s1", spec("https://pr.example.test/"), pane);
+  const frame = getKeptFrame("panel:s1")!;
+  // One frame, still where it navigated, now with both places to show.
+  expect(getKeptFrames()).toHaveLength(1);
+  expect(frame.address).toBe("https://pr.example.test/deep");
+  expect([frame.slot, frame.thumb]).toEqual([pane, tile]);
+  hideKeptFrameThumb("panel:s1", tile);
+  expect(getKeptFrame("panel:s1")!.thumb).toBeNull();
+});
+
+test("a frame shown as a thumbnail is not evicted", () => {
+  showKeptFrameThumb("panel:s1", spec("https://a.example.test/"), slot());
+  for (let i = 0; i <= KEPT_FRAME_LIMIT; i++) {
+    const el = slot();
+    showKeptFrame(`staging:${i}`, spec(`https://${i}.example.test/`), el);
+    hideKeptFrame(`staging:${i}`, el);
+  }
+  expect(keys()).toContain("panel:s1");
+});
+
+test("a fresh deploy reloads the preview where the page stands", () => {
+  const url = "https://pr.example.test/";
+  showKeptFrame("panel:s1", spec(url), slot());
+  keptFrameLoaded("panel:s1", 1);
+  keptFrameNavigated("panel:s1", "https://pr.example.test/videos");
+
+  reloadKeptFrame("panel:s1", url);
+  const frame = getKeptFrame("panel:s1")!;
+  expect(frame.loading).toBe(true);
+  expect(frame.nonce).toBe(1);
+  expect(frame.address).toBe("https://pr.example.test/videos");
+
+  // A second caller while it loads does not load it again.
+  reloadKeptFrame("panel:s1", url);
+  expect(getKeptFrame("panel:s1")!.nonce).toBe(1);
+});
+
+test("a fresh deploy leaves other pages alone", () => {
+  showKeptFrame("panel:s1", spec("https://pr.example.test/"), slot());
+  keptFrameLoaded("panel:s1", 1);
+  loadKeptFrame("panel:s1", "https://elsewhere.example.test/");
+  keptFrameLoaded("panel:s1", 1);
+  reloadKeptFrame("panel:s1", "https://pr.example.test/");
+  expect(getKeptFrame("panel:s1")!.nonce).toBe(1);
+
+  reloadKeptFrame("panel:s2", "https://pr.example.test/");
+  expect(getKeptFrame("panel:s2")).toBeUndefined();
 });

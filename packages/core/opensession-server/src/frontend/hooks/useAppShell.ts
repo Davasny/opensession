@@ -9,6 +9,8 @@ import {
   sidebarStartsCollapsed,
   storeSidebarCollapsed,
 } from "../lib/sidebar-collapse";
+import { trackPointerDrag } from "../lib/pointer-drag";
+import { beginShellResize } from "../lib/shell-resize";
 import { openWorkspaceSummary } from "../lib/workspace-summary-open";
 import { suppressLayoutAnimations } from "../ui/motion";
 import { useScrollEdge } from "./useScrollEdge";
@@ -51,13 +53,6 @@ export function useAppShell() {
   // (session name + actions, incl. the workspace-panel toggle) into this slot so
   // the layout reads name-on-top / tabs-below; other views render a plain title.
   const [topbarEl, setTopbarEl] = useState<HTMLElement | null>(null);
-  // Trailing slot of that same bar, for a page whose controls belong in the
-  // window's chrome rather than in a strip above its own list. Pull requests
-  // portals its search, filters and CTA here, so the bar holds the page's
-  // controls at rest and its name once the heading has scrolled under it.
-  const [topbarActionsEl, setTopbarActionsEl] = useState<HTMLElement | null>(
-    null,
-  );
   // The phone's own top bar, held for the same reason the pane's is: its title
   // pill waits for the page's heading to scroll under it, and where that edge
   // falls is this row's own bottom, which on the routes whose header floats
@@ -76,10 +71,11 @@ export function useAppShell() {
     ".viewer-messages, [data-page-scroll], [data-review-canvas]",
   );
 
-  // Centered under the mobile top-bar title: the composer's model pill is hidden
-  // on phones, so the session viewer portals a compact tap-to-switch model
-  // selector into this slot — the only place a session's model surfaces there.
-  const [headerModelEl, setHeaderModelEl] = useState<HTMLElement | null>(null);
+  // Trailing slot of the mobile title row: the session viewer portals the
+  // running dot here. Model and usage live with the composer.
+  const [headerStatusEl, setHeaderStatusEl] = useState<HTMLElement | null>(
+    null,
+  );
   // Leading slot of the mobile title pill: the session viewer portals the repo
   // tile here so it sits in front of the name (Slack-header style).
   const [headerRepoEl, setHeaderRepoEl] = useState<HTMLElement | null>(null);
@@ -114,33 +110,40 @@ export function useAppShell() {
     // Snap Motion layout morphs while dragging — the composer + sidebar rows
     // re-measure on every step, so springing them reads as funky text.
     const restoreMotion = suppressLayoutAnimations();
+    const endResize = beginShellResize();
     // Only the column reads the width mid-drag, and it reads it as a custom
     // property. Routing every pointer event through state instead re-ran the
     // whole shell (list filter + sort, command actions, every pane prop) at
     // pointer rate; the state catches up once, on drop.
-    let width = sidebarWidthRef.current;
+    const startWidth = sidebarWidthRef.current;
+    const startX = e.clientX;
+    let width = startWidth;
     let frame = 0;
     const paint = () => {
       frame = 0;
       sidebarColRef.current?.style.setProperty("--sidebar-w", `${width}px`);
     };
-    const onMove = (ev: MouseEvent) => {
-      // The sidebar is the leftmost element, so the pointer's x is its width.
-      width = Math.min(480, Math.max(200, ev.clientX));
-      sidebarWidthRef.current = width;
-      if (!frame) frame = requestAnimationFrame(paint);
-    };
-    const onUp = () => {
+    const finish = () => {
       document.body.classList.remove("resizing-sidebar");
       restoreMotion();
-      window.removeEventListener("mousemove", onMove);
-      window.removeEventListener("mouseup", onUp);
       if (frame) cancelAnimationFrame(frame);
       setSidebarWidth(width);
+      endResize();
       localStorage.setItem("opensession-sidebar-w", String(Math.round(width)));
     };
-    window.addEventListener("mousemove", onMove);
-    window.addEventListener("mouseup", onUp);
+    trackPointerDrag({
+      move: (ev) => {
+        // Follow the pointer's travel from the press, not its x: the minibar
+        // sits left of the column in the new layout, and the grab strip is
+        // wider than the edge, so reading x as the width jumped the edge away
+        // from the cursor on the first move.
+        width = Math.min(480, Math.max(200, startWidth + ev.clientX - startX));
+        sidebarWidthRef.current = width;
+        if (!frame) frame = requestAnimationFrame(paint);
+      },
+      end: finish,
+      cancel: finish,
+    });
   }
 
   return {
@@ -155,14 +158,12 @@ export function useAppShell() {
     desktopTopbar: {
       topbarEl,
       setTopbarEl,
-      topbarActionsEl,
-      setTopbarActionsEl,
     },
     mobileTopbar: {
       appHeaderEl,
       setAppHeaderEl,
-      headerModelEl,
-      setHeaderModelEl,
+      headerStatusEl,
+      setHeaderStatusEl,
       headerRepoEl,
       setHeaderRepoEl,
       headerActionsEl,

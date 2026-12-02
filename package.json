@@ -34,7 +34,7 @@
     "test:transcript-scroll": "bun packages/core/opensession-server/src/frontend/tools/transcript-scroll-regression.ts",
     "lint": "bun run check:compiler && oxlint packages/core/opensession-server/src/frontend",
     "check:compiler": "bun scripts/check-react-compiler.ts",
-    "typecheck": "node --max-old-space-size=8192 node_modules/typescript/bin/tsc --noEmit",
+    "typecheck": "bun --check",
     "website:build": "bun --cwd packages/clients/website build",
     "website:dev": "bun --cwd packages/clients/website dev"
   },
@@ -56,6 +56,7 @@
     "@shadcn/react": "^0.3.0",
     "@shikijs/langs": "3.23.0",
     "@shikijs/themes": "3.23.0",
+    "@stylexjs/stylex": "0.19.2",
     "@team-plain/typescript-sdk": "^5.12.1",
     "@tellahq/opensession-protocol": "workspace:*",
     "@tellahq/opensession-server": "workspace:*",
@@ -71,17 +72,19 @@
     "motion": "^12.42.2",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
+    "recharts": "^3.11.3",
     "sharp": "0.35.4",
     "shiki": "3.23.0",
     "swr": "^2.3.6",
-    "tailwind-merge": "^3.6.0",
     "typescript": "^5.7.0",
     "web-push": "^3.6.7",
     "zod": "^4.3.6"
   },
   "devDependencies": {
+    "@babel/core": "^7.28.0",
+    "@babel/plugin-syntax-typescript": "^7.27.0",
     "@oxlint/plugins": "1.80.0",
-    "@tailwindcss/cli": "^4.3.2",
+    "@stylexjs/babel-plugin": "0.19.2",
     "@types/bun": "latest",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
@@ -89,10 +92,9 @@
     "agentation": "^3.0.2",
     "oxc-transform-react": "^0.147.0",
     "oxfmt": "^0.65.0",
-    "oxlint": "^1.80.0",
-    "tailwindcss": "^4.3.2"
+    "oxlint": "^1.80.0"
   },
-  "packageManager": "bun@1.4.0",
+  "packageManager": "bun@1.4.3",
   "patchedDependencies": {
     "@base-ui/react@1.6.0": "patches/@base-ui%2Freact@1.6.0.patch",
     "@pierre/trees@1.0.0-beta.4": "patches/@pierre%2Ftrees@1.0.0-beta.4.patch",

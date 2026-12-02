@@ -1,7 +1,11 @@
 import { useMemo } from "react";
-import { cn } from "../ui/cn";
+import * as stylex from "@stylexjs/stylex";
+import { InlineTrigger } from "../ui/inline-trigger";
 import { Popover } from "../ui/popover";
+import { sx, type Styles } from "../ui/sx";
 import { lineBreakdown } from "../lib/review-groups";
+import { reviewColor, reviewSize } from "../lib/review.stylex";
+import { color, space, stroke, text, weight } from "../ui/tokens.stylex";
 
 interface DiffStatFile {
   path: string;
@@ -20,7 +24,8 @@ export function DiffStat({
   additions,
   deletions,
   className,
-  countClassName,
+  xstyle,
+  strong = false,
 }: {
   files: readonly DiffStatFile[];
   /** Headline totals. Default to the sum of `files`; pass the provider's
@@ -28,7 +33,9 @@ export function DiffStat({
   additions?: number;
   deletions?: number;
   className?: string;
-  countClassName?: string;
+  xstyle?: Styles;
+  /** Set the counts in the strong weight, as a summary strip's headline. */
+  strong?: boolean;
 }) {
   const totalAdditions =
     additions ?? files.reduce((sum, file) => sum + file.additions, 0);
@@ -42,27 +49,23 @@ export function DiffStat({
       }),
     [files, totalAdditions, totalDeletions],
   );
-  const counts = (dotted: boolean) => {
-    const dots = dotted
-      ? "underline decoration-dotted underline-offset-[3px]"
-      : "";
-    return (
-      <>
-        <span className={cn("text-green", countClassName, dots)}>
-          +{totalAdditions}
-        </span>
-        <span className={cn("text-red", countClassName, dots)}>
-          −{totalDeletions}
-        </span>
-      </>
-    );
-  };
-  const wrapper = cn(
-    "inline-flex items-center gap-1.5 tabular-nums",
-    className,
+  const counts = (
+    <>
+      <span {...stylex.props(styles.add, strong && styles.total)}>
+        +{totalAdditions}
+      </span>
+      <span {...stylex.props(styles.del, strong && styles.total)}>
+        −{totalDeletions}
+      </span>
+    </>
   );
 
-  if (rows.length < 2) return <span className={wrapper}>{counts(false)}</span>;
+  if (rows.length < 2)
+    return (
+      <span {...sx([styles.plain, styles.numbers, xstyle], className)}>
+        {counts}
+      </span>
+    );
 
   return (
     <Popover.Root>
@@ -71,58 +74,65 @@ export function DiffStat({
         delay={150}
         closeDelay={120}
         aria-label={`${totalAdditions} lines added, ${totalDeletions} removed. Show breakdown by file type`}
-        className={cn(
-          wrapper,
-          "cursor-default rounded-sm border-0 bg-transparent p-0 font-[inherit] text-[length:inherit] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
-        )}
+        render={<InlineTrigger hinted xstyle={xstyle} className={className} />}
       >
-        {counts(true)}
+        {counts}
       </Popover.Trigger>
       <Popover.Popup
         side="bottom"
         align="center"
         aria-label="Lines changed by file type"
-        className="min-w-48 px-3.5 py-2.5"
+        className={stylex.props(styles.popup).className}
       >
-        <table className="w-full border-collapse text-label tabular-nums">
+        <table {...stylex.props(styles.table)}>
           <tbody>
             {rows.map((row) => (
               <tr key={row.title}>
-                <th
-                  scope="row"
-                  className="py-1 pr-5 text-left font-normal text-dim"
-                >
+                <th scope="row" {...stylex.props(styles.cell, styles.title)}>
                   {row.title}
                 </th>
                 <td
-                  className={cn(
-                    "py-1 pl-3 text-right",
-                    row.additions ? "text-green" : "text-faint",
+                  {...stylex.props(
+                    styles.cell,
+                    styles.count,
+                    row.additions ? styles.add : styles.zero,
                   )}
                 >
                   +{row.additions}
                 </td>
                 <td
-                  className={cn(
-                    "py-1 pl-3 text-right",
-                    row.deletions ? "text-red" : "text-faint",
+                  {...stylex.props(
+                    styles.cell,
+                    styles.count,
+                    row.deletions ? styles.del : styles.zero,
                   )}
                 >
                   −{row.deletions}
                 </td>
               </tr>
             ))}
-            <tr className="border-t border-divider">
-              <th
-                scope="row"
-                className="pt-2 pb-0.5 pr-5 text-left font-normal text-dim"
-              >
+            <tr {...stylex.props(styles.totalRow)}>
+              <th scope="row" {...stylex.props(styles.totalCell, styles.title)}>
                 Total
               </th>
-              <td className="pt-2 pb-0.5 pl-3 text-right font-semibold text-green">
+              <td
+                {...stylex.props(
+                  styles.totalCell,
+                  styles.count,
+                  styles.total,
+                  styles.add,
+                )}
+              >
                 +{totalAdditions}
               </td>
-              <td className="pt-2 pb-0.5 pl-3 text-right font-semibold text-red">
+              <td
+                {...stylex.props(
+                  styles.totalCell,
+                  styles.count,
+                  styles.total,
+                  styles.del,
+                )}
+              >
                 −{totalDeletions}
               </td>
             </tr>
@@ -132,3 +142,41 @@ export function DiffStat({
     </Popover.Root>
   );
 }
+
+const styles = stylex.create({
+  plain: {
+    display: "inline-flex",
+    alignItems: "center",
+    gap: space.s6,
+  },
+  numbers: { fontVariantNumeric: "tabular-nums" },
+  add: { color: reviewColor.diffAdd },
+  del: { color: reviewColor.diffDel },
+  zero: { color: color.faint },
+  popup: {
+    minWidth: reviewSize.breakdownMin,
+    paddingInline: space.s14,
+    paddingBlock: space.s10,
+  },
+  table: {
+    width: "100%",
+    borderCollapse: "collapse",
+    fontSize: text.label,
+    fontVariantNumeric: "tabular-nums",
+  },
+  cell: { paddingBlock: space.s4 },
+  totalCell: { paddingTop: space.s8, paddingBottom: space.s2 },
+  title: {
+    paddingRight: space.s20,
+    textAlign: "left",
+    fontWeight: weight.regular,
+    color: color.dim,
+  },
+  count: { paddingLeft: space.s12, textAlign: "right" },
+  total: { fontWeight: weight.strong },
+  totalRow: {
+    borderTopStyle: "solid",
+    borderTopWidth: stroke.hairline,
+    borderTopColor: color.divider,
+  },
+});

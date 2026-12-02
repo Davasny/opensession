@@ -14,6 +14,7 @@
  * (sessions.ts isPiSessionId matches /^ses_/).
  */
 
+import { contextBreakdown } from "../pi-context";
 import {
   transcriptLineAssistantText,
   transcriptLineCompactionSummary,
@@ -25,12 +26,15 @@ import {
   transcriptLineYouShouldKnow,
 } from "../transcript-persistence";
 import type { NativeSessionFile } from "../types";
+import { noticeText } from "@tellahq/opensession-protocol/notices";
 import { MONITOR_FIT_PAGE } from "./monitor-fit-page";
 import {
   loopTickMessage,
+  scheduledPromptMessage,
   youShouldKnowRecordContent,
 } from "@tellahq/opensession-protocol/notices";
 import { describeLoop, loopTickNote } from "../session-loop";
+import { AUTO_CONTINUE_PROMPT } from "../auto-continue";
 
 type JsonlLine = Record<string, unknown>;
 
@@ -49,6 +53,9 @@ export const DEMO_LIVE_ENGINE_SESSION_ID = "ses_demolive";
 export const DEMO_ASK_SESSION_ID = "bks-demo-ask";
 export const DEMO_ASK_ENGINE_SESSION_ID = "ses_demoask";
 export const DEMO_PR_NUMBER = 128;
+/** The demo coordinator's shipped thread, and the PR it merged. */
+export const DEMO_SPACE_MERGED_BRANCH = "demo/todo-empty-state";
+export const DEMO_SPACE_MERGED_PR_NUMBER = 124;
 /** The demo coordinator (server/coordinator.ts): its workspace and session. */
 export const DEMO_SPACE_WORKSPACE_ID = "ws-demo-space";
 export const DEMO_SPACE_SESSION_ID = "bks-demo-space";
@@ -64,6 +71,11 @@ export const DEMO_RENDER_TITLE = "Monitor arm clamp fit";
 /** The same page shown from a codemode script through `mcp_call`, the way
  *  pi agents usually reach `html_render`, then a screenshot marker. */
 export const DEMO_SCRIPT_RENDER_SESSION_ID = "bks-demo-render-script";
+/** The session a Slack mention started, and the demo thread it came from
+ *  (server/routes/slack-channels.ts serves a demo thread for any ts). */
+export const DEMO_SLACK_SESSION_ID = "bks-demo-slack";
+export const DEMO_SLACK_CHANNEL = "CDEMO0001";
+export const DEMO_SLACK_THREAD_TS = "1700000000.000100";
 
 const MODEL_FABLE = "pi/anthropic/claude-fable-5-2";
 const MODEL_SONNET = "pi/anthropic/claude-sonnet-5-5";
@@ -88,14 +100,32 @@ function usage(
   turns: number,
   at: string,
 ) {
+  // What a session sends before its first message, in round numbers.
+  const fixed = {
+    systemPrompt: 6_200,
+    instructions: 3_100,
+    skills: 1_400,
+    tools: 9_800,
+    mcpTools: 2_600,
+  };
+  const fixedTokens = Object.values(fixed).reduce((sum, n) => sum + n, 0);
+  const contextTokens =
+    fixedTokens + Math.min(inputTokens + outputTokens, 150_000);
   return {
     costUsd,
     inputTokens,
     outputTokens,
     cacheReadTokens: Math.round(inputTokens * 3.2),
     cacheCreationTokens: Math.round(inputTokens * 0.4),
-    contextTokens: Math.min(inputTokens + outputTokens, 150_000),
-    contextWindow: 200_000,
+    contextTokens,
+    contextWindow: 1_000_000,
+    context: contextBreakdown({
+      fixed,
+      contextTokens,
+      // A long demo session has been summarized once already.
+      ...(turns > 20 ? { summaryChars: 14_000, compactions: 1 } : {}),
+      contextWindow: 1_000_000,
+    }),
     turns,
     updatedAt: at,
   };
@@ -414,7 +444,7 @@ export function demoSessions(opts: {
         usage: usage(0.31, 9_400, 1_100, 2, iso(now - 290 * min)),
         lastRunError: {
           message:
-            "Usage limit reached on every configured account — retry after the window resets",
+            "Usage limit reached on every configured account. Retry after the window resets.",
           at: iso(now - 290 * min),
         },
       }),
@@ -438,10 +468,21 @@ export function demoSessions(opts: {
           "snapshot-1.heap written (84MB)\nsnapshot-2.heap written (121MB)",
           t0 + 30_000,
         ),
+        transcriptLineRunnerNotice("Model error · retrying", {
+          tone: "info",
+          id: "demo-failed-n0",
+          timestamp: iso(t0 + 45_000),
+        }),
         transcriptLineRunnerNotice(
-          "Run failed: usage limit reached on every configured account — retry after the window resets",
-          "demo-failed-n1",
-          iso(t0 + 60_000),
+          noticeText(
+            "Run failed",
+            "Usage limit reached on every configured account. Retry after the window resets.",
+          ),
+          {
+            tone: "error",
+            id: "demo-failed-n1",
+            timestamp: iso(t0 + 60_000),
+          },
         ),
       ],
     });
@@ -474,11 +515,11 @@ export function demoSessions(opts: {
           "src/upload.ts:12\nsrc/upload.ts:31",
           t0 + 20_000,
         ),
-        transcriptLineRunnerNotice(
-          "Run cancelled by Alex",
-          "demo-cancelled-n1",
-          iso(t0 + 45_000),
-        ),
+        transcriptLineRunnerNotice("Stopped by Alex", {
+          tone: "info",
+          id: "demo-cancelled-n1",
+          timestamp: iso(t0 + 45_000),
+        }),
       ],
     });
   }
@@ -655,6 +696,72 @@ export function demoSessions(opts: {
           "`retryBackoffMs` is in and CI is green (6 checks).",
           "demo-steered-a2",
           iso(t0 + 10 * min + 40_000),
+          MODEL_SONNET,
+        ),
+      ],
+    });
+  }
+
+  // 5a. Agent correspondence: the agent messages another session mid-turn
+  //     (send_to_session) and that session answers with a session notice.
+  //     Both are steps of the work fold, not chat bubbles.
+  {
+    const t0 = now - 690 * min;
+    sessions.push({
+      id: "bks-demo-agents",
+      engineSessionId: "ses_demo05a",
+      file: base("bks-demo-agents", "ses_demo05a", 690, 670, {
+        title: "Publish the retry backoff change",
+        worktreeDir: repoDir,
+        model: MODEL_SONNET,
+        usage: usage(0.44, 12_600, 2_300, 3, iso(now - 670 * min)),
+      }),
+      lines: [
+        transcriptLineUser(
+          "Publish the backoff change, but check with the upload retry session first since it works on the same branch.",
+          "demo-agents-u1",
+          iso(t0),
+        ),
+        ...tool(
+          "agents",
+          1,
+          "Bash",
+          { command: "git log --oneline -3 origin/main..HEAD" },
+          "a1b2c3d Make retry backoff configurable\n9f8e7d6 Fix flaky upload retry test",
+          t0 + 20_000,
+        ),
+        ...tool(
+          "agents",
+          2,
+          "mcp_call",
+          {
+            name: "opensession-sessions_send_to_session",
+            arguments: {
+              id: "bks-demo-pr",
+              message:
+                "I'm about to push the retry backoff commit to main. Your flaky upload fix sits under it, so it ships too. Is it ready, or should I wait?",
+            },
+          },
+          "Delivery `receipt-demo-1` status=started: Message delivered.",
+          t0 + 40_000,
+        ),
+        transcriptLineUser(
+          "[agent bks-demo-pr] <!--os:session-notice-->\nThe upload fix is ready and its checks passed. Go ahead and push both.",
+          "demo-agents-u2",
+          iso(t0 + 3 * min),
+        ),
+        ...tool(
+          "agents",
+          3,
+          "Bash",
+          { command: "git push origin HEAD:refs/heads/main" },
+          "To github.com:acme/acme-todo.git\n   7c6b5a4..a1b2c3d  HEAD -> main",
+          t0 + 3 * min + 20_000,
+        ),
+        transcriptLineAssistantText(
+          "Pushed both commits to main: the configurable retry backoff and the upload retry fix, which its session confirmed was ready.",
+          "demo-agents-a1",
+          iso(t0 + 3 * min + 40_000),
           MODEL_SONNET,
         ),
       ],
@@ -1159,6 +1266,58 @@ export function demoSessions(opts: {
     });
   }
 
+  // 11. Nudged after an answer: the turn ended on questions for the person,
+  //     the server told the agent to continue anyway, and the agent repeated
+  //     itself in one line. The nudge is model-only context with no visible
+  //     message, yet it starts a turn: the answer above it stays out of the
+  //     nudged turn's fold.
+  {
+    const t0 = now - 26 * min;
+    sessions.push({
+      id: "bks-demo-nudge",
+      engineSessionId: "ses_demo11",
+      file: base("bks-demo-nudge", "ses_demo11", 26, 24, {
+        title: "Open questions on the sync design",
+        branch: "demo/sync-design",
+        worktreeDir: repoDir,
+        usage: usage(0.48, 15_200, 2_140, 3, iso(now - 24 * min)),
+      }),
+      lines: [
+        transcriptLineUser(
+          "Can you ask the open questions from the sync design again, with some more context?",
+          "demo-nudge-u1",
+          iso(t0),
+        ),
+        ...tool(
+          "nudge",
+          1,
+          "Bash",
+          { command: "sed -n '/## Open questions/,$p' docs/sync-design.md" },
+          "## Open questions\n1. Conflict policy\n2. Offline queue size",
+          t0 + 20_000,
+        ),
+        transcriptLineAssistantText(
+          'Here are the two open questions from the sync design, each with its options and my recommendation.\n\n**1. What wins when the same todo is edited on two devices?**\n- **A. Last write wins.** Simple, and what the server does today, but an offline edit can silently overwrite a newer one.\n- **B. Merge per field.** The title and the done flag are merged separately, so edits to different fields both survive.\n\nI recommend B: it costs one extra column and removes the only data loss in the design.\n\n**2. How many offline changes does a device keep?**\n- **A. No limit.** Nothing is ever dropped, but a device that stays offline for weeks sends one very large sync.\n- **B. The last 500 changes.** Bounded, and older changes are folded into a snapshot.\n\nI recommend B.\n\nA reply like "1B, 2B" is enough. I\'ll write the answers into the doc and start on the server change.',
+          "demo-nudge-a1",
+          iso(t0 + 70_000),
+          MODEL_FABLE,
+        ),
+        transcriptLineContextInjection(
+          AUTO_CONTINUE_PROMPT,
+          { source: "auto-continue", turnId: "demo-nudge-turn-2" },
+          "demo-nudge-c1",
+          iso(t0 + 72_000),
+        ),
+        transcriptLineAssistantText(
+          "Waiting on your answers to the two open questions in the sync design before I start: the conflict policy (1A or 1B) and the offline queue size (2A or 2B).",
+          "demo-nudge-a2",
+          iso(t0 + 90_000),
+          MODEL_FABLE,
+        ),
+      ],
+    });
+  }
+
   // An HTML render: the agent checks a page with html_preview, then shows it
   // under the turn with html_render. The generator stores the page itself as
   // the session's asset (generate.ts).
@@ -1355,7 +1514,7 @@ export function demoSessions(opts: {
         title: "Add empty-state copy to the todo list",
         prompt:
           "Add an empty state to the todo list with a short line and a New todo button.",
-        file: {},
+        file: { branch: DEMO_SPACE_MERGED_BRANCH },
         startedAgoMin: 80,
         lastAgoMin: 30,
         reply: "Merged. The empty list now says what to do next.",
@@ -1423,6 +1582,14 @@ export function demoSessions(opts: {
           "Four threads are running: the upload fix, the empty state, the date picker choice and the list profile. I'll report as each one finishes.",
           "demo-space-a2",
           iso(t0 + 70_000),
+          MODEL_FABLE,
+        ),
+        // A later status line that names each thread inline, so the session
+        // chips show every state they can carry in one sentence.
+        transcriptLineAssistantText(
+          "Where they are: `bks-demo-space-t1` has its PR open with checks passing, `bks-demo-space-t2` is merged, and `bks-demo-space-t3` needs your pick between the two date pickers. The list profile is in `bks-demo-space-t4`.",
+          "demo-space-a3",
+          iso(now - 8 * min),
           MODEL_FABLE,
         ),
       ],
@@ -1496,6 +1663,206 @@ export function demoSessions(opts: {
           "Memoizing the filter takes a 1,000-item render from 180 ms to 12 ms.",
           `${NESTED_THREAD.id}-a1`,
           iso(now - 21 * min),
+          MODEL_FABLE,
+        ),
+      ],
+    });
+  }
+
+  sessions.push({
+    id: "bks-demo-progress",
+    engineSessionId: "ses_demoprogress",
+    file: base("bks-demo-progress", "ses_demoprogress", 12, 2, {
+      title: "Track build progress",
+      mode: "ask",
+      worktreeDir: repoDir,
+    }),
+    lines: [
+      transcriptLineUser(
+        "Run the build and check the deployment.",
+        "progress-user",
+        iso(now - 12 * min),
+      ),
+      transcriptLineAssistantText(
+        "✓ Build fix pushed.",
+        "progress-fix",
+        iso(now - 11 * min),
+        MODEL_FABLE,
+      ),
+      transcriptLineUser(
+        scheduledPromptMessage("progress-start", "Check the build status."),
+        "progress-start",
+        iso(now - 10 * min),
+      ),
+      transcriptLineAssistantText(
+        "◷ **CI**: Running",
+        "progress-running",
+        iso(now - 9 * min),
+        MODEL_FABLE,
+      ),
+      transcriptLineUser(
+        scheduledPromptMessage("progress-check", "Check the build status."),
+        "progress-check",
+        iso(now - 5 * min),
+      ),
+      transcriptLineAssistantText(
+        "✓ **CI**: All checks passed",
+        "progress-done",
+        iso(now - 4 * min),
+        MODEL_FABLE,
+      ),
+    ],
+  });
+
+  // A task whose status moves from one topic to the next across background
+  // check-backs, then answers: one "Worked" row above the answer.
+  const shipSid = "bks-demo-ship";
+  sessions.push({
+    id: shipSid,
+    engineSessionId: "ses_demoship",
+    file: base(shipSid, "ses_demoship", 14, 2, {
+      title: "Ship the filter fix",
+      mode: "ask",
+      worktreeDir: repoDir,
+    }),
+    lines: [
+      transcriptLineUser(
+        "Push the filter fix and deploy it.",
+        "ship-user",
+        iso(now - 14 * min),
+      ),
+      ...tool(
+        shipSid,
+        1,
+        "Bash",
+        { command: "git push origin HEAD:main" },
+        "main -> main",
+        now - 14 * min + 20_000,
+      ),
+      ...tool(
+        shipSid,
+        2,
+        "Bash",
+        { command: "gh run list --limit 1" },
+        "in_progress  CI  main",
+        now - 12 * min,
+      ),
+      transcriptLineAssistantText(
+        "**Waiting on CI before deploying**\n\nThe push landed on main and CI started. Deploying before it passes would ship an untested build, so I'll wait for the run to finish and check it then.",
+        "ship-think",
+        iso(now - 12 * min + 2_000),
+        MODEL_FABLE,
+        true,
+      ),
+      transcriptLineAssistantText(
+        "◷ **CI**: Running",
+        "ship-ci",
+        iso(now - 12 * min + 5_000),
+        MODEL_FABLE,
+      ),
+      transcriptLineContextInjection(
+        "CI run finished.",
+        { source: "background-wait" },
+        "ship-wake-1",
+        iso(now - 8 * min),
+      ),
+      ...tool(
+        shipSid,
+        3,
+        "Bash",
+        { command: "gh run view --exit-status" },
+        "✓ main CI · 4m12s",
+        now - 8 * min + 5_000,
+      ),
+      transcriptLineAssistantText(
+        "✓ **CI**: All checks passed",
+        "ship-ci-done",
+        iso(now - 8 * min + 15_000),
+        MODEL_FABLE,
+      ),
+      ...tool(
+        shipSid,
+        4,
+        "Bash",
+        { command: "bun run deploy" },
+        "Deploy queued",
+        now - 7 * min,
+      ),
+      transcriptLineAssistantText(
+        "◷ **Deployment**: [#42](https://github.com/acme/app/pull/42) goes live once the rollout finishes",
+        "ship-deploy",
+        iso(now - 7 * min + 5_000),
+        MODEL_FABLE,
+      ),
+      transcriptLineContextInjection(
+        "Deploy finished.",
+        { source: "background-wait" },
+        "ship-wake-2",
+        iso(now - 3 * min),
+      ),
+      ...tool(
+        shipSid,
+        5,
+        "Bash",
+        { command: "curl -s https://acme.example.test/health" },
+        "ok",
+        now - 3 * min + 5_000,
+      ),
+      transcriptLineAssistantText(
+        "Live: the filter fix is deployed and the health check passes.",
+        "ship-live",
+        iso(now - 2 * min),
+        MODEL_FABLE,
+      ),
+    ],
+  });
+
+  // A session a Slack mention started: the thread shows as a card over the
+  // ask, and the side panel's Slack tab opens the demo #design thread.
+  {
+    const t0 = now - 40 * min;
+    sessions.push({
+      id: DEMO_SLACK_SESSION_ID,
+      engineSessionId: "ses_demoslack",
+      file: base(DEMO_SLACK_SESSION_ID, "ses_demoslack", 40, 36, {
+        title: "Fix avatar upload on Safari",
+        slackOrigin: {
+          sessionKey: `${DEMO_SLACK_CHANNEL}-${DEMO_SLACK_THREAD_TS}`,
+          channel: DEMO_SLACK_CHANNEL,
+          threadTs: DEMO_SLACK_THREAD_TS,
+          messageTs: DEMO_SLACK_THREAD_TS,
+          cardTitle: "investigate",
+        },
+      }),
+      lines: [
+        transcriptLineUser(
+          [
+            "Alex asked in a Slack thread:",
+            "",
+            "---",
+            "",
+            "**Grace Hopper**: Found one thing: the second step of onboarding skips the avatar upload on Safari. Double-clicking the photo doesn't open the picker either. cc **@Alex** [attached: Safari onboarding.mp4]",
+            "",
+            "**Ada Lovelace**: Same here on Safari 18.",
+            "",
+            "**Alan Turing**: It's the file input's accept attribute, I think.",
+            "",
+            "**Alex**: **@Open Session** investigate",
+            "",
+            "---",
+            "",
+            "investigate",
+            "",
+            "Attached files:",
+            "- Safari onboarding.mp4 (video/quicktime) — saved to disk, path below",
+          ].join("\n"),
+          "demo-slack-u1",
+          iso(t0),
+        ),
+        transcriptLineAssistantText(
+          "The upload input only accepts `image/png`, so Safari hides HEIC photos from the picker. I widened `accept` to `image/*` and the second step uploads again.",
+          "demo-slack-a1",
+          iso(t0 + 4 * min),
           MODEL_FABLE,
         ),
       ],
@@ -1957,6 +2324,22 @@ export function demoPrInfo(now: number, ghRepo: string, sessionId: string) {
   };
 }
 
+/** The empty-state thread's PR, merged, for the coordinator's PRs tab. */
+export function demoSpaceMergedPrInfo(now: number, ghRepo: string) {
+  return {
+    ...demoPrInfo(now, ghRepo, "bks-demo-space-t2"),
+    url: `https://github.com/${ghRepo || "acme/acme-todo"}/pull/${DEMO_SPACE_MERGED_PR_NUMBER}`,
+    state: "MERGED" as const,
+    number: DEMO_SPACE_MERGED_PR_NUMBER,
+    title: "Add empty-state copy to the todo list",
+    additions: 24,
+    deletions: 2,
+    changedFiles: 3,
+    headRefOid: "demo0000000000000000000000000000000000e2",
+    updatedAt: iso(now - 30 * 60_000),
+  };
+}
+
 export function demoPrDetails(now: number, ghRepo: string) {
   const info = demoPrInfo(now, ghRepo, "bks-demo-pr");
   return {
@@ -2011,6 +2394,24 @@ export function demoPrDetails(now: number, ghRepo: string) {
         conclusion: "SUCCESS",
         workflowName: "CI",
       },
+      // Preview deploys arrive as status contexts: no workflow, a link to
+      // the deploy, and a start and end the overview turns into a duration.
+      {
+        name: "Vercel – acme-todo-web",
+        status: "COMPLETED",
+        conclusion: "SUCCESS",
+        url: "https://acme-todo-web-preview.example.test",
+        startedAt: iso(now - 40 * 60_000),
+        completedAt: iso(now - 39 * 60_000),
+      },
+      {
+        name: "Vercel – acme-todo-docs",
+        status: "COMPLETED",
+        conclusion: "SUCCESS",
+        url: "https://acme-todo-docs-preview.example.test",
+        startedAt: iso(now - 40 * 60_000),
+        completedAt: iso(now - 37 * 60_000),
+      },
     ],
     comments: [
       {
@@ -2033,7 +2434,12 @@ export function demoPrDetails(now: number, ghRepo: string) {
     reviewers: [{ login: "sam-reviews", state: "APPROVED" as const }],
     mergeable: "MERGEABLE",
     mergeStateStatus: "CLEAN",
-    staging: null,
+    // A ready preview deploy, so the preview links have one to open.
+    staging: {
+      url: `https://pr-${DEMO_PR_NUMBER}.preview.example.test`,
+      status: "Ready",
+      live: true,
+    },
   };
 }
 

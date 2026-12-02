@@ -11,6 +11,7 @@ import React from "react";
 import { flushSync } from "react-dom";
 import { PHONE_QUERY } from "../lib/breakpoints";
 import { isIOSWebKit } from "../lib/platform";
+import { isShellResizing, subscribeShellResize } from "../lib/shell-resize";
 import {
   loadTranscriptSizes,
   recordTranscriptSizes,
@@ -24,7 +25,14 @@ import {
   registerTranscriptVirtualNavigation,
   type TranscriptVirtualNavigation,
 } from "../lib/transcript-virtual-navigation";
+import * as stylex from "@stylexjs/stylex";
 import { cn } from "../ui/cn";
+import { PopupArmingRegion } from "../ui/popup-arming-region";
+
+const styles = stylex.create({
+  list: { position: "relative", width: "100%" },
+  row: { position: "absolute", left: 0, top: 0, width: "100%" },
+});
 
 export interface VirtualTranscriptItem {
   key: string;
@@ -95,7 +103,13 @@ function EnterRow({
   enter?: boolean;
   children: React.ReactNode;
 }) {
-  return <div className={transcriptEnterClass(Boolean(enter))}>{children}</div>;
+  // Each row builds its tooltips and menus when someone reaches for it, not
+  // when a session opens with dozens of rows at once.
+  return (
+    <PopupArmingRegion className={transcriptEnterClass(Boolean(enter))}>
+      {children}
+    </PopupArmingRegion>
+  );
 }
 
 /**
@@ -151,6 +165,7 @@ class TranscriptVirtualizer extends React.Component<
   private renderAfterCommit = false;
   private renderQueued = false;
   private mountCleanup: (() => void) | undefined;
+  private shellResizeCleanup: (() => void) | undefined;
   private navigationCleanup: (() => void) | undefined;
   private navigationContainer: HTMLDivElement | null = null;
   private navigationItems: VirtualTranscriptItem[] | null = null;
@@ -200,6 +215,11 @@ class TranscriptVirtualizer extends React.Component<
    * reuse the list and cost no reconciliation. */
   private arrivals = new TranscriptArrivalTracker();
   private seeded: { session: string; sizes?: TranscriptSizes } | null = null;
+  /** A session just opened: mount about one screen of rows, and the rest of
+   *  the tail and overscan once the browser is idle (widenAfterFirstScreen). */
+  private firstScreen = true;
+  private firstScreenFor: string | undefined;
+  private widenHandle: (() => void) | undefined;
   /** The offset callback TanStack registered through `observeElementOffset`.
    * A scrollTop write made here hands the virtualizer its new offset in the
    * same task, instead of one scroll event (and one paint) later. */
@@ -211,6 +231,7 @@ class TranscriptVirtualizer extends React.Component<
   constructor(props: Omit<Props, "enabled">) {
     super(props);
     this.syncSeeded(props.sizeCacheKey);
+    this.firstScreenFor = props.sizeCacheKey;
     this.virtualizer = new Virtualizer(this.options(props));
     // Row refs measure during React's commit, before componentDidMount. A
     // notification raised there must wait for the lifecycle, not flush.
@@ -221,7 +242,9 @@ class TranscriptVirtualizer extends React.Component<
     this.mounted = true;
     this.runCommitLifecycle(() => {
       this.mountCleanup = this.virtualizer._didMount();
+      this.shellResizeCleanup = subscribeShellResize(this.onShellResize);
       this.virtualizer._willUpdate();
+      this.widenAfterFirstScreen();
       this.settleReaderAnchor();
       this.syncTopApproach();
       this.syncReaderInput();
@@ -261,6 +284,7 @@ class TranscriptVirtualizer extends React.Component<
     this.runCommitLifecycle(() => {
       this.measureCommittedRows(prevProps);
       this.virtualizer._willUpdate();
+      this.widenAfterFirstScreen();
       this.settleReaderAnchor();
       this.syncTopApproach();
       this.syncReaderInput();
@@ -277,7 +301,9 @@ class TranscriptVirtualizer extends React.Component<
 
   componentWillUnmount() {
     this.mounted = false;
+    this.widenHandle?.();
     this.mountCleanup?.();
+    this.shellResizeCleanup?.();
     this.navigationCleanup?.();
     this.clearReaderInput();
     this.clearTopApproach();
@@ -285,6 +311,55 @@ class TranscriptVirtualizer extends React.Component<
       window.clearTimeout(this.underfilledHistoryTimer);
     if (this.visibleTimer !== undefined) window.clearTimeout(this.visibleTimer);
     this.rowObserver?.disconnect();
+  }
+
+  /** Restart the first-screen window when the list switches sessions. Runs
+   *  in render, before the range is derived. */
+  private syncFirstScreen(sizeCacheKey?: string) {
+    if (sizeCacheKey === this.firstScreenFor) return;
+    this.firstScreenFor = sizeCacheKey;
+    this.widenHandle?.();
+    this.widenHandle = undefined;
+    this.firstScreen = true;
+  }
+
+  /** Opening a session used to mount the 24-block tail and the overscan in
+   *  one commit, most of it above the viewport, before anything painted.
+   *  The first commit now holds what fits on screen; the rest mounts in an
+   *  idle callback, through the same measured-row path as scrolling up. */
+  private widenAfterFirstScreen() {
+    if (!this.firstScreen || this.widenHandle) return;
+    const widen = () => {
+      this.widenHandle = undefined;
+      this.firstScreen = false;
+      if (this.mounted)
+        this.setState(({ revision }) => ({ revision: revision + 1 }));
+    };
+    if ("requestIdleCallback" in window) {
+      const id = window.requestIdleCallback(widen, { timeout: 1_000 });
+      this.widenHandle = () => window.cancelIdleCallback(id);
+    } else {
+      const id = globalThis.setTimeout(widen, 50);
+      this.widenHandle = () => globalThis.clearTimeout(id);
+    }
+  }
+
+  /** How many tail rows the first commit mounts: the trailing rows that fill
+   *  the scroller once and a half, from measured or seeded sizes. Without a
+   *  laid-out scroller (tests, a hidden pane) there is nothing to fit, so the
+   *  whole tail mounts as before. */
+  private firstScreenTail(count: number, trailingMounted: number): number {
+    const viewport = this.scrollContainer()?.clientHeight ?? 0;
+    const measurements = this.virtualizer?.measurementsCache;
+    if (viewport <= 0 || !measurements) return trailingMounted;
+    let rows = 0;
+    let height = 0;
+    for (let index = count - 1; index >= 0 && rows < trailingMounted; index--) {
+      rows++;
+      height += measurements[index]?.size ?? 0;
+      if (height >= viewport * 1.5) break;
+    }
+    return rows;
   }
 
   private notifyLayout() {
@@ -345,11 +420,31 @@ class TranscriptVirtualizer extends React.Component<
       );
       return;
     }
+    // While a shell edge is dragged, rows re-wrap on every frame. A render
+    // left for a later task paints each frame with the new heights against
+    // the old transforms and scroll position, and the transcript shakes
+    // until the drop. Commit before this paint instead (see onShellResize).
+    if (isShellResizing()) {
+      flushSync(() =>
+        this.setState(({ revision }) => ({ revision: revision + 1 })),
+      );
+      return;
+    }
     // Scroll-driven range changes also arrive as "sync" notifications. A
     // microtask still lands before paint and coalesces same-turn geometry
     // notifications, so a theme-wide style change costs one render.
     if (sync) this.queueRender();
     else this.setState(({ revision }) => ({ revision: revision + 1 }));
+  };
+
+  /** Rows re-measure in the next animation frame (see the options), which is
+   *  a frame after the browser has drawn them re-wrapped. During a shell edge
+   *  drag the width changes every frame, so that lag is visible the whole
+   *  time: measure in the observer's own delivery instead, before paint, and
+   *  go back to the coalesced frame on the drop. */
+  private onShellResize = () => {
+    this.virtualizer.options.useAnimationFrameWithResizeObserver =
+      !isShellResizing();
   };
 
   private runCommitLifecycle(work: () => void) {
@@ -394,14 +489,19 @@ class TranscriptVirtualizer extends React.Component<
       // Touch momentum can move a phone viewport farther between committed
       // frames than wheel scrolling. Keep twice as much history mounted there
       // so the leading edge cannot expose an unmounted row during a fast fling.
-      overscan: transcriptOverscan(
-        typeof window !== "undefined" && window.matchMedia(PHONE_QUERY).matches,
-      ),
+      overscan: this.firstScreen
+        ? 0
+        : transcriptOverscan(
+            typeof window !== "undefined" &&
+              window.matchMedia(PHONE_QUERY).matches,
+          ),
       rangeExtractor: (range) =>
         virtualTranscriptRange(
           defaultRangeExtractor(range),
           range.count,
-          props.trailingMounted,
+          this.firstScreen
+            ? this.firstScreenTail(range.count, props.trailingMounted)
+            : props.trailingMounted,
         ),
       observeElementRect,
       observeElementOffset: this.observeOffset,
@@ -412,7 +512,8 @@ class TranscriptVirtualizer extends React.Component<
       // geometry changes, so let TanStack coalesce those into the next frame;
       // flushing React from inside observer delivery can resize another row and
       // trigger the browser's undelivered-notifications warning.
-      useAnimationFrameWithResizeObserver: true,
+      // A shell edge drag is the exception (onShellResize).
+      useAnimationFrameWithResizeObserver: !isShellResizing(),
       onChange: this.requestRender,
     };
   }
@@ -929,6 +1030,7 @@ class TranscriptVirtualizer extends React.Component<
     // a write that reached here through a lifecycle render needs no flush.
     this.writeAwaitingRender = false;
     this.syncSeeded(this.props.sizeCacheKey);
+    this.syncFirstScreen(this.props.sizeCacheKey);
     this.virtualizer.setOptions(this.options(this.props));
     this.virtualizer.shouldAdjustScrollPositionOnItemSizeChange = (
       item,
@@ -984,7 +1086,7 @@ class TranscriptVirtualizer extends React.Component<
     const result = (
       <div
         ref={this.setRoot}
-        className="relative w-full"
+        {...stylex.props(styles.list)}
         style={{ height: totalSize }}
         data-virtual-transcript
         data-virtual-count={this.props.items.length}
@@ -1004,7 +1106,7 @@ class TranscriptVirtualizer extends React.Component<
               // compensated by instant scrollTop writes (the virtualizer's
               // and this adapter's), and a 200ms glide against an instant
               // scroll reads as the transcript wobbling on its own.
-              className={cn("absolute left-0 top-0 w-full", item.className)}
+              className={cn(stylex.props(styles.row).className, item.className)}
               style={{ transform: `translateY(${virtualItem.start}px)` }}
             >
               <EnterRow enter={enteringSet.has(item.key)}>

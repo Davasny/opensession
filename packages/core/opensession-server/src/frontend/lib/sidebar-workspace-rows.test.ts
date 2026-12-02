@@ -94,6 +94,28 @@ describe("buildWorkspaceRows", () => {
     expect(rows[0]?.status).toBe("inprogress");
   });
 
+  test("keeps a running worker's workspace in progress when another workspace is selected", () => {
+    const worker = session("worker", {
+      workspaceId: "workspace-1",
+      parentSessionId: "parent",
+      isRunning: true,
+    });
+    const rows = build({
+      sessions: [session("parent", { workspaceId: "workspace-1" }), worker],
+      workspaces: [workspace("workspace-1")],
+      nestedSubagentIds: new Set(["worker"]),
+      subagentsByWorkspaceId: new Map([
+        ["workspace-1", [{ session: worker, depth: 1 }]],
+      ]),
+      selectedWorkspaceId: "workspace-2",
+    });
+
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.sessions.map(({ id }) => id)).toEqual(["parent"]);
+    expect(rows[0]?.running).toBe(true);
+    expect(rows[0]?.status).toBe("inprogress");
+  });
+
   test("shows an idle session with a running script as in progress", () => {
     const rows = build({
       sessions: [
@@ -183,5 +205,19 @@ describe("buildWorkspaceRows", () => {
       sessions: [],
       lastActivity: "2026-08-18T13:00:00.000Z",
     });
+  });
+
+  test("a goal's worktree row takes the goal's name, not its branch", () => {
+    const rows = build({
+      sessions: [
+        session("goal-run", {
+          worktreeDir: "/repo/worktrees/goal-3aa45b37",
+          branch: "goal-3aa45b37",
+          title: "Channels: Slack parity",
+          goalId: "goal-1",
+        }),
+      ],
+    });
+    expect(rows[0]?.name).toBe("Channels: Slack parity");
   });
 });

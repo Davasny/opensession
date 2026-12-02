@@ -1,10 +1,11 @@
+import * as stylex from "@stylexjs/stylex";
+import { color, text } from "../ui/tokens.stylex";
 import { useEffect } from "react";
 import type { PreviewPortalRecipe, PreviewStatus } from "../lib/api";
 import { portalTargetFor, type PortalTarget } from "../lib/portals";
 import { Button } from "../ui/button";
-import { cn } from "../ui/cn";
 import { Menu } from "../ui/menu";
-import { Spinner } from "../ui/spinner";
+import { GlyphShimmer } from "../ui/glyph-shimmer";
 import { toast } from "../ui/toast";
 import { Tooltip } from "../ui/tooltip";
 import { IconPlayOutline } from "./icons";
@@ -93,10 +94,15 @@ export function PortalLaunchButton({
   }
 
   const busy = launching != null;
-  const icon = busy ? <Spinner size="md" /> : <IconPlayOutline size={18} />;
-  const className = cn(
-    "rounded-control text-dim hover:bg-hover hover:text-fg",
-    portals.some((portal) => portal.target) && "text-green",
+  // Green while a Portal runs: the glyph carries it, so the Button keeps
+  // its own ghost look.
+  const running = portals.some((portal) => portal.target);
+  // Starting keeps the play glyph and lets it breathe, like the preview
+  // globe while its deploy is on the way.
+  const icon = (
+    <GlyphShimmer active={busy}>
+      <IconPlayOutline size={20} {...stylex.props(running && styles.running)} />
+    </GlyphShimmer>
   );
   const label = busy
     ? `Starting ${pending?.recipe.name ?? "Portal"}`
@@ -112,7 +118,6 @@ export function PortalLaunchButton({
         <Button
           variant="ghost"
           size="md"
-          className={className}
           icon={icon}
           aria-label={label}
           aria-busy={busy || undefined}
@@ -125,31 +130,20 @@ export function PortalLaunchButton({
     <Menu.Root>
       <Tooltip label={label}>
         <Menu.Trigger
-          render={
-            <Button
-              variant="ghost"
-              size="md"
-              className={className}
-              icon={icon}
-            />
-          }
+          render={<Button variant="ghost" size="md" icon={icon} />}
           aria-label={label}
           aria-busy={busy || undefined}
         />
       </Tooltip>
-      <Menu.Popup
-        align="end"
-        sideOffset={6}
-        className="min-w-[220px] max-w-[min(300px,calc(100vw-24px))]"
-      >
+      <Menu.Popup align="end" sideOffset={6}>
         {portals.map((portal) => (
           <Menu.Item
             key={portal.recipe.id}
             disabled={!portal.target && busy}
             onClick={() => launch(portal)}
           >
-            <span className="min-w-0 grow truncate">{portal.recipe.name}</span>
-            <span className="shrink-0 text-label text-faint">
+            <span {...stylex.props(styles.name)}>{portal.recipe.name}</span>
+            <span {...stylex.props(styles.action)}>
               {portal.target
                 ? "Open"
                 : launching === portal.recipe.id
@@ -168,3 +162,19 @@ function showError(cause: unknown) {
     variant: "error",
   });
 }
+
+const styles = stylex.create({
+  running: { color: color.green },
+  name: {
+    minWidth: 0,
+    flexGrow: 1,
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+  },
+  action: {
+    flexShrink: 0,
+    fontSize: text.label,
+    color: color.faint,
+  },
+});

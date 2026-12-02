@@ -1,22 +1,28 @@
 import { type ComponentProps, type CSSProperties, useState } from "react";
+import * as stylex from "@stylexjs/stylex";
+import { color, space } from "../../ui/tokens.stylex";
 import type { PanelBrowserTarget } from "../../lib/portal-pin";
-import { DiffPanel } from "../DiffPanel";
-import { PortalPane } from "../PortalPane";
+import { ChangesNotStarted, DiffPanel } from "../DiffPanel";
 import { PortalsPage } from "../PortalsPanel";
+import { PanelPortals } from "../session/PanelPortals";
 import { PrPanel } from "../PrPanel";
 import { SessionPreviewSurface } from "../session/SessionPreviewSurface";
 import type { ReviewRegion } from "./SessionViewerMainRegion";
 import { SidePanelHost } from "../session/SidePanelHost";
+import { sidePanelKey } from "../../lib/side-panel-store";
 import { WorkflowPanel } from "../WorkflowPanel";
 import { WorkspaceSummaryBody } from "../WorkspaceSummary";
-import { WorkspaceWaiting } from "./busy-indicators";
 import { ThreadsPanel } from "../threads/ThreadsPanel";
+import { SlackThreadPane } from "../channels/ChannelsPage";
+import { useSessionRecord } from "../../lib/session-records";
+import { sessionSlackThread } from "../../lib/slack-thread-prompt";
 import type { SidePanelThreads } from "../../hooks/useSidePanelTabs";
 
 type HostProps = ComponentProps<typeof SidePanelHost>;
 type SummaryProps = ComponentProps<typeof WorkspaceSummaryBody>;
 type DiffProps = ComponentProps<typeof DiffPanel>;
 type PortalsProps = ComponentProps<typeof PortalsPage>;
+type PanelPortalsProps = ComponentProps<typeof PanelPortals>;
 type AgentsProps = ComponentProps<typeof WorkflowPanel>;
 
 interface SidePanelShell {
@@ -27,7 +33,7 @@ interface SidePanelShell {
   onOpenChange: HostProps["onOpenChange"];
   portalTarget: HostProps["portalTarget"];
   style: HostProps["style"];
-  resizeHandle: HostProps["resizeHandle"];
+  onResizeStart: HostProps["onResizeStart"];
   hasWorkspace: HostProps["hasWorkspace"];
   page: HostProps["page"];
   onPageChange: HostProps["onPageChange"];
@@ -40,25 +46,40 @@ interface SidePanelShell {
 type PreviewSurface = ComponentProps<typeof SessionPreviewSurface>["surface"];
 type StagingSurface = Extract<PreviewSurface, { kind: "staging" }>;
 
-/** The Browser tab: what was handed to the panel, else the PR's preview. */
+const styles = stylex.create({
+  contents: { display: "contents" },
+  rule: {
+    marginTop: space.s8,
+    borderBottomWidth: 1,
+    borderBottomStyle: "solid",
+    borderBottomColor: color.divider,
+  },
+});
+
+/** The Browser tab: a link handed to the panel, else the PR's preview. A
+ *  Portal handed to it shows in the Portals tab. */
 export interface PanelBrowserContent {
-  target: PanelBrowserTarget | null;
+  target: Exclude<PanelBrowserTarget, { kind: "portal" }> | null;
   sessionId: string;
   staging: StagingSurface["deployment"];
   stagingUrl: string | null | undefined;
   shareLink: StagingSurface["shareLink"];
-  onClose: () => void;
-  /** Move the page to the main tab strip. */
-  onExpand: () => void;
 }
 
 /** The panel's own tab strip. */
+/** The new layout's summary card and panel as one surface (SidePanelHost). */
+interface SummarySurfaceActions {
+  onShowAsCard?: HostProps["onShowAsCard"];
+  onClose?: HostProps["onClose"];
+}
+
 interface SidePanelTabs {
   tabs: HostProps["tabs"];
   availableTabs: HostProps["availableTabs"];
   onCloseTab: HostProps["onCloseTab"];
   onMoveToMain: HostProps["onMoveToMain"];
-  browserLabel: HostProps["browserLabel"];
+  movableTabs: HostProps["movableTabs"];
+  portalsLabel: HostProps["portalsLabel"];
   entering: HostProps["entering"];
 }
 
@@ -102,12 +123,11 @@ interface WorkspaceChangesContent {
 interface PortalContent {
   sessionId: PortalsProps["sessionId"];
   status: PortalsProps["status"];
-  activePortal: PortalsProps["activePortal"];
-  onBack: PortalsProps["onBack"];
-  onOpenPortal: PortalsProps["onOpenPortal"];
+  /** The app the Portals tab shows; see useSidePanelTabs. */
+  portal: PanelPortalsProps["portal"];
+  onShowPortal: PanelPortalsProps["onShowPortal"];
   onStartPortal: PortalsProps["onStartPortal"];
   onPortalAction: PortalsProps["onPortalAction"];
-  onPinPortal?: PortalsProps["onPinPortal"];
 }
 
 interface AgentContent {
@@ -122,6 +142,7 @@ interface AgentContent {
 
 interface SessionViewerSidePanelProps {
   shell: SidePanelShell;
+  surface?: SummarySurfaceActions;
   tabs: SidePanelTabs;
   summary: WorkspaceSummaryContent;
   summaryRuntime: WorkspaceSummaryRuntime;
@@ -140,6 +161,7 @@ interface SessionViewerSidePanelProps {
 
 export function SessionViewerSidePanel({
   shell,
+  surface,
   tabs,
   summary,
   summaryRuntime,
@@ -153,6 +175,7 @@ export function SessionViewerSidePanel({
   threads,
 }: SessionViewerSidePanelProps) {
   const [prBandHeight, measurePrBand] = useBoxHeight();
+  const slackThread = sessionSlackThread(useSessionRecord(changes.sessionId));
   const changesStyle: CSSProperties & { "--diff-panel-top": string } = {
     "--diff-panel-top": `${prBandHeight}px`,
   };
@@ -167,9 +190,11 @@ export function SessionViewerSidePanel({
         available={shell.available}
         open={shell.open}
         onOpenChange={shell.onOpenChange}
+        onShowAsCard={surface?.onShowAsCard}
+        onClose={surface?.onClose}
         portalTarget={shell.portalTarget}
         style={shell.style}
-        resizeHandle={shell.resizeHandle}
+        onResizeStart={shell.onResizeStart}
         hasWorkspace={shell.hasWorkspace}
         page={shell.page}
         onPageChange={shell.onPageChange}
@@ -177,7 +202,8 @@ export function SessionViewerSidePanel({
         availableTabs={tabs.availableTabs}
         onCloseTab={tabs.onCloseTab}
         onMoveToMain={tabs.onMoveToMain}
-        browserLabel={tabs.browserLabel}
+        movableTabs={tabs.movableTabs}
+        portalsLabel={tabs.portalsLabel}
         entering={tabs.entering}
         livePortals={shell.livePortals}
         runningAgents={shell.runningAgents}
@@ -205,6 +231,7 @@ export function SessionViewerSidePanel({
               repos={review.panelReviewRepos}
               linkedPrs={summary.session.linkedPrs}
               discoveredPrs={review.discoveredPrs}
+              prRefs={summary.session.prs}
               focusTarget={review.reviewFocus}
               linkable
               walkthrough={summary.session.walkthrough}
@@ -214,6 +241,14 @@ export function SessionViewerSidePanel({
           ) : undefined
         }
         browser={<PanelBrowser content={browser} />}
+        slack={
+          slackThread && (
+            <SlackThreadPane
+              channelId={slackThread.channel}
+              thread={slackThread.threadTs}
+            />
+          )
+        }
         pinnedThreads={threads?.pinned}
         threads={
           threads && (
@@ -222,6 +257,7 @@ export function SessionViewerSidePanel({
               rootId={threads.rootId}
               onOpenSession={summary.onOpenSession}
               onOpenAsset={summary.onOpenAsset}
+              send={summaryRuntime.send}
             />
           )
         }
@@ -235,7 +271,10 @@ export function SessionViewerSidePanel({
             {/* The summary card in the header says the same, so the column
                 only carries it while the card is down. */}
             {!summaryCardVisible && (
-              <section aria-label="Workspace summary" className="contents">
+              <section
+                aria-label="Workspace summary"
+                {...stylex.props(styles.contents)}
+              >
                 <WorkspaceSummaryBody
                   prGroupRef={measurePrBand}
                   session={summary.session}
@@ -252,21 +291,19 @@ export function SessionViewerSidePanel({
                   onReviewChange={summary.onReviewChange}
                   prReviewRequested={summary.prReviewRequested}
                   running={summary.running}
+                  hideUncommitted
                   workspacePreparing={summary.workspacePreparing}
                   send={summaryRuntime.send}
                   refreshTick={summaryRuntime.refreshTick}
                   liveMedia={summaryRuntime.liveMedia}
                   close={summaryRuntime.close}
                 />
-                <div
-                  aria-hidden="true"
-                  className="mt-2 border-b border-divider"
-                />
+                <div aria-hidden="true" {...stylex.props(styles.rule)} />
               </section>
             )}
             <div ref={changesContainerRef}>
               {changes.waitingForWorkspace ? (
-                <WorkspaceWaiting detail="This takes a moment." />
+                <ChangesNotStarted />
               ) : (
                 <DiffPanel
                   sessionId={changes.sessionId}
@@ -285,14 +322,11 @@ export function SessionViewerSidePanel({
           </div>
         }
         portals={
-          <PortalsPage
+          <PanelPortals
             sessionId={portals.sessionId}
             status={portals.status}
-            activePortal={portals.activePortal}
-            onBack={portals.onBack}
-            hideHeader
-            onOpenPortal={portals.onOpenPortal}
-            onPinPortal={portals.onPinPortal}
+            portal={portals.portal}
+            onShowPortal={portals.onShowPortal}
             onStartPortal={portals.onStartPortal}
             onPortalAction={portals.onPortalAction}
           />
@@ -314,24 +348,17 @@ export function SessionViewerSidePanel({
   );
 }
 
-/** The Browser tab's page. Not kept alive: the main strip's Browser tab owns
- *  the workspace's kept frame, and the two can hold different pages. */
+/** The Browser tab's page. A link or the PR preview stays loaded while the
+ *  panel shows another tab or session, in a frame of the session's own (the
+ *  main strip's Browser tab can hold a different page). */
 function PanelBrowser({ content }: { content: PanelBrowserContent }) {
   const { target, sessionId, staging, stagingUrl, shareLink } = content;
-  const { onClose, onExpand } = content;
-  if (target?.kind === "portal")
-    return (
-      <PortalPane
-        target={target.target}
-        commentSessionId={sessionId}
-        onClose={onClose}
-        onExpand={onExpand}
-      />
-    );
   if (target?.kind === "url")
     return (
       <SessionPreviewSurface
         surface={{ kind: "browser", url: target.url }}
+        frameScope={sidePanelKey(sessionId)}
+        inPanel
         commentSessionId={sessionId}
       />
     );
@@ -344,6 +371,8 @@ function PanelBrowser({ content }: { content: PanelBrowserContent }) {
         url: stagingUrl,
         shareLink,
       }}
+      frameScope={sidePanelKey(sessionId)}
+      inPanel
       commentSessionId={sessionId}
     />
   );

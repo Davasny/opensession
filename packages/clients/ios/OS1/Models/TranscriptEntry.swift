@@ -103,6 +103,9 @@ struct TranscriptEntry: Identifiable, Decodable, Equatable, Sendable {
     /// `content` (protocol pasted-text.ts); each renders as a card under the
     /// bubble rather than as pages of log inside it.
     var pastedTexts: [String]?
+    /// Files attached to the message. Kept as raw JSON: nothing here renders
+    /// them yet, but a message that carries one is never a compact status.
+    var files: JSONValue?
     /// Set when this entry is an operational notice rather than a message —
     /// a runner line, a recap, a worker's report, a heads-up from another
     /// session. The server classifies it (protocol notices.ts) and strips the
@@ -228,6 +231,106 @@ struct EntryNotice: Decodable, Equatable, Sendable {
     struct Link: Decodable, Equatable, Sendable {
         let label: String
         let sessionId: String
+    }
+
+    /// Notices delivered as a message that start work with no person behind
+    /// them: a GitHub event, a workflow result, a worker's report, a message
+    /// from another session, a review that settled outside its loop. Mirrors
+    /// the protocol's `automatedTriggerTitle`.
+    private static let triggerKinds: Set<String> = [
+        "system", "workflow", "worker-report", "session-notice", "review-settled",
+    ]
+
+    /// The event's one-line name for the row that folds it and its work
+    /// above the agent's answer ("PR #5682 now has merge conflicts with its
+    /// base branch · 10m"): its opening sentence, without the PR's quoted
+    /// title, which the session already names. Nil for any other notice.
+    var triggerTitle: String? {
+        guard Self.triggerKinds.contains(kind) else { return nil }
+        var text = title.replacingOccurrences(
+            of: #"^((?:PR|Issue) #\d+)\s+(?:“[^”]*”|"[^"]*")"#,
+            with: "$1",
+            options: .regularExpression
+        )
+        if let sentence = text.range(of: #"^.+?[.!?](?=\s)"#, options: .regularExpression) {
+            text = String(text[sentence])
+        }
+        text = text.replacingOccurrences(of: #"[\s.:]+$"#, with: "", options: .regularExpression)
+        return text.isEmpty ? title : text
+    }
+
+    /// One line of what an automated event said beyond its title.
+    struct TriggerDetailLine: Equatable, Sendable {
+        let text: String
+        var url: URL?
+    }
+
+    /// What the event said beyond its title, for the folded row opened:
+    /// short lines, never the title a second time or the instructions meant
+    /// for the agent ("This session is assigned to handle it…"). A failed
+    /// check reads "Secret scan · failure" linked to its run; a link to the
+    /// PR or issue the title already names is dropped. Mirrors the
+    /// protocol's `automatedTriggerDetail`.
+    func triggerDetail(_ content: String) -> [TriggerDetailLine] {
+        let whole = content.trimmingCharacters(in: .whitespacesAndNewlines)
+        // A settled review's text past its title is instructions for the agent.
+        if kind == "review-settled" { return [] }
+        // A worker's report or another session's message is titled by its
+        // kind, so its text is the whole message.
+        if kind == "worker-report" || kind == "session-notice" {
+            return whole.isEmpty ? [] : [TriggerDetailLine(text: whole)]
+        }
+        let text = content
+            .replacingOccurrences(
+                of: #"^((?:PR|Issue) #\d+)\s+(?:“[^”]*”|"[^"]*")"#,
+                with: "$1",
+                options: .regularExpression
+            )
+            // The opening sentence, or the whole first line when it has none.
+            .replacingOccurrences(
+                of: #"^(?:[^\n]*?[.!?](?=\s)|[^\n]*)"#,
+                with: "",
+                options: .regularExpression
+            )
+            .replacingOccurrences(
+                of: #"\bThis session is assigned to handle it\b[\s\S]*$"#,
+                with: "",
+                options: .regularExpression
+            )
+        var lines: [TriggerDetailLine] = []
+        for raw in text.components(separatedBy: "\n") {
+            let line = raw.trimmingCharacters(in: .whitespaces)
+                .replacingOccurrences(of: #"^[-*•]\s+"#, with: "", options: .regularExpression)
+            if line.isEmpty { continue }
+            if line.range(of: #"^https?://\S+$"#, options: .regularExpression) != nil {
+                let names = line.range(
+                    of: #"^https?://github\.com/[^/]+/[^/]+/(?:pull|issues)/\d+/?$"#,
+                    options: .regularExpression
+                ) != nil
+                if !names {
+                    lines.append(TriggerDetailLine(
+                        text: line.replacingOccurrences(
+                            of: #"^https?://(?:www\.)?"#, with: "", options: .regularExpression
+                        ),
+                        url: URL(string: line)
+                    ))
+                }
+                continue
+            }
+            if let match = line.range(of: #":\s*https?://\S+$"#, options: .regularExpression) {
+                let label = String(line[..<match.lowerBound])
+                let link = line[match].drop { $0 == ":" || $0.isWhitespace }
+                lines.append(TriggerDetailLine(
+                    text: label.replacingOccurrences(
+                        of: #"\s*\(([^()]+)\)$"#, with: " · $1", options: .regularExpression
+                    ),
+                    url: URL(string: String(link))
+                ))
+                continue
+            }
+            lines.append(TriggerDetailLine(text: line))
+        }
+        return lines
     }
 
     var showsBodyInline: Bool { body == "inline" }

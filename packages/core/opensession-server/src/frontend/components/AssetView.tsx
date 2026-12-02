@@ -1,3 +1,29 @@
+import * as stylex from "@stylexjs/stylex";
+import { markdownStyles } from "../lib/markdown-classes";
+import {
+  blur,
+  color,
+  controlHeight,
+  corner,
+  font,
+  geometry,
+  layer,
+  leading,
+  media,
+  motion,
+  radius,
+  space,
+  stroke,
+  text,
+  tint,
+  weight,
+} from "../ui/tokens.stylex";
+import {
+  assetDotMarker,
+  assetView,
+  workspaceColor,
+  workspaceMedia,
+} from "../lib/workspace.stylex";
 /**
  * One scratch asset: how it renders, what you can do to it, and the overlay
  * that lifts it over the conversation.
@@ -12,7 +38,7 @@
  * promotion, and the way into the folder around the file.
  */
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState, type Ref } from "react";
 import {
   deleteSessionAssetApi,
   sessionAssetDownloadUrl,
@@ -40,14 +66,18 @@ import {
 import { absoluteLink, copyToClipboard } from "../lib/share-link";
 import { useIsPhone } from "../hooks/useIsPhone";
 import { Button } from "../ui/button";
-import { cn } from "../ui/cn";
-import { Menu } from "../ui/menu";
+import { MediaButton } from "../ui/media-button";
+import { StageVideo } from "./media/StageVideo";
+import { Menu, MENU_ICON } from "../ui/menu";
 import { ResponsiveDialog } from "../ui/sheet";
+import { Dot } from "../ui/status";
 import { toast } from "../ui/toast";
 import { Tooltip } from "../ui/tooltip";
 import { MarkdownBody } from "./MarkdownBody";
 import { renderMarkdown } from "../lib/markdown";
 import { openLightbox } from "../lib/media-lightbox";
+import { canAnnotateAsset } from "../lib/asset-annotation";
+import { AssetAnnotationLayer } from "./AssetAnnotationLayer";
 import {
   IconArrowDown,
   IconArrowUpRight,
@@ -57,6 +87,7 @@ import {
   IconDotsHorizontal,
   IconLink,
   IconMessage,
+  IconRefresh,
   IconTrash,
   IconX,
 } from "./icons";
@@ -72,31 +103,21 @@ type AssetNavigation = {
 function AssetPager({
   navigation,
   arrows = false,
-  onDark = false,
 }: {
   navigation: AssetNavigation;
   arrows?: boolean;
-  /** Desktop overlays sit directly on the dimmed backdrop, like the media lightbox. */
-  onDark?: boolean;
 }) {
   const { index, count, onPrevious, onNext, onSelect } = navigation;
   const positionLabel = `Asset ${index + 1} of ${count}`;
   return (
-    <nav
-      aria-label="Asset navigation"
-      className="flex min-h-7 shrink-0 items-center justify-center gap-1"
-    >
+    <nav aria-label="Asset navigation" {...stylex.props(styles.k89)}>
       {arrows && (
         <Tooltip label="Previous asset (Left arrow)">
           <Button
-            variant="ghost"
-            size="sm"
-            icon={<IconChevronLeft size={16} />}
+            variant="overlay"
+            size="lg"
+            icon={<IconChevronLeft size={20} />}
             aria-label="Previous asset"
-            className={cn(
-              "size-9",
-              onDark && "text-white/60 hover:bg-white/15 hover:text-white",
-            )}
             onClick={onPrevious}
           />
         </Tooltip>
@@ -104,40 +125,32 @@ function AssetPager({
       <div
         aria-label={positionLabel}
         title={positionLabel}
-        className="flex min-w-10 items-center justify-center px-1"
+        {...stylex.props(styles.k105)}
       >
         {count <= 10 ? (
           Array.from({ length: count }, (_, dot) => (
-            <button
+            <MediaButton
               key={dot}
-              type="button"
               onClick={() => onSelect(dot)}
               aria-label={`Show ${dot + 1} of ${count}`}
               aria-current={dot === index ? "true" : undefined}
-              className="group shrink-0 cursor-pointer border-0 bg-transparent p-1 leading-none"
+              // The dot's box and cursor ride the span inside.
+              xstyle={[styles.pagerDot, assetDotMarker]}
             >
-              <span
-                className={cn(
-                  "block size-1.5 rounded-full transition-colors",
-                  dot === index
-                    ? onDark
-                      ? "bg-white"
-                      : "bg-fg"
-                    : onDark
-                      ? "bg-white/35 group-hover:bg-white/70"
-                      : "bg-line-strong group-hover:bg-dim",
-                )}
-              />
-            </button>
+              <span {...stylex.props(styles.pagerDotBody)}>
+                <Dot
+                  tone="current"
+                  size="sm"
+                  xstyle={[
+                    styles.pagerInk,
+                    dot === index ? styles.pagerInkOn : styles.pagerInkOff,
+                  ]}
+                />
+              </span>
+            </MediaButton>
           ))
         ) : (
-          <span
-            role="status"
-            className={cn(
-              "px-1 text-meta tabular-nums",
-              onDark ? "text-white/60" : "text-faint",
-            )}
-          >
+          <span role="status" {...stylex.props(styles.k131)}>
             {index + 1} / {count}
           </span>
         )}
@@ -145,14 +158,10 @@ function AssetPager({
       {arrows && (
         <Tooltip label="Next asset (Right arrow)">
           <Button
-            variant="ghost"
-            size="sm"
-            icon={<IconChevronRight size={16} />}
+            variant="overlay"
+            size="lg"
+            icon={<IconChevronRight size={20} />}
             aria-label="Next asset"
-            className={cn(
-              "size-9",
-              onDark && "text-white/60 hover:bg-white/15 hover:text-white",
-            )}
             onClick={onNext}
           />
         </Tooltip>
@@ -173,20 +182,24 @@ function AssetSideButton({
   return (
     <Tooltip label={`${label} (${previous ? "Left" : "Right"} arrow)`}>
       <Button
-        variant="default"
-        size="lg"
+        variant="overlay"
+        size="xl"
         icon={
           previous ? (
-            <IconChevronLeft size={22} />
+            <IconChevronLeft size={20} />
           ) : (
-            <IconChevronRight size={22} />
+            <IconChevronRight size={20} />
           )
         }
         aria-label={label}
-        className={cn(
-          "absolute top-1/2 z-20 size-10 -translate-y-1/2 rounded-full bg-raised smooth-shadow-sm",
-          previous ? "right-full mr-3" : "left-full ml-3",
-        )}
+        xstyle={previous ? styles.sidePrevious : styles.sideNext}
+        // A separate class: the button sets no position of its own.
+        className={
+          stylex.props(
+            styles.side,
+            previous ? styles.sidePreviousEdge : styles.sideNextEdge,
+          ).className
+        }
         onClick={onClick}
       />
     </Tooltip>
@@ -198,7 +211,6 @@ function AssetMenu({
   file,
   refresh,
   onClose,
-  phone = false,
   deleteOnly = false,
   bar = false,
 }: {
@@ -206,7 +218,6 @@ function AssetMenu({
   file: SessionAssetFile;
   refresh?: () => void;
   onClose?: () => void;
-  phone?: boolean;
   /** The overlay exposes its safe actions directly and keeps only Delete here. */
   deleteOnly?: boolean;
   /** Match the overlay's centered action-bar controls. */
@@ -251,22 +262,17 @@ function AssetMenu({
     <Menu.Root>
       <Menu.Trigger
         aria-label={deleteOnly ? "More asset actions" : "Asset actions"}
-        className={cn(
-          "flex shrink-0 items-center justify-center border-0",
-          bar
-            ? cn(
-                "size-10 rounded-full bg-transparent transition-[transform,background-color,color] active:scale-[0.96] phone:size-11",
-                phone
-                  ? "text-white/55 hover:bg-white/10 hover:text-white/80 data-[popup-open]:bg-white/10 data-[popup-open]:text-white/80"
-                  : "text-white/60 hover:bg-white/15 hover:text-white data-[popup-open]:bg-white/15 data-[popup-open]:text-white",
-              )
-            : phone
-              ? "size-11 rounded-full bg-panel text-dim active:bg-pressed data-[popup-open]:bg-pressed data-[popup-open]:text-fg"
-              : "size-7 rounded-control bg-transparent text-dim hover:bg-hover hover:text-fg data-[popup-open]:bg-hover data-[popup-open]:text-fg",
-        )}
-      >
-        <IconDotsHorizontal size={phone ? 24 : 16} />
-      </Menu.Trigger>
+        render={
+          // One of the row's buttons: the overlay bar's size on the backdrop,
+          // a small ghost icon in the tab's toolbar.
+          <Button
+            variant={bar ? "overlay" : "ghost"}
+            size={bar ? "md" : "sm"}
+            icon={<IconDotsHorizontal size={20} />}
+            xstyle={styles.noShrink}
+          />
+        }
+      />
       <Menu.Popup align="end">
         {!deleteOnly && (
           <>
@@ -279,7 +285,7 @@ function AssetMenu({
                     ),
                   })}
             >
-              <IconArrowDown size={18} className="text-faint" />
+              <IconArrowDown size={20} {...stylex.props(styles.k263)} />
               Download
             </Menu.Item>
             <Menu.Item
@@ -291,7 +297,7 @@ function AssetMenu({
                     ),
                   })}
             >
-              <IconArrowUpRight size={18} className="text-faint" />
+              <IconArrowUpRight size={20} {...stylex.props(styles.k275)} />
               {nativeShare ? "Open or share" : "Open in a browser tab"}
             </Menu.Item>
             <Menu.Item
@@ -301,14 +307,22 @@ function AssetMenu({
                 )
               }
             >
-              <IconCopy size={18} className="text-faint" />
+              <IconCopy size={20} {...stylex.props(styles.k285)} />
               Copy link
             </Menu.Item>
+            {/* The folder follows writes live (assets_changed); this is for
+                files an agent wrote straight to disk, which send no event. */}
+            {refresh && (
+              <Menu.Item onClick={refresh}>
+                <IconRefresh size={20} className={MENU_ICON} />
+                Refresh files
+              </Menu.Item>
+            )}
             <Menu.Separator />
           </>
         )}
-        <Menu.Item onClick={onDelete} className="text-red">
-          <IconTrash size={18} />
+        <Menu.Item onClick={onDelete} tone="danger">
+          <IconTrash size={20} />
           Delete
         </Menu.Item>
       </Menu.Popup>
@@ -325,6 +339,8 @@ function AssetOverlayActionBar({
   refresh,
   onClose,
   onOpenAsTab,
+  annotating,
+  onAnnotate,
   phone,
 }: {
   sessionId: string;
@@ -332,6 +348,9 @@ function AssetOverlayActionBar({
   refresh: () => void;
   onClose: () => void;
   onOpenAsTab?: () => void;
+  /** Annotate mode, or undefined when this file takes no comments. */
+  annotating?: boolean;
+  onAnnotate: (on: boolean) => void;
   phone: boolean;
 }) {
   const rawUrl = sessionAssetPreviewUrl(sessionId, file);
@@ -339,12 +358,8 @@ function AssetOverlayActionBar({
   const downloadUrl = sessionAssetDownloadUrl(sessionId, file);
   const nativeShare = canUseNativeIOSShare();
   const name = file.path.split("/").pop() || "asset";
-  const commentable = assetPreviewKind(file.path) === "image";
-  const actionClass = cn(
-    "shrink-0 cursor-pointer",
-    phone &&
-      "size-11 rounded-full px-0 text-xs text-white/55 hover:bg-white/10 hover:text-white/80",
-  );
+  // The overlay variant is the viewer's one control style, and at phone width
+  // every Button is already a 44px touch target.
   const actionSize: "sm" | "md" = phone ? "sm" : "md";
   const actionLabel = (label: string) => (phone ? null : label);
 
@@ -368,45 +383,27 @@ function AssetOverlayActionBar({
     <div
       role="group"
       aria-label="Asset actions"
-      className={cn(
-        "flex items-center justify-center gap-1",
-        phone &&
-          "rounded-full bg-white/10 p-1 ring-1 ring-white/10 backdrop-blur-xl",
-      )}
+      {...stylex.props(styles.k362, phone && styles.k362_1)}
     >
-      {commentable && (
+      {annotating !== undefined && (
         <Button
           variant="overlay"
           size={actionSize}
-          icon={<IconMessage size={phone ? 24 : 20} />}
-          className={actionClass}
-          aria-label={phone ? "Comment" : undefined}
-          onClick={() =>
-            openLightbox(
-              [
-                {
-                  kind: "image",
-                  src: rawUrl,
-                  sessionTitle: file.path,
-                  description: file.description,
-                  commentSessionId: sessionId,
-                },
-              ],
-              0,
-              null,
-              { startCommenting: true },
-            )
-          }
+          icon={<IconMessage size={20} />}
+          xstyle={styles.noShrink}
+          aria-label={phone ? "Annotate" : undefined}
+          aria-pressed={annotating}
+          onClick={() => onAnnotate(!annotating)}
         >
-          {actionLabel("Comment")}
+          {actionLabel(annotating ? "Done" : "Annotate")}
         </Button>
       )}
       {nativeShare ? (
         <Button
           variant="overlay"
           size={actionSize}
-          icon={<IconArrowDown size={phone ? 24 : 20} />}
-          className={actionClass}
+          icon={<IconArrowDown size={20} />}
+          xstyle={styles.noShrink}
           aria-label={phone ? "Download" : undefined}
           onClick={download}
         >
@@ -416,8 +413,8 @@ function AssetOverlayActionBar({
         <Button
           variant="overlay"
           size={actionSize}
-          icon={<IconArrowDown size={phone ? 24 : 20} />}
-          className={actionClass}
+          icon={<IconArrowDown size={20} />}
+          xstyle={styles.noShrink}
           aria-label={phone ? "Download" : undefined}
           render={<a href={downloadUrl} />}
         >
@@ -427,8 +424,8 @@ function AssetOverlayActionBar({
       <Button
         variant="overlay"
         size={actionSize}
-        icon={<IconLink size={phone ? 24 : 20} />}
-        className={actionClass}
+        icon={<IconLink size={20} />}
+        xstyle={styles.noShrink}
         aria-label={phone ? "Copy link" : undefined}
         onClick={() =>
           copyToClipboard(absoluteLink(stableUrl), () => toast("Link copied"))
@@ -440,8 +437,8 @@ function AssetOverlayActionBar({
         <Button
           variant="overlay"
           size={actionSize}
-          icon={<IconArrowUpRight size={phone ? 24 : 20} />}
-          className={actionClass}
+          icon={<IconArrowUpRight size={20} />}
+          xstyle={styles.noShrink}
           aria-label={phone ? "Open" : undefined}
           onClick={onOpenAsTab}
         >
@@ -451,8 +448,8 @@ function AssetOverlayActionBar({
         <Button
           variant="overlay"
           size={actionSize}
-          icon={<IconArrowUpRight size={phone ? 24 : 20} />}
-          className={actionClass}
+          icon={<IconArrowUpRight size={20} />}
+          xstyle={styles.noShrink}
           aria-label={phone ? "Open or share" : undefined}
           onClick={open}
         >
@@ -462,8 +459,8 @@ function AssetOverlayActionBar({
         <Button
           variant="overlay"
           size={actionSize}
-          icon={<IconArrowUpRight size={phone ? 24 : 20} />}
-          className={actionClass}
+          icon={<IconArrowUpRight size={20} />}
+          xstyle={styles.noShrink}
           aria-label={phone ? "Open" : undefined}
           render={<a href={rawUrl} target="_blank" rel="noreferrer" />}
         >
@@ -475,7 +472,6 @@ function AssetOverlayActionBar({
         file={file}
         refresh={refresh}
         onClose={onClose}
-        phone={phone}
         deleteOnly
         bar
       />
@@ -503,139 +499,144 @@ function AssetOverlayFooter({
 }) {
   const name = file.path.split("/").pop() || file.path;
   return (
-    <div
-      className={cn(
-        "z-20 flex shrink-0 flex-col items-center gap-1 px-3 py-2",
-        !phone && "absolute left-0 right-0 top-full mt-2",
-      )}
-    >
-      <div className="flex max-w-full flex-col items-center gap-0.5 text-center">
-        <div className="flex max-w-full items-center justify-center gap-2">
+    <div {...stylex.props(styles.k483, !phone && styles.k483_1)}>
+      <div {...stylex.props(styles.k488)}>
+        <div {...stylex.props(styles.k489)}>
           <div
-            className={cn(
-              "max-w-full truncate font-medium text-white",
-              phone ? "text-label" : "text-sm",
+            {...stylex.props(
+              styles.k491,
+              phone ? styles.k491_1 : styles.k491_2,
             )}
             title={file.path}
           >
             {name}
           </div>
           {showSize && (
-            <span className="shrink-0 text-meta text-white/55">
+            <span {...stylex.props(styles.k500)}>
               {formatAssetSize(file.size)}
             </span>
           )}
         </div>
         {file.description && (
           <div
-            className={cn(
-              "max-w-[min(720px,90vw)] line-clamp-2 leading-snug text-white/75",
-              phone ? "text-supporting" : "text-sm",
+            {...stylex.props(
+              styles.k507,
+              phone ? styles.k507_1 : styles.k507_2,
             )}
           >
             {file.description}
           </div>
         )}
       </div>
-      <div className="flex max-w-full items-center justify-center gap-2">
-        {navigation && (
-          <AssetPager navigation={navigation} arrows={phone} onDark />
-        )}
+      <div {...stylex.props(styles.k516)}>
+        {navigation && <AssetPager navigation={navigation} arrows={phone} />}
       </div>
     </div>
   );
 }
 
 /**
- * The Assets tab's file header and operations, in one row.
- *
- * The promotion into a tab earns a place on the surface. File operations
- * live behind the overflow, because a header of six
- * peer-looking text links makes the destructive one exactly as easy to hit as
- * the harmless ones. Omit `onOpenAsTab` where the tab IS the surface.
+ * The Assets tab's toolbar: a switcher when the folder holds more than one
+ * file and the file's size, then Annotate, Open in browser and the overflow
+ * menu. The tab above carries the file's name (asset-tab-store), so this is a
+ * thin row of tools on the tab's own sheet, its continuation rather than a
+ * second header.
  */
 export function AssetActions({
   sessionId,
   file,
+  files,
+  onSelectPath,
   refresh,
-  onOpenAsTab,
-  onClose,
-  showMenu = true,
+  annotating,
+  onAnnotate,
   showSize = false,
-  className,
 }: {
   sessionId: string;
   file: SessionAssetFile;
-  /** Re-list the folder after a delete. */
+  /** The folder, for the name's switcher. */
+  files: SessionAssetFile[];
+  onSelectPath: (path: string) => void;
+  /** Re-list the folder after a delete, or on request. */
   refresh?: () => void;
-  /** Optionally promote this file into the workspace's Assets tab. */
-  onOpenAsTab?: () => void;
-  /** Dismiss the surface — the overlay's ✕. Also called after a delete, since
-   *  there is nothing left to show. */
-  onClose?: () => void;
-  /** Hide this menu when another row owns the file actions. */
-  showMenu?: boolean;
+  /** Annotate mode, or undefined when this file takes no comments. */
+  annotating?: boolean;
+  onAnnotate?: (on: boolean) => void;
   /** False for a chip path whose folder listing has not caught up yet. */
   showSize?: boolean;
-  className?: string;
 }) {
   const name = file.path.split("/").pop() || file.path;
-  const folder = file.path.includes("/")
-    ? file.path.slice(0, file.path.lastIndexOf("/"))
-    : null;
+  const rawUrl = sessionAssetPreviewUrl(sessionId, file);
+  const nativeShare = canUseNativeIOSShare();
 
   return (
-    <div
-      className={cn(
-        "flex shrink-0 items-center gap-2 border-b border-divider px-3 py-2",
-        className,
-      )}
-    >
-      <div className="min-w-0 flex-1" title={file.path}>
-        <div className="truncate text-label font-medium text-fg">{name}</div>
-        {file.description && (
-          <div className="line-clamp-2 text-supporting leading-snug text-dim">
-            {file.description}
-          </div>
+    <div {...stylex.props(styles.actions)}>
+      <div {...stylex.props(styles.k566)}>
+        {files.length > 1 && (
+          <Menu.Root>
+            <Menu.Trigger
+              aria-label={`${name}, switch file`}
+              render={<Button variant="ghost" size="sm" caret />}
+            >
+              {files.indexOf(file) + 1} of {files.length}
+            </Menu.Trigger>
+            <Menu.Popup align="start" xstyle={styles.switcher}>
+              <Menu.RadioGroup
+                value={file.path}
+                onValueChange={(path: string) => onSelectPath(path)}
+              >
+                {files.map((candidate) => (
+                  <Menu.RadioItem
+                    key={candidate.path}
+                    value={candidate.path}
+                    closeOnClick
+                  >
+                    <span {...stylex.props(styles.k589)}>{candidate.path}</span>
+                    <Menu.Check on={candidate.path === file.path} />
+                  </Menu.RadioItem>
+                ))}
+              </Menu.RadioGroup>
+            </Menu.Popup>
+          </Menu.Root>
         )}
-        {folder && (
-          <div className="truncate text-meta text-faint">{folder}</div>
+        {showSize && (
+          <span {...stylex.props(styles.k600)}>
+            {formatAssetSize(file.size)}
+          </span>
         )}
       </div>
-      {showSize && (
-        <span className="shrink-0 text-meta text-faint">
-          {formatAssetSize(file.size)}
-        </span>
+      {annotating !== undefined && (
+        <Tooltip label={annotating ? "Stop annotating" : "Annotate"}>
+          <Button
+            variant="ghost"
+            size="sm"
+            icon={<IconMessage size={20} />}
+            xstyle={styles.noShrink}
+            aria-pressed={annotating}
+            aria-label={annotating ? "Stop annotating" : "Annotate"}
+            onClick={() => onAnnotate?.(!annotating)}
+          />
+        </Tooltip>
       )}
-      {onOpenAsTab && (
+      <Tooltip label={nativeShare ? "Open or share" : "Open in browser"}>
         <Button
           variant="ghost"
           size="sm"
-          className="shrink-0"
-          onClick={onOpenAsTab}
-        >
-          Open as tab
-        </Button>
-      )}
-      {showMenu && (
-        <AssetMenu
-          sessionId={sessionId}
-          file={file}
-          refresh={refresh}
-          onClose={onClose}
+          icon={<IconArrowUpRight size={20} />}
+          xstyle={styles.noShrink}
+          aria-label={nativeShare ? "Open or share" : "Open in browser"}
+          {...(nativeShare
+            ? {
+                onClick: () =>
+                  void shareURL(rawUrl).catch((error) => {
+                    if (!nativeShareWasCancelled(error))
+                      toast("Could not share that link");
+                  }),
+              }
+            : { render: <a href={rawUrl} target="_blank" rel="noreferrer" /> })}
         />
-      )}
-      {onClose && (
-        <Button
-          variant="ghost"
-          size="sm"
-          aria-label="Close"
-          className="size-7 shrink-0 justify-center px-0"
-          onClick={onClose}
-        >
-          <IconX size={16} />
-        </Button>
-      )}
+      </Tooltip>
+      <AssetMenu sessionId={sessionId} file={file} refresh={refresh} />
     </div>
   );
 }
@@ -650,16 +651,17 @@ export function AssetPreview({
   file,
   onOpenNewSession,
   onBackdropClick,
-  className,
+  ref,
 }: {
   sessionId: string;
   file: SessionAssetFile;
+  /** The scrolling root, which an annotation layer reads and scrolls. */
+  ref?: Ref<HTMLDivElement>;
   /** A link inside an HTML asset that spells out a new session — the artifact
    *  can hand work back to the app it was written in. */
-  onOpenNewSession: (prefill: NewSessionPrefill) => void;
+  onOpenNewSession?: (prefill: NewSessionPrefill) => void;
   /** Dismiss an overlay when the letterboxed image canvas is clicked. */
   onBackdropClick?: () => void;
-  className?: string;
 }) {
   const kind = assetPreviewKind(file.path);
   const rawUrl = sessionAssetPreviewUrl(sessionId, file);
@@ -687,7 +689,7 @@ export function AssetPreview({
   }, [rawUrl, kind]);
 
   return (
-    <div className={cn("min-h-0 flex-1 overflow-auto", className)}>
+    <div ref={ref} {...stylex.props(styles.preview)}>
       {kind === "html" ? (
         // allow-same-origin so the page can fetch() sibling assets
         // (./data.json); the sandbox still blocks top navigation. The
@@ -706,12 +708,15 @@ export function AssetPreview({
                   ? clickEvent.target.closest("a")
                   : null;
               const prefill = link ? parseNewSessionLink(link.href) : null;
-              if (!prefill) return;
+              if (!prefill || !onOpenNewSession) return;
               clickEvent.preventDefault();
               onOpenNewSession(prefill);
             });
           }}
-          className="h-full w-full border-0 bg-white"
+          // Block, not the default inline: an inline frame sits on a text
+          // baseline and the descender gap below it makes the preview
+          // scroll by a few pixels.
+          {...stylex.props(styles.k718)}
         />
       ) : kind === "pdf" ? (
         // No sandbox: Chrome's built-in PDF viewer won't render in a
@@ -720,16 +725,12 @@ export function AssetPreview({
           key={rawUrl}
           title={file.path}
           src={rawUrl}
-          className="h-full w-full border-0"
+          {...stylex.props(styles.k727)}
         />
       ) : kind === "image" ? (
-        <div
-          className="flex h-full items-center justify-center overflow-auto p-3"
-          onClick={onBackdropClick}
-        >
-          <button
-            type="button"
-            className="flex max-h-full max-w-full cursor-zoom-in border-0 bg-transparent"
+        <div {...stylex.props(styles.imageStage)} onClick={onBackdropClick}>
+          <MediaButton
+            xstyle={[styles.zoom]}
             onClick={(event) => {
               event.stopPropagation();
               openLightbox(
@@ -747,49 +748,55 @@ export function AssetPreview({
             }}
             aria-label={`Zoom ${file.path}`}
           >
-            <img
-              src={rawUrl}
-              alt={file.path}
-              className="max-h-full max-w-full object-contain"
-            />
-          </button>
+            <img src={rawUrl} alt={file.path} {...stylex.props(styles.image)} />
+          </MediaButton>
         </div>
       ) : kind === "video" ? (
-        <video src={rawUrl} controls className="h-full w-full" />
+        // The player takes its own clicks; only the stage around it is
+        // backdrop.
+        <div
+          {...stylex.props(styles.imageStage)}
+          onClick={(event) => {
+            if (event.target === event.currentTarget) onBackdropClick?.();
+          }}
+        >
+          <StageVideo key={rawUrl} src={rawUrl} name={file.path} corners="lg" />
+        </div>
       ) : kind === "audio" ? (
-        <div className="p-4">
-          <audio src={rawUrl} controls className="w-full" />
+        <div {...stylex.props(styles.k763)}>
+          <audio src={rawUrl} controls {...stylex.props(styles.k764)} />
         </div>
       ) : kind === "markdown" ? (
         textFailed ? (
-          <div className="p-4 text-label text-faint">
-            Could not load this file.
-          </div>
+          <div {...stylex.props(styles.k768)}>Could not load this file.</div>
         ) : text === null ? (
-          <div className="p-4 text-label text-faint">Loading…</div>
+          <div {...stylex.props(styles.k772)}>Loading…</div>
         ) : (
-          <div className="min-h-full bg-raised px-6 py-10 sm:px-12 sm:py-14">
+          <div {...stylex.props(styles.k774)}>
             <MarkdownBody
-              className="markdown markdown-doc"
+              // `markdown-doc` is the hook its prose styles off
+              // (lib/markdown-classes.ts).
+              className={`markdown markdown-doc ${
+                stylex.props(markdownStyles.root, markdownStyles.doc).className
+              }`}
               html={renderMarkdown(text)}
+              wrapCode={false}
             />
           </div>
         )
       ) : kind === "text" ? (
         textFailed ? (
-          <div className="p-4 text-label text-faint">
-            Could not load this file.
-          </div>
+          <div {...stylex.props(styles.k784)}>Could not load this file.</div>
         ) : text === null ? (
-          <div className="p-4 text-label text-faint">Loading…</div>
+          <div {...stylex.props(styles.k788)}>Loading…</div>
         ) : (
-          <pre className="whitespace-pre-wrap break-words px-4 py-3 font-mono text-label leading-[1.5] text-fg">
+          <pre {...stylex.props(styles.k790)}>
             {text}
             {file.size > ASSET_TEXT_CAP ? "\n… (truncated preview)" : ""}
           </pre>
         )
       ) : (
-        <div className="flex h-full items-center justify-center text-label text-faint">
+        <div {...stylex.props(styles.k796)}>
           No inline preview for this file type. Use Download.
         </div>
       )}
@@ -812,6 +819,7 @@ export function AssetOverlay({
   onSelectPath,
   onOpenAsTab,
   onOpenNewSession,
+  finalFocus,
 }: {
   sessionId: string;
   path: string | null;
@@ -823,6 +831,8 @@ export function AssetOverlay({
   /** Promote the open file into the Assets tab (and dismiss). */
   onOpenAsTab?: (path: string) => void;
   onOpenNewSession: (prefill: NewSessionPrefill) => void;
+  /** Where focus lands on close (see ResponsiveDialog). */
+  finalFocus?: () => HTMLElement | null;
 }) {
   const isPhone = useIsPhone();
   // Survives `path` going null so the exit animation has something to show.
@@ -831,11 +841,14 @@ export function AssetOverlay({
   const [lastPath, setLastPath] = useState<string | null>(path);
   const [listedPath, setListedPath] = useState<string | null>(null);
   const [missingPath, setMissingPath] = useState<string | null>(null);
+  // The file being annotated: moving to another file leaves the mode.
+  const [annotatingPath, setAnnotatingPath] = useState<string | null>(null);
+  const previewRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (path) {
       setLastPath(path);
       setMissingPath(null);
-    }
+    } else setAnnotatingPath(null);
   }, [path]);
   useEffect(() => {
     if (!path) return;
@@ -897,6 +910,7 @@ export function AssetOverlay({
   const name = file.path.split("/").pop() || file.path;
   const kind = assetPreviewKind(file.path);
   const visual = kind === "image" || kind === "video";
+  const annotating = Boolean(path) && annotatingPath === file.path;
   const listed = files.some((candidate) => candidate.path === shown);
   const listedIndex = files.findIndex((candidate) => candidate.path === shown);
   const navigate = (direction: -1 | 1) => {
@@ -935,6 +949,8 @@ export function AssetOverlay({
       refresh={refresh}
       onClose={onClose}
       onOpenAsTab={onOpenAsTab ? () => onOpenAsTab(file.path) : undefined}
+      annotating={canAnnotateAsset(kind) ? annotating : undefined}
+      onAnnotate={(on) => setAnnotatingPath(on ? file.path : null)}
       phone={isPhone}
     />
   );
@@ -947,36 +963,27 @@ export function AssetOverlay({
       label={`Preview ${name}`}
       // Assets float directly on the scrim, like transcript media. Files
       // that need a page surface bring their own inside the stage below.
-      modalClassName="h-[min(820px,78vh)] w-[min(1120px,84vw)] max-w-none overflow-visible bg-transparent [box-shadow:none]!"
-      sheetClassName="top-0 h-[100dvh] max-h-none bg-black pt-[env(safe-area-inset-top,0px)] [border-radius:0]! [box-shadow:none]!"
-      backdropClassName="bg-black/85"
+      modalXstyle={styles.stageModal}
+      sheetXstyle={styles.stageSheet}
+      // The backdrop takes a class only, and its scrim colour is its own:
+      // the deeper scrim is a layer over it (75% over the shared 45% is the
+      // 85% the media scrim wants), so no property is set twice.
+      backdropClassName={stylex.props(styles.stageBackdrop).className}
       showPhoneGrabber={false}
+      finalFocus={finalFocus}
     >
-      <div
-        className={cn(
-          "flex min-h-0 flex-1 flex-col overflow-hidden",
-          isPhone && "bg-black",
-        )}
-      >
+      <div {...stylex.props(styles.k970, isPhone && styles.k970_1)}>
         {/* Desktop keeps the centered action bar above the asset. Phones put
 				    the same controls at the bottom, beside the caption and pager. */}
-        {!isPhone && (
-          <div className="flex min-h-10 shrink-0 items-center justify-center px-12 pb-2">
-            {actions}
-          </div>
-        )}
-        <div
-          className={cn(
-            "relative flex min-h-0 flex-1",
-            !visual && "m-3 overflow-hidden rounded-xl bg-surface text-fg",
-          )}
-        >
+        {!isPhone && <div {...stylex.props(styles.k978)}>{actions}</div>}
+        <div {...stylex.props(styles.k983, !visual && styles.k983_1)}>
           {missingPath === file.path ? (
-            <div className="flex min-h-0 flex-1 items-center justify-center px-6 text-center text-label text-white/60">
+            <div {...stylex.props(styles.k989)}>
               This file is no longer available.
             </div>
           ) : (
             <AssetPreview
+              ref={previewRef}
               sessionId={sessionId}
               file={file}
               onBackdropClick={onClose}
@@ -986,34 +993,42 @@ export function AssetOverlay({
               }}
             />
           )}
+          {annotating && (
+            <AssetAnnotationLayer
+              sessionId={sessionId}
+              path={file.path}
+              preview={previewRef}
+              onExit={() => setAnnotatingPath(null)}
+            />
+          )}
         </div>
         {isPhone && footer}
-        {isPhone && (
-          <div className="flex shrink-0 items-center justify-center px-5 pt-2 pb-4">
-            {actions}
-          </div>
-        )}
+        {isPhone && <div {...stylex.props(styles.k1015)}>{actions}</div>}
       </div>
       {!isPhone && footer}
+      {/* Every control on the media scrim is the overlay ghost: the
+          toolbar, the pager, the side arrows and Close. */}
       {isPhone ? (
-        <button
-          type="button"
+        <Button
+          variant="overlay"
+          size="xl"
+          icon={<IconX size={20} />}
           aria-label="Close"
-          className="absolute right-[calc(12px+env(safe-area-inset-right,0px))] top-[calc(12px+env(safe-area-inset-top,0px))] z-20 grid size-11 place-items-center rounded-full border-0 bg-white/15 text-white backdrop-blur-xl transition-[transform,background-color] active:scale-[0.96] hover:bg-white/20"
+          // A separate class: the button sets no position of its own.
+          className={stylex.props(styles.closePhone).className}
           onClick={onClose}
-        >
-          <IconX size={24} />
-        </button>
+        />
       ) : (
         <Tooltip label="Close">
-          <button
-            type="button"
+          <Button
+            variant="overlay"
+            size="xl"
+            icon={<IconX size={20} />}
             aria-label="Close"
-            className="absolute right-0 top-0 z-20 grid size-10 place-items-center rounded-full border-0 bg-white/15 text-white backdrop-blur-xl transition-[transform,background-color] active:scale-[0.96] hover:bg-white/20"
+            // A separate class: the button sets no position of its own.
+            className={stylex.props(styles.close).className}
             onClick={onClose}
-          >
-            <IconX size={20} />
-          </button>
+          />
         </Tooltip>
       )}
       {!isPhone && navigation && (
@@ -1028,3 +1043,377 @@ export function AssetOverlay({
     </ResponsiveDialog>
   );
 }
+
+const styles = stylex.create({
+  /** The full-size viewer: the asset floats on the scrim, with no panel. */
+  stageModal: {
+    height: assetView.stageHeight,
+    width: assetView.stageWidth,
+    maxWidth: "none",
+    overflow: "visible",
+    backgroundColor: color.transparent,
+    boxShadow: "none",
+  },
+  stageSheet: {
+    top: 0,
+    height: geometry.fullHeight,
+    maxHeight: "none",
+    backgroundColor: workspaceColor.mediaStage,
+    paddingTop: geometry.headerSafeTop,
+    borderTopLeftRadius: 0,
+    borderTopRightRadius: 0,
+    boxShadow: "none",
+  },
+  stageBackdrop: {
+    backgroundImage: `linear-gradient(${tint.black75}, ${tint.black75})`,
+  },
+  /** A pager dot: a small round hit area around the dot itself. */
+  pagerDot: {
+    flexShrink: 0,
+    borderRadius: radius.pill,
+  },
+  pagerDotBody: {
+    display: "flex",
+    cursor: "pointer",
+    padding: space.s4,
+    lineHeight: leading.none,
+  },
+  pagerInk: {
+    transitionProperty: "color",
+    transitionDuration: motion.micro,
+    transitionTimingFunction: motion.ease,
+  },
+  pagerInkOn: { color: color.onScrim },
+  pagerInkOff: {
+    color: {
+      default: tint.white35,
+      [stylex.when.ancestor(":hover", assetDotMarker)]: tint.white70,
+    },
+  },
+  /** The side arrows, beside the stage at its middle. */
+  side: {
+    position: "absolute",
+    top: "50%",
+    zIndex: layer.float,
+    translate: "0 -50%",
+  },
+  sidePreviousEdge: { right: "100%" },
+  sideNextEdge: { left: "100%" },
+  sidePrevious: { marginInlineEnd: space.s12 },
+  sideNext: { marginInlineStart: space.s12 },
+  noShrink: { flexShrink: 0 },
+  /** The tools row on the tab's own sheet. */
+  actions: {
+    display: "flex",
+    height: { default: controlHeight.lg, [media.phone]: "auto" },
+    flexShrink: 0,
+    alignItems: "center",
+    gap: space.s2,
+    borderBottomStyle: "solid",
+    borderBottomWidth: stroke.hairline,
+    borderColor: color.dividerSoft,
+    paddingInline: space.s6,
+    paddingBlock: { default: null, [media.phone]: space.s4 },
+  },
+  /** The name's file switcher. */
+  switcher: {
+    maxHeight: assetView.switcherMaxHeight,
+    maxWidth: assetView.switcherMaxWidth,
+    minWidth: assetView.switcherMinWidth,
+  },
+  preview: { minHeight: 0, flex: "1", overflow: "auto" },
+  /** The image's zoom target, shrinking to the canvas with the picture. */
+  zoom: { maxHeight: "100%", maxWidth: "100%" },
+  close: { position: "absolute", right: 0, top: 0, zIndex: layer.float },
+  closePhone: {
+    position: "absolute",
+    right: assetView.closeRightPhone,
+    top: assetView.closeTopPhone,
+    zIndex: layer.float,
+  },
+  k89: {
+    display: "flex",
+    minHeight: geometry.popupRow,
+    flexShrink: 0,
+    alignItems: "center",
+    justifyContent: "center",
+    gap: space.s4,
+  },
+  k105: {
+    display: "flex",
+    minWidth: controlHeight.xl,
+    alignItems: "center",
+    justifyContent: "center",
+    paddingInline: space.s4,
+  },
+  k131: {
+    paddingInline: space.s4,
+    fontSize: text.meta,
+    fontWeight: weight.regular,
+    color: tint.white60,
+    fontVariantNumeric: "tabular-nums",
+  },
+  k263: {
+    color: color.faint,
+  },
+  k275: {
+    color: color.faint,
+  },
+  k285: {
+    color: color.faint,
+  },
+  k362: {
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: space.s4,
+  },
+  k483: {
+    zIndex: layer.float,
+    display: "flex",
+    flexShrink: 0,
+    flexDirection: "column",
+    alignItems: "center",
+    gap: space.s4,
+    paddingInline: space.s12,
+    paddingBlock: space.s8,
+  },
+  k488: {
+    display: "flex",
+    maxWidth: "100%",
+    flexDirection: "column",
+    alignItems: "center",
+    gap: space.s2,
+    textAlign: "center",
+  },
+  k489: {
+    display: "flex",
+    maxWidth: "100%",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: space.s8,
+  },
+  k491: {
+    maxWidth: "100%",
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+    fontWeight: weight.medium,
+    color: color.onScrim,
+  },
+  k500: {
+    flexShrink: 0,
+    fontSize: text.meta,
+    fontWeight: weight.regular,
+    color: tint.white55,
+  },
+  k507: {
+    overflow: "hidden",
+    display: "-webkit-box",
+    WebkitBoxOrient: "vertical",
+    WebkitLineClamp: 2,
+    maxWidth: assetView.descriptionMaxWidth,
+    lineHeight: leading.snug,
+    color: tint.white75,
+  },
+  k516: {
+    display: "flex",
+    maxWidth: "100%",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: space.s8,
+  },
+  k566: {
+    display: "flex",
+    minWidth: 0,
+    flex: 1,
+    alignItems: "center",
+    gap: space.s4,
+  },
+  k589: {
+    minWidth: 0,
+    flex: 1,
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+  },
+  k600: {
+    flexShrink: 0,
+    paddingInline: space.s6,
+    fontSize: text.meta,
+    fontWeight: weight.regular,
+    color: color.faint,
+    fontVariantNumeric: "tabular-nums",
+  },
+  k718: {
+    display: "block",
+    height: "100%",
+    width: "100%",
+    borderStyle: "solid",
+    borderWidth: 0,
+    backgroundColor: color.onScrim,
+  },
+  k727: {
+    display: "block",
+    height: "100%",
+    width: "100%",
+    borderStyle: "solid",
+    borderWidth: 0,
+  },
+  imageStage: {
+    containerType: "size",
+    display: "flex",
+    height: "100%",
+    alignItems: "center",
+    justifyContent: "center",
+    overflow: "auto",
+    padding: space.s12,
+  },
+  image: {
+    display: "block",
+    maxHeight: assetView.imageMaxHeight,
+    maxWidth: assetView.imageMaxWidth,
+    objectFit: "contain",
+  },
+  k763: {
+    padding: space.s16,
+  },
+  k764: {
+    width: "100%",
+  },
+  k768: {
+    padding: space.s16,
+    fontSize: text.label,
+    color: color.faint,
+  },
+  k772: {
+    padding: space.s16,
+    fontSize: text.label,
+    color: color.faint,
+  },
+  k774: {
+    containerType: "inline-size",
+    minHeight: "100%",
+    backgroundColor: color.raised,
+    paddingInline: {
+      default: space.s24,
+      [workspaceMedia.smUp]: space.s48,
+    },
+    paddingBlock: {
+      default: space.s40,
+      [workspaceMedia.smUp]: space.s48,
+    },
+  },
+  k784: {
+    padding: space.s16,
+    fontSize: text.label,
+    color: color.faint,
+  },
+  k788: {
+    padding: space.s16,
+    fontSize: text.label,
+    color: color.faint,
+  },
+  k790: {
+    paddingInline: space.s16,
+    paddingBlock: space.s12,
+    fontFamily: font.mono,
+    fontSize: text.label,
+    lineHeight: leading.body,
+    overflowWrap: "break-word",
+    whiteSpace: "pre-wrap",
+    color: color.fg,
+  },
+  k796: {
+    display: "flex",
+    height: "100%",
+    alignItems: "center",
+    justifyContent: "center",
+    fontSize: text.label,
+    color: color.faint,
+  },
+  k970: {
+    display: "flex",
+    minHeight: 0,
+    flex: 1,
+    flexDirection: "column",
+    overflow: "hidden",
+  },
+  k978: {
+    display: "flex",
+    minHeight: controlHeight.xl,
+    flexShrink: 0,
+    alignItems: "center",
+    justifyContent: "center",
+    paddingInline: space.s48,
+    paddingBottom: space.s8,
+  },
+  k983: {
+    position: "relative",
+    display: "flex",
+    minHeight: 0,
+    flex: 1,
+  },
+  k989: {
+    display: "flex",
+    minHeight: 0,
+    flex: 1,
+    alignItems: "center",
+    justifyContent: "center",
+    paddingInline: space.s24,
+    textAlign: "center",
+    fontSize: text.label,
+    color: tint.white60,
+  },
+  k1015: {
+    display: "flex",
+    flexShrink: 0,
+    alignItems: "center",
+    justifyContent: "center",
+    paddingInline: space.s20,
+    paddingTop: space.s8,
+    paddingBottom: space.s16,
+  },
+  k491_1: {
+    fontSize: text.label,
+  },
+  k362_1: {
+    borderRadius: radius.pill,
+    ["cornerShape"]: "round",
+    backgroundColor: tint.white10,
+    padding: space.s4,
+    boxShadow: `0 0 0 ${stroke.hairline} ${tint.white10}`,
+    WebkitBackdropFilter: blur.xl,
+    backdropFilter: blur.xl,
+  },
+  k483_1: {
+    position: "absolute",
+    top: "100%",
+    right: 0,
+    left: 0,
+    marginTop: space.s8,
+  },
+  k507_1: {
+    fontSize: text.label,
+    fontWeight: weight.regular,
+  },
+  k970_1: {
+    backgroundColor: color.mask,
+  },
+  k983_1: {
+    margin: space.s12,
+    overflow: "hidden",
+    borderRadius: radius.xl,
+    backgroundColor: color.page,
+    color: color.fg,
+    ["cornerShape"]: corner.squircle,
+  },
+  k491_2: {
+    fontSize: text.label,
+    lineHeight: leading.label,
+  },
+  k507_2: {
+    fontSize: text.label,
+    lineHeight: leading.label,
+  },
+});

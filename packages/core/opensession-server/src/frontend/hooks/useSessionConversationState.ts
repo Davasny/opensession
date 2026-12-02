@@ -489,12 +489,10 @@ interface DraftContextState {
 export function useSessionDraftContext({
   session,
   workspaceSessions,
-  allSessions,
   draft,
 }: {
   session: UnifiedSession;
   workspaceSessions?: UnifiedSession[];
-  allSessions?: UnifiedSession[];
   draft: DraftContextState;
 }) {
   const setContextSessionsRef = useRef(draft.setContextSessions);
@@ -532,22 +530,8 @@ export function useSessionDraftContext({
   useEffect(() => {
     if (draft.sessionHidden) setQuote(null);
   }, [draft.sessionHidden]);
-  const [showAllContextSessions, setShowAllContextSessions] = useState(false);
-  const contextSessionOptions = useMemo(() => {
-    const siblings = session.workspaceId
-      ? (allSessions || []).filter(
-          (candidate) => candidate.workspaceId === session.workspaceId,
-        )
-      : workspaceSessions || [];
-    return siblings
-      .filter((candidate) => candidate.id !== session.id && candidate.ran)
-      .sort((a, b) =>
-        (b.lastActivity || "").localeCompare(a.lastActivity || ""),
-      );
-  }, [allSessions, workspaceSessions, session.id, session.workspaceId]);
   useEffect(() => {
     setContextSessionsRef.current([]);
-    setShowAllContextSessions(false);
   }, [session.id]);
   const deskOwner = session.desk ? session.startedBy || "" : "";
   const effectiveReview = (() => {
@@ -577,11 +561,6 @@ export function useSessionDraftContext({
   return {
     quote: { quote, setQuote, clearQuote },
     composerHasDraft,
-    context: {
-      showAllContextSessions,
-      setShowAllContextSessions,
-      contextSessionOptions,
-    },
     metadata: { deskOwner, effectiveReview },
   };
 }
@@ -854,11 +833,14 @@ export function useSessionHeaderActions({
       toast,
     });
   }
-  function commitRename() {
-    if (setters.renameDraft !== null) {
+  /** Commit the header's rename draft, or `title` from an editor that keeps
+   *  its own draft (the header title card). */
+  function commitRename(title?: string) {
+    const draft = title ?? setters.renameDraft;
+    if (draft !== null) {
       if (identity.session.workspaceId && onRenameWorkspace)
-        onRenameWorkspace(setters.renameDraft.trim());
-      else onRename?.(identity.session.id, setters.renameDraft.trim());
+        onRenameWorkspace(draft.trim());
+      else onRename?.(identity.session.id, draft.trim());
     }
     setters.setRenameDraft(null);
   }

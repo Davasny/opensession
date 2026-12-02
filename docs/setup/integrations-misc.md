@@ -1,4 +1,4 @@
-# Misc integrations: Stripe, WorkOS, observability, push, voice
+# Misc integrations: Stripe, ChartMogul, WorkOS, observability, push, voice
 
 ## Boot guards
 
@@ -162,6 +162,60 @@ Before turning it on:
 
 The flag is an operator attestation. Open Session does not check the key or
 Stripe's rules itself.
+
+## ChartMogul
+
+Library → ChartMogul shows the company's subscription revenue (MRR, ARR,
+customers, ARPA, churn, MRR movements and the latest customer activity) and
+has an Ask bar that starts a session about it. It is not a registry
+integration: there is no flag and no restart.
+
+- Connect it on the page itself by pasting a ChartMogul API key. A read-only
+  key is enough. The page checks the key against ChartMogul before keeping it.
+- The key is the instance's, stored as `CHARTMOGUL_API_KEY` in the env file
+  (`~/.opensession.env`), so everyone signed in sees the same page. The env
+  file is read again within seconds, so a key connected, changed or removed
+  on the page applies at once in every process.
+- Interactive sessions get read-only `opensession-chartmogul` tools
+  (`chartmogul_metrics`, `chartmogul_activities`, `chartmogul_customers`,
+  `chartmogul_customer`, `chartmogul_plans`) once a key exists. Automations do
+  not.
+- The summary is cached for five minutes and shared by everyone opening the
+  page. The page's ⋯ menu refreshes it.
+- `CHARTMOGUL_API_URL` points the client at a stand-in API for tests and demo
+  instances.
+
+## PostHog
+
+Library → PostHog shows how agents use an MCP server, from the
+`$mcp_tool_call` events that PostHog's MCP analytics SDK records: sessions,
+tool calls, error rates per tool, calls over time, and session journeys (the
+first four tools each session calls, where sessions end, and which end on a
+failed call). Pick a tool to see the journeys of the sessions that called it.
+An Ask bar starts a session with the page's numbers. Like ChartMogul, there
+is no flag and no restart.
+
+- Connect it on the page with a PostHog personal API key (read access to
+  Query and Project is enough), the project ID and the region. The page
+  checks both against PostHog before keeping them.
+- They are the instance's, stored as `POSTHOG_PERSONAL_API_KEY`,
+  `POSTHOG_PROJECT_ID` and `POSTHOG_API_HOST` in the env file, so everyone
+  signed in sees the same page.
+- For a self-hosted PostHog, set `POSTHOG_API_HOST` yourself; connecting on
+  the page keeps a host that is not PostHog Cloud's.
+- Summaries are cached for five minutes per range and tool, and shared.
+- Under the fixed cards, the dashboard carries charts anyone can add or
+  remove for everyone: four standard ones (sessions over time, clients,
+  slowest tools, errors by type) and charts teammates' sessions saved. The
+  Charts list under it holds the rest, each a click from the dashboard.
+  Saved charts live as one JSON file each in `mcp-analytics/charts/` under
+  the state directory, and the dashboard's order in
+  `mcp-analytics/dashboard.json`.
+- Interactive sessions get `opensession-mcp-analytics` once PostHog is
+  connected: `mcp_analytics_query` runs read-only HogQL, and
+  `mcp_analytics_save_chart` saves a line, bar or table chart to the page
+  after running it once. Chart queries bind `{event}`, `{since}` and
+  `{bucket}`, so they follow the page's range. Automations do not get it.
 
 ## WorkOS
 

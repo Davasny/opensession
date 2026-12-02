@@ -1,3 +1,4 @@
+import * as stylex from "@stylexjs/stylex";
 import {
   useCallback,
   useEffect,
@@ -9,36 +10,47 @@ import {
 import { HuddleDock } from "./components/huddle/HuddleDock";
 import { AppMobileHeader } from "./components/AppMobileHeader";
 import { AppSessionPane } from "./components/AppSessionPane";
+import { PanelTabDropPreview } from "./components/session/PanelTabDropPreview";
 import { AppShell } from "./components/AppShell";
 import { AppSidebar } from "./components/AppSidebar";
+import { PaneTopRow } from "./components/shell/PaneTopRow";
+import { SidebarReopen } from "./components/shell/SidebarReopen";
 import { ChipHoverCards } from "./components/ChipHoverCard";
 import { CommandMenuHost } from "./components/CommandMenuHost";
 import { DeferredSettings as Settings } from "./components/DeferredSettings";
 import {
   Analytics,
   Archived,
-  Automations,
+  ChartMogul,
+  McpAnalytics,
+  Meetings,
+  Roadmap,
+  LibraryHome,
   CatchUpDeck,
+  NeedsYouPage,
+  BoardPage,
   Databases,
   Feed,
   FirstMile,
-  Goals,
   Issues,
   Prs,
   Reports,
   Reviews,
-  Security,
   SupportInbox,
   SupportPreview,
   SupportTinder,
   Tasks,
   WorkspacePane,
 } from "./components/DeferredPanes";
-import { DeskOverlay } from "./components/DeskOverlay";
 import { SessionVoiceHost } from "./components/SessionVoiceHost";
 import { DesktopLinkToast } from "./components/DesktopLinkToast";
 import { refWebPanel } from "./components/FeedWebPane";
-import { IconDesk, IconSidebarLeft } from "./components/icons";
+import {
+  IconFolder,
+  IconMessages,
+  IconPlus,
+  IconSidebarLeft,
+} from "./components/icons";
 import { BlockExpandHost } from "./components/BlockExpandDialog";
 import { MediaLightboxHost } from "./components/MediaLightbox";
 import { NavigationProvider } from "./components/NavigationProvider";
@@ -48,22 +60,25 @@ import { RestartOverlay } from "./components/RestartOverlay";
 import { RunningCloseDialog } from "./components/RunningCloseDialog";
 import { SessionSplit } from "./components/SessionSplit";
 import { ShortcutCheatSheet } from "./components/ShortcutCheatSheet";
-import { UpdatePill } from "./components/UpdatePill";
+import { ToolPage } from "./components/ToolPage";
 import {
   UserGate,
   getCurrentUser,
   useCurrentUser,
+  useManagesOrganization,
 } from "./components/UserPicker";
 import { useActiveSession } from "./hooks/useActiveSession";
 import { useAppDocumentInteractions } from "./hooks/useAppDocumentInteractions";
 import { useAppGlobalHotkeys } from "./hooks/useAppGlobalHotkeys";
 import { useAppRegistries } from "./hooks/useAppRegistries";
 import { useAppRoute } from "./hooks/useAppRoute";
+import { useRouteBeneathSettings } from "./hooks/useRouteBeneathSettings";
 import { useAppShell } from "./hooks/useAppShell";
 import { useAppViewState } from "./hooks/useAppViewState";
 import { useGithubConnectionState } from "./hooks/useGithubConnectionState";
 import { useLargeTitleHandoff } from "./hooks/useLargeTitle";
 import { useNewSessionCreateStart } from "./hooks/useNewSessionCreateStart";
+import { pageAskCreate, type PageAskRequest } from "./lib/page-ask";
 import { useNewSessionPalette } from "./hooks/useNewSessionPalette";
 import { useNewTabMorphTimer } from "./hooks/useNewTabMorphTimer";
 import { useOnboarding } from "./hooks/useOnboarding";
@@ -80,23 +95,25 @@ import { useWorkspaces } from "./hooks/useWorkspaces";
 import { getActiveViewTab, saveActiveViewTab } from "./lib/active-view-tab";
 import { cachedRepos, resolveWorkspaceApi } from "./lib/api";
 import { buildAppCommandActions } from "./components/app-command-actions";
-import { isToolView, parseRoute, routePath, type Route } from "./lib/app-route";
+import {
+  parseRoute,
+  routePath,
+  isLibraryPageRoute,
+  routeDrawsTabStrip,
+  settingsRoute,
+  settingsSectionOf,
+  type Route,
+} from "./lib/app-route";
 import { useDeskShowNavigation } from "./hooks/useDeskShowNavigation";
 import {
-  APP_BODY,
-  DETAIL_TOPBAR,
-  DETAIL_TOPBAR_ACTIONS,
-  DETAIL_TOPBAR_TITLE,
-  DETAIL_TOPBAR_TITLE_TEXT,
-  LIST_COLUMN_VIEWS,
-  tabSplitDropPreviewClass,
-  TOPBAR_ACTION_VIEWS,
+  appContentStyles as styles,
+  appShellStyles as shell,
+  PAGE_VIEWS,
 } from "./lib/app-shell-classes";
 import { appTopbarTitle } from "./lib/app-topbar-title";
 import type { AppProps, PendingCreateDraft } from "./lib/app-types";
 import { dropStagingAttachments } from "./lib/attachments";
 import { NEW_SESSION_DRAFT_KEY, clearDraft, saveDraft } from "./lib/drafts";
-import { DESK_FAB, MOBILE_FAB } from "./lib/fab-classes";
 import { pickLandingSession } from "./lib/landing-session";
 import { receiveMention, receiveMentionsCleared } from "./lib/mentions";
 import { InboxPage } from "./components/notifications/InboxPage";
@@ -117,15 +134,14 @@ import {
   onPinsChanged,
   pin,
   receivePins,
+  stalePinKeys,
   unpin,
 } from "./lib/pins";
 import { resyncUserMap, resyncUserMaps } from "./lib/user-map";
-import { ARCHIVED_PAGE_COLUMN } from "./lib/archived-classes";
-import { PR_PAGE_COLUMN } from "./lib/pr-list-classes";
 import { NO_REPO } from "./lib/session-repo";
 import type { NewTabMorphOrigin } from "./lib/session-tabs-types";
-import { SIDEBAR_CHROME_BTN } from "./lib/sidebar-classes";
 import { useSidebarFilter } from "./lib/sidebar-filter";
+import { useListFilter } from "./hooks/useListFilter";
 import { ASK_BAND } from "./lib/sidebar-workspaces";
 import { saveTabSplit } from "./lib/split-tabs";
 import { getTabColors } from "./lib/tab-colors";
@@ -133,17 +149,18 @@ import { tabSplitPreviewStyle } from "./lib/tab-split-preview";
 import { effectiveTheme } from "./lib/theme";
 import type { UnifiedSession } from "./lib/types";
 import { getWorkspaceLastSession } from "./lib/workspace-last-session";
-import {
-  sessionlessWorkspacePanes,
-  viewTabKind,
-} from "./lib/workspace-pane-tabs";
+import { sessionlessWorkspacePanes } from "./lib/workspace-pane-tabs";
 import { Button } from "./ui/button";
-import { cn } from "./ui/cn";
+import { appBodyProps } from "./lib/app-body";
+import { sidebarStaysOpen } from "./lib/sidebar-stays-open";
 import { EmptyState, LoadingState } from "./ui/state";
+import { PageLoader } from "./ui/page-loader";
 import { ToastHost, toast } from "./ui/toast";
 import { PulseDot } from "./ui/status";
-import { Tooltip } from "./ui/tooltip";
-import { TopBar, TopBarActions, TopBarTitle } from "./ui/top-bar";
+import { TopBar, TopBarTitle } from "./ui/top-bar";
+import { ChannelsPage } from "./components/channels/ChannelsPage";
+import { channelsRoute } from "./lib/slack-conversations";
+import { useSupportTicketTitle } from "./lib/support-ticket-title";
 
 interface PendingInitialPrompt {
   content: string;
@@ -161,7 +178,7 @@ export function AppContent({
   // hydration happens later, and every Back entry point reads its latest value.
   const currentSessionRef = useRef<UnifiedSession | null>(null);
   const {
-    route,
+    route: urlRoute,
     getCurrentRoute,
     navigate,
     goBack: goBackRoute,
@@ -169,22 +186,27 @@ export function AppContent({
     leaveSettings,
     forceFirstMile,
     requireFirstMile,
-    openFirstMile,
     finishFirstMileNavigation,
     restoredSessionId,
     returnsToSession,
+    places,
     forgetLastSession,
+    forgetConversation,
     canonicalizePath,
   } = useAppRoute({ serviceWorker, currentUser: getCurrentUser });
+  // On desktop Settings opens as a modal over the page it came from, so the
+  // rest of the app keeps rendering that page.
+  const { route, settingsModal } = useRouteBeneathSettings(urlRoute);
   const goBack = () =>
     goBackRoute(currentSessionRef.current?.parentSessionId ?? undefined);
   const currentUser = useCurrentUser();
   const sidebarFilter = useSidebarFilter();
+  const listFilter = useListFilter(sidebarFilter, places.current);
   const liveSessionsQueryInput: SidebarSessionsQueryOptions = {
     user: currentUser,
-    person: sidebarFilter.person,
-    repo: sidebarFilter.repo,
-    autoCreated: sidebarFilter.autoCreated,
+    person: listFilter.person,
+    repo: listFilter.repo,
+    autoCreated: listFilter.autoCreated,
   };
   if (route.view === "session") {
     liveSessionsQueryInput.selectedSessionId = route.id;
@@ -238,23 +260,18 @@ export function AppContent({
   const {
     pane: { detailPaneRef, detailPaneEl, captureDetailPane },
     sidebar: {
-      sidebarCollapsed,
-      toggleSidebarCollapsed,
+      sidebarCollapsed: storedSidebarCollapsed,
+      toggleSidebarCollapsed: toggleStoredSidebar,
       sidebarWidth,
       sidebarColRef,
       startSidebarResize,
     },
-    desktopTopbar: {
-      topbarEl,
-      setTopbarEl,
-      topbarActionsEl,
-      setTopbarActionsEl,
-    },
+    desktopTopbar: { topbarEl, setTopbarEl },
     mobileTopbar: {
       appHeaderEl,
       setAppHeaderEl,
-      headerModelEl,
-      setHeaderModelEl,
+      headerStatusEl,
+      setHeaderStatusEl,
       headerRepoEl,
       setHeaderRepoEl,
       headerActionsEl,
@@ -348,29 +365,10 @@ export function AppContent({
     return unsub;
   }, []);
 
-  // Drop the pins made stale by archiving `justArchived`, mirroring the
-  // server's unpinArchivedSessions: each session's own id + alias ids, plus a
-  // `workspace:<id>` pin once none of that workspace's sessions are live anymore.
-  // The server already does this, but our pin cache is optimistic and never
-  // hears about that write — without this a later savePinsApi re-uploads the
-  // stale list and resurrects the archived pin as an unreachable ghost row.
+  // Drop the pins archiving `justArchived` made stale (see stalePinKeys).
   const dropStalePins = (justArchived: UnifiedSession[]) => {
-    if (!justArchived.length) return;
-    const archivedIds = new Set(justArchived.map((s) => s.id));
-    const all = sessionsRef.current;
-    const keys: string[] = [];
-    const workspaceIds = new Set<string>();
-    for (const s of justArchived) {
-      keys.push(s.id, ...(s.aliasIds || []));
-      if (s.workspaceId) workspaceIds.add(s.workspaceId);
-    }
-    for (const pid of workspaceIds) {
-      const hasLive = all.some(
-        (s) => s.workspaceId === pid && !s.archived && !archivedIds.has(s.id),
-      );
-      if (!hasLive) keys.push(`workspace:${pid}`);
-    }
-    setPins(unpin(keys));
+    if (justArchived.length)
+      setPins(unpin(stalePinKeys(justArchived, sessionsRef.current)));
   };
 
   const documentInteractions = useAppDocumentInteractions({
@@ -393,6 +391,13 @@ export function AppContent({
     setUnreadChats,
     openPrRef,
   } = documentInteractions;
+  // The stored choice, except where the sidebar stays open (Channels on
+  // desktop), which also takes the hide control away.
+  const sidebarLocked = sidebarStaysOpen(route, !isPhone);
+  const sidebarCollapsed = storedSidebarCollapsed && !sidebarLocked;
+  const toggleSidebarCollapsed = () => {
+    if (!sidebarLocked) toggleStoredSidebar();
+  };
 
   // The "new session" ⌘K palette. It's an overlay driven by its own state (not a
   // route), so it can open over any view; the <base>/new route still opens it
@@ -464,15 +469,10 @@ export function AppContent({
     setSessionComposerPrefills,
     addToSessionInput,
     commandMenuRef,
-    deskOverlay,
-    setDeskOverlay,
     shortcutsOpen,
     setShortcutsOpen,
     taskCount,
   } = appViewState;
-  // A Desk voice call outlives a minimised Desk; the trigger shows it is live.
-  const [deskCallActive, setDeskCallActive] = useState(false);
-  const deskCallShown = deskCallActive && !deskOverlay.open;
   const { closePalette, startNewSessionCreate } = useNewSessionCreateStart({
     getCurrentRoute,
     navigate,
@@ -489,6 +489,19 @@ export function AppContent({
     setPendingSessionId,
   });
 
+  // A page's Ask bar (ChartMogul): a new scratch session that opens at once,
+  // through the same optimistic path as a create from the palette.
+  const askFromPage = (ask: PageAskRequest) => {
+    const { message, draft } = pageAskCreate({
+      ...ask,
+      user: getCurrentUser(),
+    });
+    send(message);
+    startNewSessionCreate(draft);
+  };
+
+  // Needs you heads the sessions list; ⌘J and the command menu open it too.
+  const openNeedsYou = () => navigate({ view: "needsyou" });
   const copyLinkPathRef = useAppGlobalHotkeys({
     commandMenuRef,
     paletteOpenRef,
@@ -496,11 +509,11 @@ export function AppContent({
     closePalette,
     toggleSidebarCollapsed,
     showToast,
-    setDeskOverlay,
     setShortcutsOpen,
+    openNeedsYou,
   });
 
-  const { listedSession, currentSession } = useActiveSession({
+  const { listedSession, currentSession, splashUp } = useActiveSession({
     route,
     sessions,
     optimisticSession,
@@ -797,7 +810,6 @@ export function AppContent({
     subagentActive,
     paneViewTabs,
     openWsPanes,
-    selectViewTab,
     openReview,
     closeReviewTab,
     closeConversationTab,
@@ -807,6 +819,7 @@ export function AppContent({
     openFeedItemWorkspace,
     openTicketWorkspace,
     openReviewForSession,
+    openSessionChat,
   } = workspacePanes;
 
   useDeskShowNavigation({
@@ -815,8 +828,6 @@ export function AppContent({
     openReviewForSession,
     setActiveViewTabState,
     navigate,
-    isPhone,
-    setDeskOverlay,
   });
 
   const sessionTabs = useSessionTabs({
@@ -826,6 +837,7 @@ export function AppContent({
       getCurrentRoute,
       canonicalizePath,
       forgetLastSession,
+      forgetConversation,
       goBack,
     },
     source: {
@@ -859,6 +871,7 @@ export function AppContent({
     actions: {
       refreshWorkspaces,
       openPrefilledSession,
+      hidePalette,
       showToast,
       dropStalePins,
     },
@@ -899,9 +912,10 @@ export function AppContent({
     strip: {
       activeTabSplit,
       tabStripVisible,
-      deskFabPosition,
       toStoredSplit,
       focusedSide,
+      focusSide,
+      zoomedSide,
       activeIdFor,
       renderTabBar,
       tabOrderKey,
@@ -946,7 +960,17 @@ export function AppContent({
           (route.view === "workspace" &&
             routeWorkspace &&
             Boolean(routeWorkspace.branch || reviewFocusPr?.branch)))));
-  const tabStripShown = tabStripVisible && !focusedPhoneReview;
+  const tabStripShown = !focusedPhoneReview && tabStripVisible;
+  // Routes whose bar is the page's own name and controls rather than a
+  // session's or workspace's header (PaneTopRow's `pageRow`).
+  const plainTitleRow =
+    route.view !== "session" &&
+    // A workspace portals in the same header row a session does
+    // (WorkspacePane) rather than taking the plain title.
+    !(route.view === "workspace" && routeWorkspace) &&
+    // A page that heads itself (ui/page.tsx) needs no second row.
+    !PAGE_VIEWS.has(route.view) &&
+    Boolean(topbarTitle);
 
   // Whether the bar is holding that name yet. It stays quiet while the page
   // below heads itself with the same word, and picks the name up once that
@@ -954,7 +978,22 @@ export function AppContent({
   // (a workspace, or the New session dialog over whatever page was already
   // open) reads true from the start and is labelled as it always was.
   const titleHandedOver = useLargeTitleHandoff(topbarEl, topbarTitle);
-  const phoneTitleHandedOver = useLargeTitleHandoff(appHeaderEl, topbarTitle);
+  // A phone names an open ticket in its bar, where a desktop gives the
+  // ticket a heading of its own (SupportInbox).
+  const supportTicketTitle = useSupportTicketTitle();
+  // The queue's own large title hands "Support" to the bar once it has
+  // scrolled under it, the way an iOS list does.
+  const phoneTopbarTitle =
+    topbarTitle ||
+    (route.view === "plain"
+      ? route.threadId
+        ? supportTicketTitle
+        : "Support"
+      : "");
+  const phoneTitleHandedOver = useLargeTitleHandoff(
+    appHeaderEl,
+    phoneTopbarTitle,
+  );
 
   // The "toggle left sidebar" panel glyph — a framed rectangle with a divider
   // marking the collapsible left column. Reused by the brand-row collapse button
@@ -972,8 +1011,10 @@ export function AppContent({
     navigate({ view: "session", id });
   };
   const currentTheme = effectiveTheme();
+  const managesOrganization = useManagesOrganization();
   const commandActions = buildAppCommandActions({
     currentSession,
+    managesOrganization,
     currentTheme,
     copyLinkPath,
     isPhone,
@@ -981,15 +1022,16 @@ export function AppContent({
     openNextChat,
     restorableArchived,
     sidebarCollapsed,
+    sidebarLocked,
     navigate,
     openPalette,
     handleNewSession,
     closeSession,
     unarchiveSession,
     reopenLastArchived,
-    setDeskOverlay,
     toggleSidebarCollapsed,
     showToast,
+    openNeedsYou,
   });
   const openSession = (id: string, created?: UnifiedSession | null) => {
     // Opening a session means foregrounding its chat tab. Callers inside a
@@ -1096,6 +1138,7 @@ export function AppContent({
     focused: boolean,
     splitMode: boolean,
     requestedSurfaceId?: string,
+    sharesPane = false,
   ) => (
     <AppSessionPane
       surface={{
@@ -1103,6 +1146,7 @@ export function AppContent({
         socket,
         focused,
         splitMode,
+        sharesPane,
         requestedSurfaceId,
       }}
       pending={{
@@ -1122,7 +1166,7 @@ export function AppContent({
       portals={{
         topbarEl,
         headerActionsEl,
-        headerModelEl,
+        headerStatusEl,
         headerRepoEl,
         rightPanelEl,
       }}
@@ -1192,11 +1236,13 @@ export function AppContent({
     openPrs: () => navigate({ view: "prs" }),
     openIssues: () => navigate({ view: "issues" }),
     openFeed: () => navigate({ view: "feed" }),
-    openSettings: (section) => navigate({ view: "settings", section }),
+    openInbox: () => navigate({ view: "inbox" }),
+    openSettings: (section) => navigate(settingsRoute(section)),
     openTasks: () => navigate({ view: "tasks" }),
     openAutomation: (name) => navigate({ view: "automations", id: name }),
     openPrItem: openPrWorkspace,
-    openPlain: () => navigate({ view: "plain" }),
+    openPlain: (threadId) =>
+      navigate(threadId ? { view: "plain", threadId } : { view: "plain" }),
     openSupportTinder: () => navigate({ view: "supporttinder" }),
     openReports: (target) => navigate({ view: "reports", ...target }),
     openDatabases: (databaseId) =>
@@ -1204,11 +1250,23 @@ export function AppContent({
         databaseId ? { view: "databases", databaseId } : { view: "databases" },
       ),
     openAnalytics: () => navigate({ view: "analytics" }),
+    openChartMogul: () => navigate({ view: "chartmogul" }),
+    openMcpAnalytics: () => navigate({ view: "mcpanalytics" }),
+    openMeetings: (id) =>
+      navigate(id ? { view: "meetings", id } : { view: "meetings" }),
+    openRoadmap: (target) => navigate({ view: "roadmap", ...target }),
+    openLibrary: () => navigate({ view: "library" }),
     openArchived: () => navigate({ view: "archived" }),
     openCatchUp: () => navigate({ view: "catchup" }),
+    openNeedsYou,
+    openChannels: (id, thread) =>
+      navigate(
+        id && thread ? { view: "channels", id, thread } : channelsRoute(id),
+      ),
     openSession,
     openWorkspace,
     openSessionReview: openReviewForSession,
+    openSessionChat,
     openTicket: openTicketWorkspace,
     openFeedItem: openFeedItemWorkspace,
     openPr: (repo, branch) => navigate({ view: "pr", repo, branch }),
@@ -1237,15 +1295,19 @@ export function AppContent({
       <RestartOverlay connected={connected} addHandler={addHandler} />
       <MediaLightboxHost />
       <BlockExpandHost />
-      <ToastHost container={settingsActive ? null : detailPaneEl} />
+      <ToastHost
+        container={settingsActive || settingsModal ? null : detailPaneEl}
+      />
       <RunningCloseDialog {...runningCloseDialog} />
-      <div className="app">
+      {/* `app` is a hook: useAncestorFlag and palette-repaint find the
+          root by it. */}
+      <div className={`app ${stylex.props(styles.app).className ?? ""}`}>
         {!forceFirstMile && onboarding.state === "loading" ? (
-          <div className="flex h-[100dvh] items-center justify-center bg-bg">
+          <div {...stylex.props(styles.boot)}>
             <LoadingState>Preparing Open Session…</LoadingState>
           </div>
         ) : !forceFirstMile && onboarding.state === "failed" ? (
-          <div className="flex h-[100dvh] flex-col items-center justify-center gap-4 bg-bg px-6 text-center">
+          <div {...stylex.props(styles.boot, styles.bootFailed)}>
             <LoadingState>Couldn&rsquo;t check onboarding.</LoadingState>
             <Button onClick={() => void onboarding.refetch()}>Try again</Button>
           </div>
@@ -1265,79 +1327,46 @@ export function AppContent({
                 navigate={navigate}
                 goBack={goBack}
                 returnsToSession={returnsToSession}
-                topbarTitle={topbarTitle}
+                topbarTitle={phoneTopbarTitle}
                 phoneTitleHandedOver={phoneTitleHandedOver}
                 commandMenuRef={commandMenuRef}
-                deskCallActive={deskCallShown}
-                onOpenDesk={() =>
-                  setDeskOverlay({ open: true, origin: "bottom-right" })
-                }
+                appHeaderEl={appHeaderEl}
                 setAppHeaderEl={setAppHeaderEl}
                 setHeaderRepoEl={setHeaderRepoEl}
-                setHeaderModelEl={setHeaderModelEl}
+                setHeaderStatusEl={setHeaderStatusEl}
                 setHeaderActionsEl={setHeaderActionsEl}
               />
             )}
 
-            {settingsActive && (
+            {(settingsActive || settingsModal) && (
               <Settings
                 onBack={leaveSettings}
-                onOpenOnboarding={openFirstMile}
-                section={
-                  route.view === "settings"
-                    ? route.section
-                    : isToolView(route.view)
-                      ? route.view
-                      : undefined
-                }
+                section={settingsSectionOf(urlRoute)}
+                repo={urlRoute.view === "settings" ? urlRoute.repo : undefined}
                 onShowRoot={() => navigate({ view: "settings" })}
-                onSelect={(key) =>
-                  isToolView(key)
-                    ? navigate({ view: key })
-                    : navigate({ view: "settings", section: key })
+                onSelect={(key) => navigate(settingsRoute(key))}
+                onSelectRepo={(repo) =>
+                  navigate({ view: "settings", section: "repos", repo })
                 }
               >
-                {route.view === "automations" ? (
-                  <Automations
-                    onOpenSession={(id) => navigate({ view: "session", id })}
-                    selectedId={route.id}
-                    onSelect={(id) =>
-                      navigate({ view: "automations", id: id || undefined })
-                    }
-                  />
-                ) : route.view === "security" ? (
-                  <Security
-                    onOpenSession={(id) => navigate({ view: "session", id })}
-                  />
-                ) : route.view === "goals" ? (
-                  <Goals
-                    onOpenSession={(id) => navigate({ view: "session", id })}
-                    selectedId={route.id}
-                    onSelect={(id) =>
-                      navigate({ view: "goals", id: id || undefined })
-                    }
-                  />
-                ) : null}
+                <ToolPage route={urlRoute} navigate={navigate} />
               </Settings>
             )}
-            {/* On phones the app-body stays mounted beneath the Settings sheet
-				    (the sheet floats over the root list); on desktop Settings is a
-				    full page and replaces it. */}
+            {/* The app body stays mounted beneath Settings: under the sheet on
+				    phones, and under the modal on desktop, where it is inert. */}
             {(!settingsActive || isPhone) && (
               <div
-                className={cn(
-                  APP_BODY,
-                  /* `mobile-detail` / `mobile-root` and `sidebar-collapsed` stay as
-						   state hooks: the pane, the workspace shell and the session
-						   header all read them from an ancestor, and base.css hides the
-						   WCO nav pane by the same pair. */
-                  mobileDetail ? "mobile-detail" : "mobile-root",
-                  sidebarCollapsed && "sidebar-collapsed",
-                )}
+                inert={settingsModal || undefined}
+                {...appBodyProps({
+                  phone: isPhone,
+                  sidebarCollapsed,
+                  mobileDetail,
+                })}
               >
                 <AppSidebar
                   data={{
                     route,
+                    places,
                     sessions,
                     registeredRepoInfo,
                     sessionsError,
@@ -1356,9 +1385,7 @@ export function AppContent({
                     showToast,
                     panelIcon,
                     sidebarToggleKeys,
-                    footerAccessory: (
-                      <UpdatePill addHandler={addHandler} variant="footer" />
-                    ),
+                    addHandler,
                   }}
                   shell={{
                     sidebarCollapsed,
@@ -1388,81 +1415,55 @@ export function AppContent({
                   paneRef={captureDetailPane}
                   rightPanelRef={setRightPanelEl}
                   collapsedControls={
-                    // Floating re-open control, shown only while the desktop
-                    // sidebar is collapsed (CSS-gated). Mirrors the brand-row
-                    // toggle so the sidebar can always be brought back.
-                    <Tooltip
-                      label="Show sidebar"
-                      side="right"
-                      shortcut={["⌘", "B"]}
-                    >
-                      {/* `sidebar-reopen` stays as a hook: base.css exempts it from the
-    							    desktop shell's drag region and re-anchors it past the
-    							    traffic lights. `top` matches the open row's center,
-    							    accounting for its 1px bottom divider; `left` is the same 8px
-    							    anchor the open sidebar's brand row uses. */}
-                      <button
-                        className={cn(
-                          SIDEBAR_CHROME_BTN,
-                          "sidebar-reopen absolute top-[calc((var(--desktop-header-h)-35px)/2)] left-2 z-20 hidden size-[34px] p-0",
-                          sidebarCollapsed && "desktop:inline-flex",
-                        )}
-                        onClick={toggleSidebarCollapsed}
-                        aria-label="Show sidebar"
-                      >
-                        {panelIcon}
-                      </button>
-                    </Tooltip>
+                    <SidebarReopen
+                      shown={sidebarCollapsed}
+                      onToggle={toggleSidebarCollapsed}
+                    />
                   }
                 >
-                  {/* Session/workspace identity sits above the shared tab strip. */}
-                  <TopBar
-                    className={cn(
-                      DETAIL_TOPBAR,
-                      focusedPhoneReview && "phone:hidden",
-                    )}
-                    ref={setTopbarEl}
+                  <PaneTopRow
+                    strip={tabStripShown && renderTabBar(null)}
+                    stripPending={loading && routeDrawsTabStrip(route)}
+                    pageRow={plainTitleRow}
+                    sidebarCollapsed={sidebarCollapsed}
                   >
-                    {route.view !== "session" &&
-                      // A workspace portals in the same header row a session
-                      // does (WorkspacePane) rather than taking the plain title.
-                      !(route.view === "workspace" && routeWorkspace) &&
-                      topbarTitle && (
+                    <TopBar
+                      className="detail-topbar"
+                      xstyle={[
+                        shell.scrollEdge,
+                        shell.topbar,
+                        focusedPhoneReview && shell.topbarPhoneHidden,
+                      ]}
+                      ref={setTopbarEl}
+                    >
+                      {plainTitleRow && (
                         // Where you are, not the page's heading: these routes are
                         // pages, and a page keeps its name in its body. The bar picks
                         // that name up once it has scrolled out of sight, the way the
                         // chat header names the session. See hooks/useLargeTitle.ts.
                         <TopBarTitle
-                          className={cn(
-                            DETAIL_TOPBAR_TITLE,
-                            LIST_COLUMN_VIEWS.has(route.view) && PR_PAGE_COLUMN,
-                            route.view === "archived" && ARCHIVED_PAGE_COLUMN,
-                          )}
+                          className="wco-chrome"
+                          xstyle={shell.title}
                         >
                           <span
-                            className={DETAIL_TOPBAR_TITLE_TEXT}
+                            {...stylex.props(shell.titleText)}
                             data-shown={titleHandedOver || undefined}
                           >
                             {topbarTitle}
                           </span>
-                          {/* Filled by the page, if it has controls to put here. */}
-                          <TopBarActions
-                            className={cn(
-                              DETAIL_TOPBAR_ACTIONS,
-                              TOPBAR_ACTION_VIEWS.has(route.view) &&
-                                "ml-4 flex-1 pl-0",
-                            )}
-                            ref={setTopbarActionsEl}
-                          />
                         </TopBarTitle>
                       )}
-                  </TopBar>
-                  {!activeTabSplit && tabStripShown && (
-                    <div className="shrink-0">{renderTabBar(null)}</div>
-                  )}
+                    </TopBar>
+                  </PaneTopRow>
+                  <PanelTabDropPreview />
                   {splitDropSide && (
                     <div
-                      className={tabSplitDropPreviewClass(splitDropSide)}
+                      {...stylex.props(
+                        shell.dropPreview,
+                        splitDropSide === "left"
+                          ? shell.dropPreviewLeft
+                          : shell.dropPreviewRight,
+                      )}
                       // Once there IS a split, the preview outlines the column the
                       // tab would join at its real width — the even halves it
                       // defaults to are only right for the drop that creates one.
@@ -1522,7 +1523,13 @@ export function AppContent({
                         rightPanelEl={rightPanelEl}
                       />
                     ) : workspacesLoaded ? (
-                      <EmptyState>Workspace not found.</EmptyState>
+                      <EmptyState
+                        placement="page"
+                        icon={<IconFolder size={22} />}
+                        title="Workspace not found"
+                      >
+                        It may have been archived or deleted.
+                      </EmptyState>
                     ) : (
                       <LoadingState>Loading workspace…</LoadingState>
                     )
@@ -1546,9 +1553,6 @@ export function AppContent({
                           { view: "reports", automationId, reportId },
                           { replace: true },
                         )
-                      }
-                      onBack={() =>
-                        navigate({ view: "reports" }, { replace: true })
                       }
                       onOpenSession={(id) => navigate({ view: "session", id })}
                       onOpenSupport={(threadId) =>
@@ -1575,11 +1579,29 @@ export function AppContent({
                     />
                   ) : route.view === "analytics" ? (
                     <Analytics />
+                  ) : route.view === "library" ? (
+                    <LibraryHome navigate={navigate} />
+                  ) : route.view === "chartmogul" ? (
+                    <ChartMogul connected={connected} onAsk={askFromPage} />
+                  ) : route.view === "mcpanalytics" ? (
+                    <McpAnalytics connected={connected} onAsk={askFromPage} />
+                  ) : route.view === "meetings" ? (
+                    <Meetings noteId={route.id} navigate={navigate} />
+                  ) : route.view === "roadmap" ? (
+                    <Roadmap
+                      tab={route.tab ?? "plan"}
+                      selected={route.id}
+                      navigate={navigate}
+                      onAsk={askFromPage}
+                      addHandler={addHandler}
+                    />
+                  ) : !settingsActive && isLibraryPageRoute(route) ? (
+                    // The new layout: these are pages of the app, not Settings.
+                    <ToolPage route={route} navigate={navigate} pane />
                   ) : route.view === "feed" ? (
                     <Feed
                       sessions={sessions}
                       teamViewing={teamViewing}
-                      headerActionsEl={topbarActionsEl}
                       onSelect={(id) => navigate({ view: "session", id })}
                     />
                   ) : route.view === "tasks" ? (
@@ -1591,6 +1613,7 @@ export function AppContent({
                     <SupportInbox
                       threadId={route.threadId ?? null}
                       sessions={sessions}
+                      phoneActionsEl={headerActionsEl}
                       onSelectThread={(threadId) =>
                         navigate({ view: "plain", threadId })
                       }
@@ -1609,7 +1632,6 @@ export function AppContent({
                     <Issues
                       sessions={sessions}
                       onOpenSession={(id) => navigate({ view: "session", id })}
-                      topbarActionsEl={topbarActionsEl}
                     />
                   ) : route.view === "reviews" ? (
                     <Reviews
@@ -1632,12 +1654,29 @@ export function AppContent({
                       loaded={archivedLoaded}
                       onSelect={(s) => navigate({ view: "session", id: s.id })}
                       onChanged={refresh}
-                      topbarActionsEl={topbarActionsEl}
                     />
                   ) : route.view === "supporttinder" ? (
                     <SupportTinder
                       onExit={leaveDeck}
                       onOpenSession={(id) => navigate({ view: "session", id })}
+                    />
+                  ) : route.view === "channels" ? (
+                    <ChannelsPage route={route} navigate={navigate} />
+                  ) : route.view === "needsyou" ? (
+                    <NeedsYouPage
+                      sessions={sessions}
+                      send={send}
+                      connected={connected}
+                      onOpenSession={(id) => navigate({ view: "session", id })}
+                      onOpenBoard={() => navigate({ view: "board" })}
+                    />
+                  ) : route.view === "board" ? (
+                    <BoardPage
+                      sessions={sessions}
+                      send={send}
+                      connected={connected}
+                      onOpenSession={(id) => navigate({ view: "session", id })}
+                      onNewSession={() => openPalette()}
                     />
                   ) : route.view === "catchup" ? (
                     <CatchUpDeck
@@ -1656,18 +1695,8 @@ export function AppContent({
                         <SessionSplit
                           focusedSide={focusedSide}
                           ratio={activeTabSplit.ratio}
-                          onFocusSide={(side) => {
-                            const id = activeIdFor(side);
-                            if (!id) return;
-                            if (viewTabKind(id)) selectViewTab(id);
-                            else {
-                              setActiveViewTab(null);
-                              navigate(
-                                { view: "session", id },
-                                { replace: true },
-                              );
-                            }
-                          }}
+                          zoomedSide={zoomedSide}
+                          onFocusSide={focusSide}
                           onRatioChange={(ratio) =>
                             tabOrderKey &&
                             saveTabSplit(tabOrderKey, {
@@ -1690,6 +1719,7 @@ export function AppContent({
                                   focused,
                                   true,
                                   id ?? session.id,
+                                  !zoomedSide,
                                 )}
                               </>
                             );
@@ -1704,13 +1734,14 @@ export function AppContent({
                         )
                       )
                     ) : (
-                      <div className="flex flex-1 items-center justify-center">
+                      <div {...stylex.props(styles.column)}>
                         {(() => {
                           const isLoading =
                             loading || route.id === pendingSessionId;
                           if (sessionsError && !isLoading) {
                             return (
                               <EmptyState
+                                className={stylex.props(styles.fill).className}
                                 title="Couldn't load this session"
                                 action={
                                   <Button
@@ -1725,17 +1756,42 @@ export function AppContent({
                               </EmptyState>
                             );
                           }
+                          // Opening an existing session is the common wait
+                          // and it is short: a bare accent arc, centred in
+                          // the pane, says enough. While the launch logo is
+                          // still up it already says it, so nothing joins it.
+                          if (isLoading && route.id !== pendingSessionId) {
+                            if (splashUp) return null;
+                            return (
+                              <div
+                                role="status"
+                                aria-label="Loading session"
+                                {...stylex.props(styles.sessionLoading)}
+                              >
+                                <PageLoader
+                                  weight={3}
+                                  xstyle={styles.sessionLoader}
+                                />
+                              </div>
+                            );
+                          }
                           const title = !isLoading
                             ? "Session not found"
-                            : route.id === pendingSessionId
-                              ? pendingNewWorkspace
-                                ? "Starting a new workspace…"
-                                : "Starting a new session…"
-                              : "Loading session…";
+                            : pendingNewWorkspace
+                              ? "Starting a new workspace…"
+                              : "Starting a new session…";
                           return isLoading ? (
-                            <LoadingState>{title}</LoadingState>
+                            <LoadingState
+                              className={stylex.props(styles.fill).className}
+                            >
+                              {title}
+                            </LoadingState>
                           ) : (
-                            <EmptyState title={title}>
+                            <EmptyState
+                              placement="page"
+                              icon={<IconMessages size={22} />}
+                              title={title}
+                            >
                               It may have been deleted.
                             </EmptyState>
                           );
@@ -1754,7 +1810,9 @@ export function AppContent({
                       Check the connection to this server.
                     </EmptyState>
                   ) : productEmpty && githubConnectionState === "loading" ? (
-                    <LoadingState className="min-h-0 flex-1">
+                    <LoadingState
+                      className={stylex.props(styles.fillShrink).className}
+                    >
                       Checking GitHub…
                     </LoadingState>
                   ) : productEmpty ? (
@@ -1768,8 +1826,8 @@ export function AppContent({
 							   sidebar +): one instance at a time, and since both persist
 							   the same "new-session" draft, whatever was typed here is
 							   already in the one that opens. */
-                    <div className="flex min-h-0 flex-1 flex-col items-center justify-center overflow-y-auto px-5 py-8">
-                      <div className="flex w-full max-w-[680px] flex-col">
+                    <div {...stylex.props(styles.column, styles.inlinePalette)}>
+                      <div {...stylex.props(styles.inlinePaletteCard)}>
                         {!palette.open && (
                           <NewSession
                             inline
@@ -1823,7 +1881,6 @@ export function AppContent({
                           tab: "review",
                         });
                       }}
-                      topbarActionsEl={topbarActionsEl}
                     />
                   ) : null}
                 </AppShell>
@@ -1847,83 +1904,19 @@ export function AppContent({
             />
 
             {/* Mobile-only floating + on your root list page. */}
-            {!mobileDetail && !borrowedSidebar && (
-              <button
-                className={MOBILE_FAB}
+            {isPhone && !mobileDetail && !borrowedSidebar && (
+              <Button
+                variant="primary"
+                size="fab"
+                icon={<IconPlus size={24} aria-hidden="true" />}
+                className={stylex.props(styles.fab).className}
                 onClick={() => openPalette()}
                 aria-label="New session"
-              >
-                <svg
-                  width="26"
-                  height="26"
-                  viewBox="0 0 16 16"
-                  fill="none"
-                  aria-hidden="true"
-                >
-                  <path
-                    d="M8 2.5v11M2.5 8h11"
-                    stroke="currentColor"
-                    strokeWidth="1.8"
-                    strokeLinecap="round"
-                  />
-                </svg>
-              </button>
-            )}
-
-            {/* The Desk trigger — desktop: a quiet floating button in the
-				    bottom-right corner; phones: a second FAB beside the new-session +
-				    on the root page (see .desk-fab). ⌘J and the command palette still
-				    summon it too. */}
-            {(!isPhone || !mobileDetail) && (
-              <Tooltip
-                label={deskCallShown ? "Desk call in progress" : "Desk"}
-                side="left"
-                shortcut={["⌘", "J"]}
-              >
-                <button
-                  className={DESK_FAB}
-                  style={
-                    deskFabPosition
-                      ? {
-                          left: deskFabPosition.left,
-                          right: "auto",
-                          bottom: deskFabPosition.bottom,
-                        }
-                      : undefined
-                  }
-                  onClick={() =>
-                    setDeskOverlay({ open: true, origin: "bottom-right" })
-                  }
-                  aria-label={
-                    deskCallShown
-                      ? "Desk call in progress. Open the Desk"
-                      : "Open the Desk"
-                  }
-                >
-                  <IconDesk size={24} />
-                  {/* The call keeps running behind a minimised Desk; the dot
-                      says so until the call ends or Desk is back up. */}
-                  {deskCallShown && (
-                    <PulseDot className="absolute top-0 right-0 ring-2 ring-[var(--composer-surface)]" />
-                  )}
-                </button>
-              </Tooltip>
+              />
             )}
 
             <SessionVoiceHost
               onOpenSession={(id) => navigate({ view: "session", id })}
-            />
-
-            {/* ⌘J Desk overlay — standing concierge session. */}
-            <DeskOverlay
-              open={deskOverlay.open}
-              openOrigin={deskOverlay.origin}
-              onClose={() =>
-                setDeskOverlay((desk) => ({ ...desk, open: false }))
-              }
-              phone={isPhone}
-              onOpenSession={(id) => navigate({ view: "session", id })}
-              onCallActiveChange={setDeskCallActive}
             />
 
             {/* ⌘K command palette — actions, PRs, and sessions across every view. */}
@@ -1934,6 +1927,7 @@ export function AppContent({
               onSelectSession={(id) => navigate({ view: "session", id })}
               onSelectPr={(pr) => void openPrReview(pr)}
               onOpenWithMcp={(server) => openPalette(undefined, [server])}
+              onOpenConversation={(id) => navigate({ view: "channels", id })}
             />
 
             {/* New-session palette overlays every view. */}

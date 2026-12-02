@@ -1,6 +1,12 @@
 import React from "react";
 import { BRANDS, brandKey, brandLogo } from "../brand-logos";
-import { markTileClass, markTileShadow } from "../lib/mark-tile";
+import { MARK_TILE_LIFT, markTileClass } from "../lib/mark-tile";
+import * as stylex from "@stylexjs/stylex";
+import { shadow } from "../ui/tokens.stylex";
+
+const styles = stylex.create({
+  sheen: { backgroundImage: shadow.plateSheen },
+});
 
 /** Rounded brand square with the service's real logo (falls back to the first
  * letter on a neutral tile). Shared by the Connections page and the
@@ -8,7 +14,7 @@ import { markTileClass, markTileShadow } from "../lib/mark-tile";
  *
  * Shape, corner and lift come from lib/mark-tile, which the house glyph plates
  * in the library also draw. A grid mixing the two has to read as one family,
- * and it did not while each side rounded and lit itself. */
+ * and it did not while each side rounded-xs and lit itself. */
 export function IconTile({ name, size = 34 }: { name: string; size?: number }) {
   const key = name.toLowerCase();
   const canonicalKey = brandKey(key);
@@ -18,22 +24,21 @@ export function IconTile({ name, size = 34 }: { name: string; size?: number }) {
   const bg = brand?.bg;
   return (
     <span
-      // `plate-sheen` rather than a gradient of our own: a brand colour is not
+      // The plate sheen rather than a gradient of our own: a brand colour is not
       // ours to shade, so the tile takes the same top-light every other plate
       // in the app carries and nothing more. It paints through
       // `background-image`, so the fill below has to be `backgroundColor`: the
       // `background` shorthand would blank it.
-      className={`${markTileClass(size)} plate-sheen`}
+      className={`${markTileClass(size)} ${stylex.props(styles.sheen).className}`}
       style={{
         width: size,
         height: size,
         fontSize: size * 0.42,
         backgroundColor: bg || "var(--bg-active)",
         color: brand?.fg || (brand ? "#fff" : "var(--text-dim)"),
-        // Only a real brand earns the tinted lift. The letter fallback is a
-        // neutral chrome plate, and a glow under it would read as a colour it
-        // does not have.
-        boxShadow: bg ? markTileShadow(bg) : undefined,
+        // Only a real brand earns the lift. The letter fallback is a flat
+        // neutral chrome plate.
+        boxShadow: bg ? MARK_TILE_LIFT : undefined,
       }}
     >
       {logo ? (

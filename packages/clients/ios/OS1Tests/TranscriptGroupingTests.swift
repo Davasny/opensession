@@ -59,7 +59,7 @@ final class TranscriptGroupingTests: XCTestCase {
         ])
 
         let blocks = viewModel.displayBlocks
-        XCTAssertEqual(blocks.count, 3, "prompt, fold, answer — the footer needs timestamps")
+        XCTAssertEqual(blocks.count, 4, "prompt, fold, answer, footer")
         guard case .message(let prompt) = blocks[0] else {
             return XCTFail("first block should be the prompt")
         }
@@ -76,6 +76,11 @@ final class TranscriptGroupingTests: XCTestCase {
             return XCTFail("the final answer must escape the fold")
         }
         XCTAssertEqual(answer.id, "a2")
+
+        guard case .footer(let footer) = blocks[3] else {
+            return XCTFail("a turn with work keeps its footer row")
+        }
+        XCTAssertNil(footer.duration, "the fold above the answer already shows the time")
     }
 
     func testReplyToAMessageSentMidTurnEscapesTheFold() {
@@ -104,6 +109,32 @@ final class TranscriptGroupingTests: XCTestCase {
         XCTAssertEqual(ids, ["u1", "work", "u2", "a1", "work", "a3"])
     }
 
+    /// Text after a step is progress narration, not the answer to the
+    /// message, so the work below the message stays one fold.
+    func testTextAfterAStepFollowingAMidTurnMessageStaysFolded() {
+        append([
+            TranscriptEntry(id: "u1", type: "user", content: "fix it"),
+            toolUse("t1", name: "Bash", input: ["command": .string("cargo build")]),
+            TranscriptEntry(id: "u2", type: "user", content: "how long is left?"),
+            toolResult("t1", text: "ok"),
+            toolUse("t2", name: "Bash", input: ["command": .string("git fetch")]),
+            toolResult("t2", text: "ok"),
+            TranscriptEntry(id: "a1", type: "assistant", content: "Writing the web side now."),
+            toolUse("t3", name: "Bash", input: ["command": .string("bun run check")]),
+            toolResult("t3", text: "ok"),
+            TranscriptEntry(id: "a2", type: "assistant", content: "Fixed."),
+        ])
+
+        let ids: [String] = viewModel.displayBlocks.compactMap { block in
+            switch block {
+            case .message(let entry): entry.id
+            case .work: "work"
+            default: nil
+            }
+        }
+        XCTAssertEqual(ids, ["u1", "work", "u2", "work", "a2"])
+    }
+
     func testNarrationAfterAMessageSentBetweenTurnsStaysFolded() {
         append([
             TranscriptEntry(id: "u1", type: "user", content: "fix it"),
@@ -127,7 +158,7 @@ final class TranscriptGroupingTests: XCTestCase {
         XCTAssertEqual(ids, ["u1", "work", "a1", "u2", "work", "a3"])
     }
 
-    func testBackgroundWakeKeepsEarlierOutputVisible() {
+    func testABackgroundWakeContinuesTheSameMessage() {
         append([
             TranscriptEntry(id: "u1", type: "user", content: "ship it"),
             toolUse("t1", name: "Bash"),
@@ -150,11 +181,11 @@ final class TranscriptGroupingTests: XCTestCase {
             guard case .message(let entry) = block else { return nil }
             return entry.id
         }
-        XCTAssertEqual(messageIDs, ["u1", "status", "final"])
-        // The woken turn's work folds into the check-back row.
+        XCTAssertEqual(messageIDs, ["u1", "final"])
+        // The agent picked the task back up itself: one work row, one answer.
         XCTAssertEqual(
             viewModel.displayBlocks.map(\.id),
-            ["u1", "tool-t1", "status", "check-back:wake", "final"]
+            ["u1", "work:tool-t1", "final", "final:footer"]
         )
         XCTAssertFalse(viewModel.displayBlocks.contains { $0.id == "wake" })
     }
@@ -281,6 +312,84 @@ final class TranscriptGroupingTests: XCTestCase {
         }
         XCTAssertEqual(liveTurn.items.map(\.id), ["r1", "tool-t1", "r2"])
         XCTAssertEqual(durableTurn.items.map(\.id), liveTurn.items.map(\.id))
+    }
+
+    // MARK: - Thinking step and live status
+
+    func testThinkingStepExcerptIsTheLatestHeadingElseTheFirstPlainLine() {
+        XCTAssertEqual(
+            ThinkingStep.excerpt([
+                ReasoningSummaryDisplay("**Reading logs**\n\nThe tail is quiet."),
+                ReasoningSummaryDisplay("**Comparing `main` runs**"),
+            ]),
+            "Comparing main runs"
+        )
+        XCTAssertEqual(
+            ThinkingStep.excerpt([
+                ReasoningSummaryDisplay("\n- I should read **the config** first.\nThen run it."),
+            ]),
+            "I should read the config first."
+        )
+        XCTAssertEqual(ThinkingStep.excerpt([ReasoningSummaryDisplay("")]), "")
+    }
+
+    func testLiveTurnEndingOnReasoningIsAnOpenThoughtUntilNarrationFollows() {
+        let thinking = TranscriptEntry(
+            id: "r1", type: "assistant", content: "Weighing options.", isReasoning: true
+        )
+        let entries = [
+            TranscriptEntry(id: "u1", type: "user", content: "check it"),
+            toolUse("t0", name: "Bash"),
+            thinking,
+        ]
+        let items = TranscriptGrouping.displayItems(from: entries)
+        let live = TranscriptGrouping.blocks(
+            from: items, live: true, worktreeDir: nil, thinkingMessages: .all
+        )
+        guard case .work(let turn) = live.last else {
+            return XCTFail("expected the live work turn last")
+        }
+        XCTAssertEqual(ThinkingStep.activeReasoningId(in: turn.items, isLive: true), "r1")
+        XCTAssertNil(ThinkingStep.activeReasoningId(in: turn.items, isLive: false))
+        XCTAssertTrue(ThinkingStep.endsOnActiveThought(live))
+        // A tool call after the thought does not end it.
+        guard let call = turn.items.first(where: {
+            if case .tool = $0 { return true }
+            return false
+        }) else {
+            return XCTFail("expected the turn's tool call")
+        }
+        XCTAssertEqual(
+            ThinkingStep.activeReasoningId(in: turn.items + [call], isLive: true),
+            "r1"
+        )
+        // Streamed prose means the model moved on to writing; a streamed
+        // heading is still thinking.
+        XCTAssertFalse(ThinkingStep.endsOnActiveThought(live, liveText: "Here is"))
+        XCTAssertTrue(ThinkingStep.endsOnActiveThought(live, liveText: "**Checking"))
+
+        let narrated = TranscriptGrouping.blocks(
+            from: TranscriptGrouping.displayItems(
+                from: entries + [
+                    toolUse("t2", name: "Bash"),
+                    TranscriptEntry(id: "a1", type: "assistant", content: "Running tests."),
+                    toolUse("t3", name: "Bash"),
+                ]
+            ),
+            live: true, worktreeDir: nil, thinkingMessages: .all
+        )
+        XCTAssertFalse(ThinkingStep.endsOnActiveThought(narrated))
+    }
+
+    func testLiveElapsedCountsFromZeroAndPadsPastAMinute() {
+        XCTAssertEqual(LiveElapsed.label(0), "0s")
+        XCTAssertEqual(LiveElapsed.label(-3), "0s")
+        XCTAssertEqual(LiveElapsed.label(9.9), "9s")
+        XCTAssertEqual(LiveElapsed.label(59.99), "59s")
+        XCTAssertEqual(LiveElapsed.label(65), "1m 05s")
+        XCTAssertEqual(LiveElapsed.label(15 * 60), "15m 00s")
+        XCTAssertEqual(LiveElapsed.label(3600 + 2 * 60 + 7), "1h 02m")
+        XCTAssertEqual(LiveElapsed.label(.infinity), "0s")
     }
 
     func testThinkingMessagePreferenceKeepsOnlyTheLatestByDefault() {
@@ -429,6 +538,30 @@ final class TranscriptGroupingTests: XCTestCase {
         }.allSatisfy(\.hasFeaturedMedia))
     }
 
+    func testFoldKeepsMediaFeaturedInNarration() {
+        var narration = TranscriptEntry(
+            id: "a1", type: "assistant", content: "Here are the screenshots."
+        )
+        narration.images = ["/media?path=mentioned.png", "/media?path=after.png"]
+        narration.featuredMedia = ["/media?path=after.png"]
+
+        append([
+            TranscriptEntry(id: "u1", type: "user", content: "show me the screenshots"),
+            toolUse("t1", name: "Bash"),
+            toolResult("t1", text: "ok"),
+            narration,
+            toolUse("t2", name: "Bash"),
+            toolResult("t2", text: "ok"),
+            TranscriptEntry(id: "a2", type: "assistant", content: "Done."),
+        ])
+
+        guard case .work(let turn) = viewModel.displayBlocks[1] else {
+            return XCTFail("the work should fold")
+        }
+        XCTAssertEqual(turn.featuredMedia.images, ["/media?path=after.png"])
+        XCTAssertTrue(turn.featuredMedia.videos.isEmpty)
+    }
+
     func testOnlyFinalErrorNoticeOffersFailureContinuation() {
         let errorNotice = EntryNotice(
             kind: "system", title: "Run failed", tone: "error",
@@ -557,7 +690,7 @@ final class TranscriptGroupingTests: XCTestCase {
         guard let turn = workTurns().first else { return XCTFail("expected a fold") }
         XCTAssertTrue(turn.isLive, "the turn still running its call reads Working")
         XCTAssertTrue(turn.defaultExpanded(preference: .standard))
-        XCTAssertEqual(turn.livePreview, "Bash: cargo test --release zz_timing")
+        XCTAssertEqual(turn.livePreview, "Running a command")
         guard case .tool(let call) = turn.items.last else { return XCTFail("expected the call") }
         XCTAssertTrue(call.isPending, "the step keeps its spinner")
     }
@@ -617,9 +750,9 @@ final class TranscriptGroupingTests: XCTestCase {
         }
         XCTAssertFalse(turn.hasNarration)
         XCTAssertFalse(turn.defaultExpanded(preference: .standard))
-        XCTAssertTrue(
+        XCTAssertFalse(
             turn.rendersToolCallsInPlace(preference: .standard),
-            "opening the only summary must reveal calls without another step row"
+            "a tool-only fold opens to the same closed group as a narrated one"
         )
         XCTAssertEqual(turn.lineStats, ToolLineStats(additions: 2, deletions: 1))
     }
@@ -1324,7 +1457,14 @@ final class TranscriptGroupingTests: XCTestCase {
         }
     }
 
-    func testAWaitFoldsTheWorkItWokeAndKeepsItsAnswer() {
+    private func workFolds(in blocks: [TranscriptBlock]) -> [ReviewLoop] {
+        blocks.compactMap { block in
+            if case .reviewLoop(let loop) = block, loop.kind == .work { return loop }
+            return nil
+        }
+    }
+
+    func testAWaitContinuesTheSameMessage() {
         append([
             TranscriptEntry(id: "u1", type: "user", content: "Merge main"),
             TranscriptEntry(id: "a1", type: "assistant", content: "Pushed; waiting on CI."),
@@ -1335,16 +1475,13 @@ final class TranscriptGroupingTests: XCTestCase {
         ])
 
         let blocks = viewModel.displayBlocks
-        XCTAssertEqual(blocks.map(\.id), ["u1", "a1", "check-back:w1", "a2"])
-        let loop = checkBacks(in: blocks).first
-        XCTAssertEqual(loop?.rounds, 1)
-        XCTAssertEqual(loop?.detail, "once")
-        XCTAssertEqual(loop?.blocks.flatMap(\.entryIds), ["w1", "t1", "tr-t1"])
-        XCTAssertNil(loop?.prNumber)
-        XCTAssertNil(loop?.result)
+        XCTAssertEqual(blocks.map(\.id), ["u1", "work:a1", "a2", "a2:footer"])
+        XCTAssertTrue(checkBacks(in: blocks).isEmpty)
+        let fold = workFolds(in: blocks).first
+        XCTAssertEqual(fold?.blocks.flatMap(\.entryIds), ["a1", "w1", "t1", "tr-t1"])
     }
 
-    func testAScheduledPromptOpensACheckBack() {
+    func testAScheduledPromptContinuesTheSameMessage() {
         append([
             TranscriptEntry(id: "a0", type: "assistant", content: "Scheduled a look in 10 minutes."),
             scheduledPrompt("s1"),
@@ -1353,15 +1490,15 @@ final class TranscriptGroupingTests: XCTestCase {
         ])
 
         let blocks = viewModel.displayBlocks
-        XCTAssertEqual(blocks.map(\.id), ["a0", "check-back:s1", "a1"])
+        XCTAssertEqual(blocks.map(\.id), ["work:a0", "a1", "a1:footer"])
         XCTAssertEqual(
-            checkBacks(in: blocks).first?.blocks.flatMap(\.entryIds),
-            ["s1", "t1"],
+            workFolds(in: blocks).first?.blocks.flatMap(\.entryIds),
+            ["a0", "s1", "t1"],
             "the scheduled notice stays inside the fold, readable once opened"
         )
     }
 
-    func testRepeatedCheckBacksFoldIntoOneRowWithTheLastReportOutside() {
+    func testRepeatedCheckBacksFoldIntoOneMessageWithTheLastReportOutside() {
         append([
             TranscriptEntry(id: "u1", type: "user", content: "Merge main"),
             TranscriptEntry(id: "a0", type: "assistant", content: "Pushed; waiting on CI."),
@@ -1377,12 +1514,12 @@ final class TranscriptGroupingTests: XCTestCase {
         ])
 
         let blocks = viewModel.displayBlocks
-        XCTAssertEqual(blocks.map(\.id), ["u1", "a0", "check-back:w1", "a3"])
-        let loop = checkBacks(in: blocks).first
-        XCTAssertEqual(loop?.rounds, 3)
-        XCTAssertEqual(loop?.detail, "3 times")
-        let folded = loop?.blocks.flatMap(\.entryIds) ?? []
-        XCTAssertTrue(folded.contains("a1") && folded.contains("a2"), "interim answers fold in")
+        XCTAssertEqual(blocks.map(\.id), ["u1", "work:a0", "a3", "a3:footer"])
+        let folded = workFolds(in: blocks).first?.blocks.flatMap(\.entryIds) ?? []
+        XCTAssertTrue(
+            folded.contains("a0") && folded.contains("a1") && folded.contains("a2"),
+            "interim answers fold in"
+        )
         XCTAssertFalse(folded.contains("a3"), "the last answer is the report")
     }
 
@@ -1404,11 +1541,10 @@ final class TranscriptGroupingTests: XCTestCase {
         let blocks = viewModel.displayBlocks
         XCTAssertEqual(
             blocks.map(\.id),
-            ["u1", "a0", "check-back:w1", "a1", "u2", "check-back:w2", "a3"],
+            ["u1", "work:a0", "a1", "a1:footer", "u2", "work:w2", "a3"],
             "the second fold takes in the later wake, so its last answer reports"
         )
-        XCTAssertEqual(checkBacks(in: blocks).map(\.rounds), [1, 2])
-        XCTAssertTrue(checkBacks(in: blocks)[1].blocks.flatMap(\.entryIds).contains("a2"))
+        XCTAssertTrue(workFolds(in: blocks)[1].blocks.flatMap(\.entryIds).contains("a2"))
     }
 
     func testALoneWaitBoundaryNeverRendersAndANoteStaysOutside() {
@@ -1465,10 +1601,10 @@ final class TranscriptGroupingTests: XCTestCase {
         XCTAssertEqual(viewModel.displayBlocks.last?.id, "a1", "the live answer stays visible")
         XCTAssertEqual(loop?.isLive, true)
 
+        // Settled, the task reads as one message: its work above its answer.
         viewModel.handle(.sessionStatus(sessionId: "bks-1", isRunning: false))
-        loop = checkBacks(in: viewModel.displayBlocks).first
-        XCTAssertEqual(loop?.isLive, false)
-        XCTAssertEqual(loop?.detail, "once")
+        XCTAssertEqual(viewModel.displayBlocks.map(\.id), ["u1", "work:a0", "a1", "a1:footer"])
+        XCTAssertTrue(checkBacks(in: viewModel.displayBlocks).isEmpty)
     }
 
     func testAWaitInsideAReviewLoopStaysInTheLoop() {
@@ -1487,7 +1623,7 @@ final class TranscriptGroupingTests: XCTestCase {
         XCTAssertTrue(checkBacks(in: blocks).isEmpty)
     }
 
-    func testReasoningPreferenceStillAppliesInsideACheckBack() {
+    func testReasoningPreferenceStillAppliesInsideACheckedBackTask() {
         append([
             TranscriptEntry(id: "a0", type: "assistant", content: "Waiting."),
             wake("w1"),
@@ -1498,7 +1634,7 @@ final class TranscriptGroupingTests: XCTestCase {
             TranscriptEntry(id: "a1", type: "assistant", content: "Green."),
         ])
 
-        let folded = checkBacks(in: viewModel.displayBlocks).first?.blocks.flatMap(\.entryIds) ?? []
+        let folded = workFolds(in: viewModel.displayBlocks).first?.blocks.flatMap(\.entryIds) ?? []
         XCTAssertFalse(folded.contains("r1"), "only the latest reasoning stays by default")
         XCTAssertTrue(folded.contains("r2"))
     }

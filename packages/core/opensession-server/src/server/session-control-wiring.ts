@@ -28,7 +28,10 @@ import {
   providerFor,
   resolveModel,
 } from "./models";
-import { configuredInteractiveDefaultModel } from "./model-catalog";
+import {
+  configuredInteractiveDefaultModel,
+  configuredModelProviders,
+} from "./model-catalog";
 import {
   deliveryQueueState,
   durableQueueItem,
@@ -79,6 +82,7 @@ import {
   requestedSpeed,
 } from "./session-cache";
 import { nameKnownSessionReferencesForTitle } from "./session-reference-title";
+import { slackTitleSource } from "./slack-origin-title";
 import { validateSessionReparent } from "./session-parenting";
 import {
   getSessionControl,
@@ -105,6 +109,7 @@ import { mergedSessionTranscriptAsync } from "./sessions";
 import { rebuildIndex } from "./slack-links";
 import { handleSlashCommand } from "./slash-commands";
 import { type UnifiedSession } from "./types";
+import { askChildReadsParentCheckout } from "./ask-child-checkout";
 import {
   type Workspace,
   getWorkspace,
@@ -722,7 +727,7 @@ registerSessionControl({
       runner: runnerInput,
       automationDescendantPolicy,
       workspaceId,
-      isolatedWorktree,
+      isolatedWorktree: isolatedWorktreeInput,
       parentSessionId,
       spawnDepth,
       agentStarted,
@@ -812,7 +817,9 @@ registerSessionControl({
     const model = fork
       ? fork.source.model
       : (modelInput ? resolveModel(String(modelInput))?.id : undefined) ||
-        configuredInteractiveDefaultModel();
+        configuredInteractiveDefaultModel(
+          configuredModelProviders(user, createdByLogin),
+        );
     // Same validation as the web palette's create_session: unknown efforts
     // are dropped rather than persisted; images arrive as data URLs. Forks
     // inherit the source's effort/fast-mode/account pin, like the web path.
@@ -832,6 +839,24 @@ registerSessionControl({
       : pstackModeInput === true;
     const images = await parseImageDataUrls(imageUrls);
     const parentSession = parentSessionId ? findSession(parentSessionId) : null;
+    // A session started by an Ask child that reads its parent's checkout (a
+    // request_review reviewer) never joins that checkout: it gets its own.
+    // Check the invoking session as well as the report-back parent, since a
+    // reviewer may name the author it reviews as the new session's parent.
+    const reviewerStarted = [
+      parentSession,
+      invokingSessionId ? findSession(invokingSessionId) : null,
+    ].some((session) =>
+      askChildReadsParentCheckout(
+        session,
+        session?.parentSessionId ? findSession(session.parentSessionId) : null,
+      ),
+    );
+    if (reviewerStarted && fork && fork.source.mode === "code")
+      throw new Error(
+        "A reviewer cannot fork a Code session: it would share the checkout under review",
+      );
+    const isolatedWorktree = isolatedWorktreeInput === true || reviewerStarted;
     // Pinned provider account: validated exactly like the web palette
     // (mismatched/unknown/foreign ids drop to the pool). A session created
     // from a fixed-subscription session (fork, child, or a standalone create
@@ -1084,6 +1109,10 @@ registerSessionControl({
         }
         const worktrees = await listWorktrees(repo.id);
         wtPath = worktrees.find((w) => w.branch === sessionBranch)?.path || "";
+        if (wtPath && reviewerStarted)
+          throw new Error(
+            `Branch ${sessionBranch} already has a checkout; a session a reviewer starts needs a new branch`,
+          );
         // `isolated` only says anything on a shared-checkout repo, where it
         // is the difference between this session getting a tree of its own
         // and joining every other session in the live main checkout.
@@ -1139,7 +1168,8 @@ registerSessionControl({
       parentSession?.createdBy ||
       personaName();
     const sessionCreatedAt = new Date().toISOString();
-    const namedPrompt = await nameKnownSessionReferencesForTitle(prompt);
+    const titleSource = slackTitleSource(prompt, slackOrigin?.cardTitle);
+    const namedPrompt = await nameKnownSessionReferencesForTitle(titleSource);
     const title =
       namedPrompt.trim().split("\n")[0].slice(0, 80) ||
       (Array.isArray(rawFiles) && rawFiles.length
@@ -1348,7 +1378,7 @@ ${createMentionsNote}`;
     const computedSpec: ResolvedCreate = {
       id: bksId,
       title,
-      titlePrompt: prompt,
+      titlePrompt: titleSource,
       displayPrompt: prompt,
       openingPrompt,
       user,

@@ -1,15 +1,33 @@
 import type { SessionSpeed } from "@tellahq/opensession-protocol/session";
 import { AnimatePresence, motion } from "motion/react";
 import type { ModelOption, ProviderAccountOption } from "../../lib/api";
-import {
-  composerToolbarPill,
-  composerToolbarSelect,
-} from "../../lib/composer-classes";
-import { palettePill } from "../../lib/palette-classes";
+import * as stylex from "@stylexjs/stylex";
+import { paletteStyles } from "../../lib/palette-classes";
 import type { SessionUsage } from "../../lib/types";
-import { cn } from "../../ui/cn";
+import { media, space } from "../../ui/tokens.stylex";
 import { composerChipMotion } from "../../ui/motion";
 import { ModelEffortSelect } from "../ModelEffortSelect";
+
+const styles = stylex.create({
+  /** The one flexible item in the row, and the wrapper it has to be granted to:
+   *  the model pill sits inside a Motion layout box, and pinning the shrink on
+   *  the pill itself left the WRAPPER rigid: the row stayed wider than the
+   *  composer and pushed the send button off its right edge on phones. It
+   *  follows the "+" in source order, on every width. */
+  select: { display: "inline-flex", minWidth: 0, flexShrink: 1 },
+  /** The pill's toolbar-only metrics: it may shrink to a 32px stub here (the
+   *  new-session footer lets it go to 0 instead), and phones tighten its
+   *  padding. No width cap: the toolbar pins every other child at
+   *  flex-shrink 0, so the pill already gives way exactly when the row would
+   *  otherwise clip the send. A fixed cap on top of that truncated the model
+   *  name while the row still had room to spare. */
+  toolbarPill: {
+    flexShrink: 1,
+    minWidth: space.s32,
+    maxWidth: "none",
+    paddingInline: { default: space.s12, [media.phone]: space.s8 },
+  },
+});
 
 interface ModelRowProps {
   minimized: boolean;
@@ -70,8 +88,13 @@ export function ModelRow({
         <motion.div
           key="model-effort"
           layout="position"
+          // Measured only when the pill morphs, like its siblings in the
+          // toolbar. Measured every render, it slid in from its old spot
+          // whenever the composer moved for another reason (the side panel
+          // or sidebar closing), crossing the + on the way.
+          layoutDependency={minimized}
           {...composerChipMotion}
-          className={composerToolbarSelect}
+          {...stylex.props(styles.select)}
         >
           <ModelEffortSelect
             selection={{
@@ -90,7 +113,7 @@ export function ModelRow({
               usage,
             }}
             appearance={{
-              className: cn(palettePill, composerToolbarPill),
+              xstyle: [paletteStyles.pill, styles.toolbarPill],
               // The pill is where the effort chords are worth naming: they
               // step what it displays. Appended to the native title the
               // trigger already carries, so a reader who hovers the thing

@@ -56,6 +56,7 @@ import { createWalkthroughMcpServer } from "../agents/slack/walkthrough-tools";
 import { createWorkflowsMcpServer } from "../agents/slack/workflow-tools";
 import { createAuditMcpServer } from "./audit-mcp";
 import { createHealthMcpServer } from "./health-mcp";
+import { createUsageMcpServer } from "./usage-mcp";
 import { createRunnersMcpServer } from "./runners-mcp";
 import { createLocalFoldersMcpServer } from "./local-folders-mcp";
 import { createScheduleMcpServer } from "./schedule-mcp";
@@ -63,6 +64,9 @@ import { createScriptsMcpServer } from "./scripts-mcp";
 import { createGpuMcpServer } from "./gpu-mcp";
 import { createPortalsMcpServer } from "./portals-mcp";
 import { createChartsMcpServer } from "./charts-mcp";
+import { createChartMogulMcpServer } from "./chartmogul-mcp";
+import { createMcpAnalyticsMcpServer } from "./mcp-analytics-mcp";
+import { createRoadmapMcpServer } from "../agents/slack/roadmap-tools";
 import { createHtmlMcpServer } from "./html-mcp";
 import { createCommentsMcpServer } from "./comments-mcp";
 import { createDesktopMcpServer } from "./desktop-mcp";
@@ -202,6 +206,8 @@ export const MCP_SERVER_CATALOG: McpServerCatalogEntry[] = [
     source: "packages/core/opensession-server/src/server/runners-mcp.ts",
     wiring: ["packages/core/opensession-server/src/server/interactive-mcp.ts"],
     runClasses: ["interactive"],
+    condition:
+      "Only on an Owner's or Admin's turn (roles.ts): a Runner is a trusted machine.",
     build: () => createRunnersMcpServer({ user: USER, sessionId: SESSION_ID }),
   },
   {
@@ -232,7 +238,7 @@ export const MCP_SERVER_CATALOG: McpServerCatalogEntry[] = [
     wiring: ["packages/core/opensession-server/src/server/interactive-mcp.ts"],
     runClasses: ["interactive"],
     condition:
-      "Withheld from dev instances (isDevInstance()) — the script targets the production service and state.",
+      "Withheld from dev instances (isDevInstance()) — the script targets the production service and state. Also withheld from a Member's turn (roles.ts).",
     build: () => createSelfDeployMcpServer({ user: USER }),
   },
   {
@@ -339,7 +345,8 @@ export const MCP_SERVER_CATALOG: McpServerCatalogEntry[] = [
     source: "packages/core/opensession-server/src/server/portals-mcp.ts",
     wiring: ["packages/core/opensession-server/src/server/interactive-mcp.ts"],
     runClasses: ["interactive"],
-    condition: "Needs a session id.",
+    condition:
+      "Needs a session id. Not in an Ask session: it runs commands in the checkout.",
     build: () =>
       createPortalsMcpServer({
         sessionId: SESSION_ID,
@@ -393,7 +400,8 @@ export const MCP_SERVER_CATALOG: McpServerCatalogEntry[] = [
     source: "packages/core/opensession-server/src/server/scripts-mcp.ts",
     wiring: ["packages/core/opensession-server/src/server/interactive-mcp.ts"],
     runClasses: ["interactive"],
-    condition: "Needs a session id.",
+    condition:
+      "Needs a session id. Not in an Ask session: it runs commands in the checkout.",
     build: () => createScriptsMcpServer({ sessionId: SESSION_ID }),
   },
   {
@@ -471,7 +479,7 @@ export const MCP_SERVER_CATALOG: McpServerCatalogEntry[] = [
     ],
     runClasses: ["interactive", "automation"],
     condition:
-      "Automation runs get it ONLY with the human-set `workflows` flag.",
+      "Automation runs get it ONLY with the human-set `workflows` flag. Not in an interactive Ask session: merge() lands write agents on its checkout.",
     note: "An automation's build passes its own mcpAllowlist + AUTOMATION_DENIED_TOOLS, so a script's mcp.* calls cannot widen the run's least-privilege surface. Same tools either way.",
     build: () =>
       createWorkflowsMcpServer({
@@ -596,6 +604,57 @@ export const MCP_SERVER_CATALOG: McpServerCatalogEntry[] = [
       }),
   },
   {
+    name: "opensession-chartmogul",
+    summary: INTERNAL_MCP_CAPABILITIES["opensession-chartmogul"].summary,
+    source: "packages/core/opensession-server/src/server/chartmogul-mcp.ts",
+    wiring: ["packages/core/opensession-server/src/server/interactive-mcp.ts"],
+    runClasses: ["interactive"],
+    condition:
+      "Only once the instance has a ChartMogul API key (the ChartMogul page in Library connects one).",
+    note: "Read-only: every tool is a GET with the instance key, which the agent never sees. Interactive-only because revenue and customer names are company data.",
+    build: () => createChartMogulMcpServer(),
+  },
+  {
+    name: "opensession-mcp-analytics",
+    summary: INTERNAL_MCP_CAPABILITIES["opensession-mcp-analytics"].summary,
+    source: "packages/core/opensession-server/src/server/mcp-analytics-mcp.ts",
+    wiring: ["packages/core/opensession-server/src/server/interactive-mcp.ts"],
+    runClasses: ["interactive"],
+    condition:
+      "Only once the instance has a PostHog connection (the PostHog page in Library connects one).",
+    note: "Queries are read-only HogQL with the instance key, which the agent never sees. Saved charts land on the PostHog page; people add them to its dashboard. Interactive-only because product analytics are company data.",
+    build: () =>
+      createMcpAnalyticsMcpServer({ sessionId: SESSION_ID, user: USER }),
+  },
+  {
+    name: "opensession-roadmap",
+    summary: INTERNAL_MCP_CAPABILITIES["opensession-roadmap"].summary,
+    source:
+      "packages/core/opensession-server/src/agents/slack/roadmap-tools.ts",
+    wiring: [
+      "packages/core/opensession-server/src/server/interactive-mcp.ts",
+      "packages/core/opensession-server/src/server/automations.ts",
+    ],
+    runClasses: ["interactive", "automation"],
+    condition:
+      "Automations get it only when their MCP allowlist names it, and then the automation build below.",
+    note: "It writes the shared company plan, so an automation's build cannot change a direction, an initiative's shape or a product: it reads the plan and meeting notes, files ideas, links work and posts progress. Workflow scripts may read it and file ideas, nothing else.",
+    build: () => createRoadmapMcpServer({ sessionId: SESSION_ID, user: USER }),
+    variants: [
+      {
+        label:
+          "automation opted in by its allowlist (reads, meetings, suggest_idea, link_work, post_initiative_update)",
+        runClasses: ["automation"],
+        build: () =>
+          createRoadmapMcpServer({
+            sessionId: SESSION_ID,
+            automation: AUTOMATION,
+            repos: () => ["example"],
+          }),
+      },
+    ],
+  },
+  {
     name: "opensession-turn",
     summary: INTERNAL_MCP_CAPABILITIES["opensession-turn"].summary,
     source: "packages/core/opensession-server/src/agents/slack/turn-tools.ts",
@@ -612,6 +671,18 @@ export const MCP_SERVER_CATALOG: McpServerCatalogEntry[] = [
     runClasses: ["automation"],
     note: "The only way a monitor can see its own host: loopback fetches are refused and unattended ask runs have no shell. One argument-less read, no writes.",
     build: () => createHealthMcpServer(),
+  },
+  {
+    name: "opensession-usage",
+    summary: INTERNAL_MCP_CAPABILITIES["opensession-usage"].summary,
+    source: "packages/core/opensession-server/src/server/usage-mcp.ts",
+    wiring: [
+      "packages/core/opensession-server/src/server/interactive-mcp.ts",
+      "packages/core/opensession-server/src/server/automations.ts",
+    ],
+    runClasses: ["interactive", "automation"],
+    note: "Lists only accounts the run may use (shared pool, plus the run user's personal ones), with no tokens or credential paths. Its one lever, refresh, re-polls each provider at most once per 5 minutes per instance.",
+    build: () => createUsageMcpServer({ user: USER }),
   },
   {
     name: "opensession-audit",

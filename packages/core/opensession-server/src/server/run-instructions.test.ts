@@ -198,7 +198,53 @@ describe("buildRunInstructions", () => {
     // named PRs a teammate could not click. "Stopping processes" adds ~470:
     // runs kept running `pkill -f <pattern>` from a command that contains the
     // pattern, which kills the tool's own `bash -c` shell (exit 143).
-    expect(prompt.length).toBeLessThan(4_950);
+    // Compact reporting and the opt-in progress line add ~700 characters.
+    // Leaving CI run state to the builds flap adds ~140: agents posted
+    // "CI: Running" lines that repeated the live runs above the input.
+    // Saying what changed in a sentence or two adds ~290: final replies
+    // restated the reported problem and narrated what the proof showed.
+    // Ending a handled automated notice in one status line adds ~200: those
+    // replies were paragraphs nobody needed to read.
+    // "As the whole message" adds ~90: replies put a status line on top of
+    // a paragraph that said the same thing.
+    // Cause, Fix and Checked paragraphs for bug fixes add ~150: one labeled
+    // paragraph each makes a fix report quick to parse.
+    expect(prompt.length).toBeLessThan(6_550);
+  });
+
+  test("prefers concise outcomes without hiding blockers or verification limits", () => {
+    const prompt = buildRunInstructions({ isAsk: false, hasSession: true });
+    expect(prompt).toContain("Lead with the outcome, not a work log");
+    expect(prompt).toContain("follow-ups report only what changed");
+    expect(prompt).toContain("do not restate the problem they reported");
+    expect(prompt).toContain("no pointers to proof");
+    expect(prompt).toContain("Never write a status line");
+    expect(prompt).toContain("never restate an earlier answer");
+    expect(prompt).toContain(
+      "verification limits and required decisions explicit",
+    );
+    expect(prompt).not.toContain("◷ **Migration**: Running");
+    expect(prompt).toContain("Leave passing verification out");
+    expect(prompt).toContain("open with a bold `**Cause:**`, `**Fix:**` and");
+    expect(prompt).toContain("no command lists, test counts, build recaps");
+    expect(prompt).not.toContain("**Checks**: Passed");
+    expect(prompt).toContain(
+      "State failures or missing verification briefly in plain text",
+    );
+  });
+
+  test("leaves CI run state to the builds flap where it shows", () => {
+    const github = buildRunInstructions({ isAsk: false, hasSession: true });
+    expect(github).toContain("CI and deploy runs show live above the input");
+    expect(github).toContain("post no line that only repeats their state");
+    const codestorage = buildRunInstructions({
+      isAsk: false,
+      hasSession: true,
+      repoHost: "codestorage",
+    });
+    expect(codestorage).not.toContain("live above the input");
+    const scratch = buildRunInstructions({ isAsk: false, isScratch: true });
+    expect(scratch).not.toContain("live above the input");
   });
 
   test("asks for visual proof by default only where walkthroughs are mounted", () => {
@@ -379,6 +425,14 @@ describe("buildSessionContext", () => {
     expect(ctx).toMatch(
       /Commit trailers: Co-authored-by: Jaap Frolich <jaap@example\.com> \| Session: .*\/session\/os-test$/m,
     );
+  });
+
+  test("names the prompter's time zone only when the run was given one", () => {
+    const base = { osSessionId: "os-test", cwd: "/w", isAsk: false };
+    expect(
+      buildSessionContext({ ...base, timezone: "Europe/Amsterdam" }),
+    ).toContain("Time zone of the person prompting: Europe/Amsterdam");
+    expect(buildSessionContext(base)).not.toContain("Time zone");
   });
 
   test("links commits to the session even without a co-author", () => {

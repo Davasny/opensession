@@ -16,6 +16,32 @@ stays a readable line, and both clients keep the fence as code whenever its
 parser refuses the source. Never make a block the only carrier of information
 the reader needs.
 
+## Compact progress updates
+
+Agents no longer write status lines. The work row above a reply always reads
+`Worked for …`, the reply's first sentence carries the outcome, and a routine
+progress-only reply is one plain sentence (`Merge conflicts resolved.`).
+
+Older transcripts still hold opt-in status lines such as
+`◷ **Migration**: Running` or `✓ **Migration**: Done`. Web and native clients
+draw them quietly:
+
+- A reply that opens with a status line, a blank line, then prose shows only
+  the prose. Copy still copies the whole message.
+- A reply that is exactly one status line becomes one gray row, styled like
+  `Worked for …`, with no glyph or bold topic. Every update in one task shares
+  that row, whatever its topic, and it takes in the check-back fold beside it.
+  Open the row to read earlier updates and that work. Human messages and team
+  notes start a new scope. Once the task ends in an ordinary answer, the
+  task's work, statuses and check-backs fold into one `Worked for …` row above
+  that answer.
+
+The stored transcript is unchanged; extension and exported transcripts keep
+readable Markdown messages rather than coalescing them. A status line only
+matches when it is the entire reply: a topic of at most 48 characters and a
+plain-text status of at most 200. Attachments, questions, extra paragraphs and
+clamped messages stay messages. A completed turn alone never implies success.
+
 ## Catalog
 
 | Form                                 | Renders as                                             | Source                                                            |
@@ -85,17 +111,21 @@ their body and render exactly as before.
 ### Before/after
 
 `OPENSESSION_COMPARE: /abs/before.png /abs/after.png` renders the two stills
-with the three views a GitHub image diff has, on a switch under them:
+with the three views a GitHub image diff has, on a quiet switch at the end of
+the caption line that shows while the pointer is over the comparison:
 
 - **2-up**: both stills whole, side by side under their names. Select either
   to open it in the gallery.
 - **Swipe**: one slider. Drag the divider, tap anywhere, or use the arrow
   keys with the slider focused. The expand button opens the after still.
-- **Onion skin**: the after still laid over the before; the range beside the
-  switch sets how much of it shows.
+- **Onion skin**: the after still laid over the before; the range under the
+  stills sets how much of it shows.
 
-The view is a per-user preference that follows you across devices, 2-up until
-you pick another; switching one comparison switches every one on the page.
+The view is a per-user preference, 2-up until you pick another; switching one
+comparison switches every one on the page. A touch screen has no switch and
+always shows 2-up, stacked Before over After at phone width so each still is a
+full-width tap into the gallery. The native iOS app stacks them the same way;
+the native Mac app keeps the swipe slider.
 Both paths obey the media rules above, both land in `images[]` and
 `featuredMedia`, and the caption rule is the same. The server rewrites the
 line into a ` ```compare ` fence:

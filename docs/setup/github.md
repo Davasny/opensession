@@ -208,10 +208,18 @@ A code turn a connected person started acts as that person: their token is
 the run's `GH_TOKEN` / `GITHUB_TOKEN` and, through a process-local
 credential helper, its HTTPS git credential, so the branch push and any PR
 the shell opens carry their identity. "Started by a person" means the
-turn's sender is a human (or the auto-continue of their own prompt), the run
-kind is interactive, and the mode is code. When that person is unknown,
+turn's sender is a human, or a machine sender into a session a person owns
+(the auto-continue of their prompt, a worker report, another agent's
+message, a review handoff, a CI notice, a scheduled check-back), the run
+kind is interactive, and the mode is code. A person who pressed send in an
+automation-owned session counts too: that turn acts as them, with their own
+connected account, while the automation's own turns, webhook and wait wakes,
+timers, and scheduled prompts keep the automation's App token. That steered
+turn needs operator mode (it never borrows the simple-mode sole account) and
+never runs in a Sandbox with a person's token. When that person is unknown,
 unmapped, or disconnected, the run falls back to the App token below rather
-than running credential-free. In a sandbox the launcher resolves the same
+than running credential-free, and a steered turn's session context says it
+cannot act as them. In a sandbox the launcher resolves the same
 choice on the host and projects only the chosen token into a private,
 run-scoped file, together with the login of the credential it selected as a
 non-secret marker (the mapped person in operator mode, the sole connected
@@ -220,9 +228,8 @@ host run would. An App-token projection carries no login and stays guarded.
 
 Every other run holds a short-lived installation token scoped to its
 repository and never a person's: the code permission set for unattended
-code runs and for machine senders into an interactive session (a review
-handoff, a worker report, an automation), the read set for every ask run,
-whoever started it, because the review workflows process untrusted PR
+code runs and for machine senders into a session no person owns, the read
+set for every ask run, whoever started it, because the review workflows process untrusted PR
 content and can print their environment. The token also covers the
 session's attached repositories under the same owner, with the same
 permission set, so a machine-started turn reaches every repository the
@@ -667,7 +674,7 @@ code-owner review:
 
 ```jsonc
 {
-  "approvalGate": true, // or { "checkName": "OS approval gate", "maxRisk": "low", "requireApprovalOnHead": true }
+  "approvalGate": true, // or { "checkName": "OS approval gate", "maxRisk": "low", "minQuality": 4, "requireApprovalOnHead": true }
 }
 ```
 
@@ -681,7 +688,8 @@ rule sends every PR to its owners.
 
 The check passes when the owned files are covered and either:
 
-- the OS review of the PR's current head is `approve`, quality 5/5, with
+- the OS review of the PR's current head is `approve`, quality 5/5 (or at
+  least `minQuality`, when the repository sets it), with
   no blocking findings, the PR touches no owned file, and it is not from a
   fork; or
 - someone with write access, other than the author and not a bot, has
@@ -698,6 +706,10 @@ Merge risk is shown in the check but does not decide unless the repository
 sets `maxRisk` (`low`, `medium` or `high`): then the automatic path also
 needs a review risk at or below it, and a review without a risk score does
 not pass. A human approval is unaffected by `maxRisk`.
+
+`minQuality` (an integer from 1 to 4) lowers the review quality the automatic
+path needs from 5/5. The verdict must still be `approve` with no blocking
+findings.
 
 A change request from such a reviewer blocks until they approve or it is
 dismissed. Until the head has been reviewed the check shows as in progress.
@@ -845,7 +857,7 @@ What turns on (`packages/core/opensession-server/src/server/github-auth.ts`, `we
   non-least-privilege runs only — automations, unattended kinds, and any
   run carrying a deny-set stay credential-free. Trusted GitHub code workflows
   receive the repository-scoped App credential instead. Teammates manage their
-  own connection under Settings → Account.
+  own connection under Settings → Connections.
 
 ## Connecting GitHub in simple mode
 

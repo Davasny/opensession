@@ -9,8 +9,22 @@ import type { SentMessage } from "../lib/sent-messages";
 import { RAIL_EDGE, RAIL_GUTTER, RAIL_W } from "../lib/message-rail";
 import { relativeTime } from "../lib/api";
 import { IconGitCommit, IconPencil, IconPullRequest } from "./icons";
+import * as stylex from "@stylexjs/stylex";
+import { a11y } from "../ui/visually-hidden";
 import { Popover } from "../ui/popover";
-import { cn } from "../ui/cn";
+import { focusStyles } from "../ui/focus-styles";
+import {
+  color,
+  corner,
+  leading,
+  media,
+  motion,
+  radius,
+  space,
+  text,
+  weight,
+} from "../ui/tokens.stylex";
+import { viewerPopup } from "../lib/viewer.stylex";
 import { scrollToVirtualTranscriptEntry } from "../lib/transcript-virtual-navigation";
 
 /**
@@ -357,14 +371,7 @@ export function MessageRail({ messages, containerRef, leaveLatest }: Props) {
         delay={220}
         closeDelay={140}
         aria-label="Jump to a message"
-        className={cn(
-          "absolute top-1/2 z-[4] hidden -translate-y-1/2 cursor-pointer",
-          "rounded-md border-0 bg-transparent p-0 focus-ring",
-          // Both conditions on one stacked variant, so neither can
-          // out-order the other. It matches the gutter the transcript
-          // reserves (lib/message-rail.ts).
-          "desktop:[@media(hover:hover)]:block",
-        )}
+        {...stylex.props(railStyles.trigger, focusStyles.ring)}
         style={{ left: RAIL_EDGE, width: RAIL_W, height: boxH }}
         onPointerEnter={(event) => {
           if (event.pointerType === "touch") return;
@@ -423,11 +430,7 @@ export function MessageRail({ messages, containerRef, leaveLatest }: Props) {
             <span
               key={message.id}
               aria-hidden
-              className={cn(
-                "absolute left-0 block origin-left rounded-[999px] bg-fg",
-                "transition-[transform,opacity] duration-200 ease-[var(--ease)]",
-                "motion-reduce:transition-none",
-              )}
+              {...stylex.props(railStyles.tick)}
               style={{
                 top: tickY(index) - TICK_MAX_H / 2,
                 width: TICK_MAX_W,
@@ -451,7 +454,7 @@ export function MessageRail({ messages, containerRef, leaveLatest }: Props) {
         {/* A scrubber has nothing to announce until someone arrives on the
 				    keyboard, and then it has to announce every step. */}
         {keyboard && shown && (
-          <span aria-live="polite" className="sr-only">
+          <span aria-live="polite" {...stylex.props(a11y.visuallyHidden)}>
             {`Message ${active + 1} of ${count}: ${shown.preview}`}
           </span>
         )}
@@ -466,28 +469,26 @@ export function MessageRail({ messages, containerRef, leaveLatest }: Props) {
           // The card answers a question, it does not take one: every
           // target is on the rail, so the pointer never has to reach it
           // and the transcript underneath stays selectable.
-          className="pointer-events-none w-[320px] p-4"
+          className={stylex.props(railStyles.card).className}
         >
-          {/* `m-0` on both: no Preflight ships (styles/tailwind.css), so a
-					    bare `<p>` keeps the UA's `margin-block: 1em`. That put a
-					    second 15px above the title on top of the card's own
-					    padding, and widened both gaps under it. */}
-          <p className="m-0 line-clamp-2 text-body font-semibold leading-snug text-fg">
-            {shown.preview}
-          </p>
+          {/* Both zero their margins: no reset ships, so a bare `<p>` keeps
+					    the UA's `margin-block: 1em`. That put a second 15px above the
+					    title on top of the card's own padding, and widened both gaps
+					    under it. */}
+          <p {...stylex.props(railStyles.preview)}>{shown.preview}</p>
           {shown.reply && (
-            <p className="m-0 mt-2 line-clamp-3 text-label leading-normal text-dim">
-              {shown.reply}
-            </p>
+            <p {...stylex.props(railStyles.reply)}>{shown.reply}</p>
           )}
-          <div className="mt-3 flex items-center gap-3 text-label text-faint">
+          <div {...stylex.props(railStyles.meta)}>
             {shown.outcome && (
-              <span className="inline-flex min-w-0 items-center gap-1.5 text-dim">
+              <span {...stylex.props(railStyles.outcome)}>
                 <OutcomeIcon kind={shown.outcome.kind} />
-                <span className="truncate">{shown.outcome.label}</span>
+                <span {...stylex.props(railStyles.truncate)}>
+                  {shown.outcome.label}
+                </span>
               </span>
             )}
-            <span className="ml-auto shrink-0">
+            <span {...stylex.props(railStyles.when)}>
               {shown.sender ? `${shown.sender} · ` : ""}
               {relativeTime(shown.timestamp)}
             </span>
@@ -497,3 +498,92 @@ export function MessageRail({ messages, containerRef, leaveLatest }: Props) {
     </Popover.Root>
   );
 }
+
+const railStyles = stylex.create({
+  /** One tick. Its size and ink are set inline from the pointer's lens. */
+  tick: {
+    position: "absolute",
+    left: 0,
+    display: "block",
+    transformOrigin: "left",
+    borderRadius: radius.capsule,
+    ["cornerShape"]: corner.squircle,
+    backgroundColor: color.fg,
+    transitionProperty: {
+      default: "transform, opacity",
+      [media.reducedMotion]: "none",
+    },
+    transitionDuration: motion.standard,
+    transitionTimingFunction: motion.ease,
+  },
+  /** The card answers a question, it does not take one: every target is on
+   *  the rail, so the pointer never has to reach it and the transcript
+   *  underneath stays selectable. */
+  card: {
+    pointerEvents: "none",
+    width: viewerPopup.railCard,
+    padding: space.s16,
+  },
+  preview: {
+    margin: 0,
+    overflow: "hidden",
+    display: "-webkit-box",
+    WebkitBoxOrient: "vertical",
+    WebkitLineClamp: 2,
+    fontSize: text.body,
+    fontWeight: weight.strong,
+    lineHeight: leading.snug,
+    color: color.fg,
+  },
+  reply: {
+    margin: 0,
+    marginTop: space.s8,
+    overflow: "hidden",
+    display: "-webkit-box",
+    WebkitBoxOrient: "vertical",
+    WebkitLineClamp: 3,
+    fontSize: text.label,
+    lineHeight: leading.body,
+    color: color.dim,
+  },
+  meta: {
+    marginTop: space.s12,
+    display: "flex",
+    alignItems: "center",
+    gap: space.s12,
+    fontSize: text.label,
+    color: color.faint,
+  },
+  outcome: {
+    display: "inline-flex",
+    minWidth: 0,
+    alignItems: "center",
+    gap: space.s6,
+    color: color.dim,
+  },
+  truncate: {
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+  },
+  when: { marginLeft: "auto", flexShrink: 0 },
+  // The rail is a scrubber, not a button: no plate, no padding, only the
+  // ticks inside it. It shows only where the transcript reserves its gutter
+  // (lib/message-rail.ts): a desktop width with a hover-capable pointer.
+  trigger: {
+    position: "absolute",
+    top: "50%",
+    zIndex: 4,
+    translate: "0 -50%",
+    display: {
+      default: "none",
+      [media.desktop]: { default: "none", [media.hover]: "block" },
+    },
+    cursor: "pointer",
+    borderRadius: radius.md,
+    ["cornerShape"]: corner.squircle,
+    borderWidth: 0,
+    backgroundColor: color.transparent,
+    padding: space.s0,
+  },
+});

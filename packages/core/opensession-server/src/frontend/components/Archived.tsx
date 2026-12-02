@@ -1,27 +1,33 @@
+import * as stylex from "@stylexjs/stylex";
 import { repoLabel } from "../lib/repo-label";
 import { cn } from "../ui/cn";
+import { Page } from "../ui/page";
 import { FALLBACK_REPO, sessionRepoOr } from "../lib/session-repo";
 import { sessionSourceLabel } from "../lib/brand";
 import { SOURCE_CHIP, sourceChipTone } from "../lib/source-chip-classes";
 import {
-  ARCHIVED_LIST,
-  ARCHIVED_PAGE_COLUMN,
-  ARCHIVED_PHONE_SEARCH_DOCK,
-  ARCHIVED_ROW,
-  ARCHIVED_ROW_ACTION,
-  ARCHIVED_SWIPE_ACTION,
-  ARCHIVED_SWIPE_ROW,
-  ARCHIVED_ROW_META,
-  ARCHIVED_ROW_OPEN,
-  ARCHIVED_ROW_TRAIL,
-  ARCHIVED_ROW_TIME,
-  ARCHIVED_ROW_TITLE,
-  ARCHIVED_ROW_TITLE_ROW,
-  ARCHIVED_SECTION_LABEL,
-  ARCHIVED_SECTION_ROWS,
-} from "../lib/archived-classes";
+  archiveScale,
+  archivedItemMarker,
+  repoTileScale,
+  searchField,
+} from "../lib/sidebar.stylex";
+import { focusStyles } from "../ui/focus-styles";
+import {
+  color,
+  controlHeight,
+  corner,
+  geometry,
+  layer,
+  leading,
+  media,
+  motion,
+  radius,
+  space,
+  stroke,
+  text,
+  weight,
+} from "../ui/tokens.stylex";
 import React, { useState, useEffect, useRef } from "react";
-import { createPortal } from "react-dom";
 import { z } from "zod";
 import type { UnifiedSession } from "../lib/types";
 import { relativeTime, archiveSessionApi } from "../lib/api";
@@ -35,12 +41,12 @@ import {
 import { docTitle, DEFAULT_DOC_TITLE } from "../lib/brand";
 import { useIsPhone } from "../hooks/useIsPhone";
 import { Button } from "../ui/button";
-import { Card } from "../ui/card";
 import { Input } from "../ui/input";
 import { ContextMenu, Menu, MENU_ICON } from "../ui/menu";
 import { EmptyState, ListSkeleton } from "../ui/state";
+import { Tooltip } from "../ui/tooltip";
 import {
-  IconChevronRight,
+  IconArchive,
   IconFilter,
   IconPeople,
   IconRepo,
@@ -48,6 +54,7 @@ import {
 } from "./icons";
 import { RepoTile } from "./RepoTile";
 import { UserAvatar } from "./UserAvatar";
+import { ListRow } from "../ui/list-row";
 
 interface Props {
   sessions: UnifiedSession[];
@@ -60,8 +67,6 @@ interface Props {
   loaded: boolean;
   onSelect: (session: UnifiedSession) => void;
   onChanged: () => void;
-  /** The desktop pane's top bar, where this page's controls go. */
-  topbarActionsEl?: HTMLElement | null;
 }
 
 // Same key the sidebar persists its group/repo/sort choices under, so the
@@ -91,6 +96,297 @@ interface RestoreActionStyle extends React.CSSProperties {
 interface RestoreRowStyle extends React.CSSProperties {
   "--swipe-x": string;
 }
+
+/** `body.kb-open`: a phone's soft keyboard is up (base-platform.css). */
+const KEYBOARD_OPEN = ":is(body.kb-open *)";
+
+const styles = stylex.create({
+  // The page column. The archive top bar uses the same width so its search,
+  // count, and filter align with the list below, the way Pull requests does.
+  dockRoom: {
+    paddingBottom: {
+      default: null,
+      [media.phone]: {
+        default: archiveScale.phoneBottom,
+        [KEYBOARD_OPEN]: archiveScale.keyboardBottom,
+      },
+    },
+  },
+  filters: {
+    marginLeft: "auto",
+    display: "flex",
+    flexShrink: 0,
+    alignItems: "center",
+    gap: space.s4,
+  },
+  // Phone Search lives at the thumb edge instead of spending permanent room
+  // under the navigation bar. The fade keeps rows legible as they pass behind
+  // the floating field without drawing a hard toolbar divider.
+  dock: {
+    pointerEvents: "none",
+    position: "fixed",
+    insetInline: space.s0,
+    bottom: space.s0,
+    zIndex: layer.shellOverlay,
+    display: { default: "none", [media.phone]: "block" },
+    paddingInline: space.s14,
+    paddingTop: space.s24,
+    paddingBottom: {
+      default: archiveScale.dockBottom,
+      [media.phone]: {
+        default: archiveScale.dockBottom,
+        [KEYBOARD_OPEN]: space.s12,
+      },
+    },
+    "::before": {
+      content: "''",
+      pointerEvents: "none",
+      position: "absolute",
+      inset: space.s0,
+      zIndex: -1,
+      backgroundImage: archiveScale.dockFade,
+    },
+  },
+  // The search field's box: the field fills it. On the dock it takes the
+  // pointer back from the dock around it.
+  search: {
+    pointerEvents: "auto",
+    width: { default: searchField.rest, [media.phone]: "100%" },
+    minWidth: searchField.min,
+    flexShrink: 100,
+  },
+  // Restates the field's own 10px: a null here would unset it, since
+  // xstyle merges into the field's own call.
+  searchField: {
+    display: "block",
+    paddingInline: { default: space.s10, [media.phone]: space.s14 },
+  },
+  shrink0: { flexShrink: 0 },
+  pickerLabel: {
+    maxWidth: archiveScale.pickerLabel,
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+  },
+  itemLabel: { minWidth: 0, flex: "1 1 0%" },
+  truncate: {
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+  },
+  itemGlyph: { flexShrink: 0, color: color.dim },
+  tileSlot: {
+    width: repoTileScale.size,
+    height: repoTileScale.size,
+    flexShrink: 0,
+  },
+  // A plain list rather than a bordered card. At 200 rows an outer border is
+  // a box around the page itself; inset row separators carry the structure.
+  // The list extends 12px past the content edge so the hover wash has room.
+  list: { marginInline: `calc(-1 * ${space.s12})` },
+  skeletonRow: { paddingLeft: space.s12, paddingRight: space.s12 },
+  section: { marginTop: space.s24 },
+  sectionLabel: {
+    margin: space.s0,
+    paddingInline: space.s12,
+    paddingBottom: space.s6,
+    fontSize: text.body,
+    fontWeight: weight.strong,
+    color: color.faint,
+  },
+  sectionRows: { margin: space.s0, listStyle: "none", padding: space.s0 },
+  note: {
+    margin: space.s0,
+    paddingInline: space.s12,
+    paddingTop: space.s16,
+    fontSize: text.meta,
+    fontWeight: weight.regular,
+    color: color.faint,
+  },
+  noteRow: {
+    display: "flex",
+    flexWrap: "wrap",
+    alignItems: "center",
+    gap: space.s8,
+  },
+  // Mobile swipe frame. The Restore action sits behind the opaque row.
+  swipeRow: {
+    position: "relative",
+    overflow: "hidden",
+    borderRadius: radius.control,
+    ["cornerShape"]: corner.squircle,
+    "--swipe-action-w": space.s0,
+  },
+  swipeAction: {
+    position: "absolute",
+    insetBlock: space.s0,
+    right: space.s0,
+    display: { default: "none", [media.phone]: "flex" },
+    width: archiveScale.swipeActionWidth,
+    minHeight: { default: null, [media.phone]: controlHeight.touch },
+    alignItems: "center",
+    justifyContent: "center",
+    gap: space.s6,
+    borderStyle: "none",
+    backgroundColor: color.accent,
+    paddingInline: space.s12,
+    fontSize: text.label,
+    fontWeight: weight.strong,
+    color: color.onAccent,
+    opacity: { default: 0, ":is([data-open])": 1 },
+    touchAction: { default: null, [media.phone]: "manipulation" },
+  },
+  swipeGlyph: { flexShrink: 0 },
+  // A row. `relative` positions three things: the separator below it, the
+  // open-button's full-bleed overlay and the action that sits above it.
+  //
+  // `:focus-within` matters as much as the hover: with the whole row
+  // clickable through an overlay, keyboard focus lands on a button whose
+  // visible text is only the title, and lighting the row is what says how
+  // far the target reaches.
+  //
+  // The separator is the row's own `::before` on its top edge, inset past
+  // the repo tile (the row's inset, the 18px tile and the gap: 40px, 48px on
+  // a phone) and gone on the first row. It also clears out around the
+  // highlight: the hovered row hides its own, and the one under a hovered
+  // row hides its too, so a lit row is a clean slab rather than a strip with
+  // a line cutting its corner. It sits on top, not bottom, so that second
+  // case is a sibling selector: asking the row below with `:has(+ li:hover)`
+  // would restyle the whole page on every DOM change
+  // (styles/has-selectors.test.ts).
+  row: {
+    position: "relative",
+    zIndex: { default: null, [media.phone]: 1 },
+    display: "flex",
+    alignItems: "flex-start",
+    gap: space.s10,
+    borderRadius: radius.control,
+    ["cornerShape"]: corner.squircle,
+    paddingInline: { default: space.s12, [media.phone]: space.s20 },
+    paddingBlock: { default: space.s10, [media.phone]: space.s16 },
+    touchAction: { default: null, [media.phone]: "pan-y" },
+    backgroundColor: {
+      default: null,
+      [media.phone]: color.page,
+      ":hover": { default: null, [media.hover]: color.hover },
+      ":focus-within": color.hover,
+    },
+    transform: { default: null, [media.phone]: archiveScale.swipeX },
+    transitionProperty: "color, background-color, transform",
+    transitionDuration: motion.micro,
+    transitionTimingFunction: motion.ease,
+    "::before": {
+      content: "''",
+      pointerEvents: "none",
+      position: "absolute",
+      right: space.s12,
+      top: space.s0,
+      left: { default: space.s40, [media.phone]: space.s48 },
+      height: stroke.hairline,
+      backgroundColor: color.line,
+      opacity: {
+        default: null,
+        ":hover": { default: null, [media.hover]: 0 },
+        ":focus-within": 0,
+        [stylex.when.ancestor(":first-child", archivedItemMarker)]: 0,
+        [stylex.when.ancestor(":is(li:hover + *)", archivedItemMarker)]: 0,
+        [stylex.when.ancestor(":is(li:focus-within + *)", archivedItemMarker)]:
+          0,
+      },
+      transitionProperty: "opacity",
+      transitionDuration: motion.micro,
+      transitionTimingFunction: motion.ease,
+    },
+  },
+  rowDragging: {
+    transitionProperty: {
+      default: "color, background-color, transform",
+      [media.phone]: "none",
+    },
+    willChange: { default: null, [media.phone]: "transform" },
+  },
+  rowSwiped: { willChange: { default: null, [media.phone]: "transform" } },
+  // The open action, stretched over the whole row by its own `::after` so a
+  // click anywhere opens the session, including on the repo tile and the
+  // timestamp. The ring stays on the title (the thing a reader is aiming at);
+  // the row's `:focus-within` wash carries the rest.
+  open: {
+    minWidth: 0,
+    flex: "1 1 0%",
+    cursor: "pointer",
+    borderRadius: radius.sm,
+    ["cornerShape"]: corner.squircle,
+    borderStyle: "none",
+    backgroundColor: color.transparent,
+    padding: space.s0,
+    textAlign: "left",
+    "::after": { content: "''", position: "absolute", inset: space.s0 },
+  },
+  // The title line: the name, then the origin chip trailing it. The chip
+  // sits here rather than on the meta line so a row with nothing else to
+  // say stays one line tall.
+  titleRow: {
+    display: "flex",
+    minWidth: 0,
+    alignItems: "center",
+    gap: space.s8,
+  },
+  title: {
+    display: "block",
+    minWidth: 0,
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+    fontSize: { default: text.label, [media.phone]: text.body },
+    color: color.fg,
+  },
+  // The line under the title, and only when it has something to say: a
+  // field the current filter already fixes is the same word on every row.
+  meta: {
+    marginTop: space.s4,
+    display: "flex",
+    minWidth: 0,
+    alignItems: "center",
+    gap: space.s10,
+    fontSize: text.meta,
+    fontWeight: weight.regular,
+    color: color.faint,
+  },
+  metaTime: {
+    display: { default: "none", [media.phone]: "inline" },
+    flexShrink: 0,
+  },
+  phoneTime: {
+    marginTop: space.s4,
+    display: { default: "none", [media.phone]: "block" },
+    fontSize: text.meta,
+    fontWeight: weight.regular,
+    color: color.faint,
+  },
+  // The timestamp and Restore, always shown on desktop. Phones restore with
+  // the labelled swipe action (or the long-press menu) instead, so every row
+  // stays visually quiet there.
+  trail: {
+    display: { default: "flex", [media.phone]: "none" },
+    minHeight: controlHeight.xs,
+    flexShrink: 0,
+    alignItems: "center",
+    gap: space.s4,
+    color: color.faint,
+  },
+  time: {
+    width: archiveScale.timeWidth,
+    textAlign: "right",
+    fontSize: text.meta,
+    fontWeight: weight.regular,
+    lineHeight: leading.none,
+    fontVariantNumeric: "tabular-nums",
+  },
+  // Above the row's open overlay; the negative margin keeps the row one
+  // text line tall.
+  restore: { position: "relative", zIndex: 1, display: "inline-flex" },
+  restoreButton: { marginBlock: `calc(-1 * ${space.s4})` },
+});
 
 /** Follow the finger 1:1, then add light resistance past the revealed action. */
 function restoreSwipeOffset(dx: number): number {
@@ -229,13 +525,7 @@ function originChip(s: UnifiedSession): { label: string; tone: string } | null {
   return null;
 }
 
-export function Archived({
-  sessions,
-  loaded,
-  onSelect,
-  onChanged,
-  topbarActionsEl,
-}: Props) {
+export function Archived({ sessions, loaded, onSelect, onChanged }: Props) {
   const currentUser = useCurrentUser();
   const isPhone = useIsPhone();
   const roster = usePeople();
@@ -338,7 +628,7 @@ export function Archived({
   };
   const hiddenMatchesNote =
     hiddenMatches > 0 ? (
-      <p className="m-0 flex flex-wrap items-center gap-2 px-3 pt-4 text-meta text-faint">
+      <p {...stylex.props(styles.note, styles.noteRow)}>
         {hiddenMatches === 1
           ? "1 more match outside these filters."
           : `${hiddenMatches} more matches outside these filters.`}
@@ -443,15 +733,17 @@ export function Archived({
   // Match Pull requests on desktop. On a phone the pickers sit in a row above
   // the list, as on Feed, while Search floats at the thumb edge below it.
   const searchAction = (
-    <Input
-      className="w-[200px] min-w-[90px] shrink-[100] phone:min-h-11 phone:w-full phone:px-3.5 phone:text-input-phone"
-      type="search"
-      aria-label="Search archived sessions"
-      placeholder="Search archived…"
-      value={search}
-      onChange={(e) => setSearch(e.target.value)}
-      spellCheck={false}
-    />
+    <div {...stylex.props(styles.search)}>
+      <Input
+        xstyle={styles.searchField}
+        type="search"
+        aria-label="Search archived sessions"
+        placeholder="Search archived…"
+        value={search}
+        onChange={(e) => setSearch(e.target.value)}
+        spellCheck={false}
+      />
+    </div>
   );
   // Owner and repository are pickers side by side, each wearing its value, so
   // the scope reads without opening anything. Reason stays behind an icon: it
@@ -468,10 +760,9 @@ export function Archived({
         render={
           <Button
             variant="ghost"
-            size="sm"
             icon={
               owner === "everyone" ? (
-                <IconPeople size={18} />
+                <IconPeople size={20} />
               ) : (
                 <UserAvatar
                   name={owner === "mine" ? currentUser : ownerLabel}
@@ -481,32 +772,34 @@ export function Archived({
             }
             caret
             aria-label={`Owner, ${ownerLabel}`}
-            className="shrink-0 phone:min-h-11"
+            xstyle={styles.shrink0}
           >
-            <span className="max-w-[150px] truncate">{ownerLabel}</span>
+            <span {...stylex.props(styles.pickerLabel)}>{ownerLabel}</span>
           </Button>
         }
       />
-      <Menu.Popup align={align} className="min-w-[200px]">
+      <Menu.Popup align={align}>
         <Menu.RadioGroup
           value={owner}
           onValueChange={(value) => setOwner(String(value))}
         >
           <Menu.RadioItem value="mine" closeOnClick>
             <UserAvatar name={currentUser} size={18} />
-            <span className="min-w-0 flex-1">My archived</span>
+            <span {...stylex.props(styles.itemLabel)}>My archived</span>
             <Menu.Check on={owner === "mine"} />
           </Menu.RadioItem>
           {people.map(({ key, label }) => (
             <Menu.RadioItem key={key} value={key} closeOnClick>
               <UserAvatar name={label} size={18} />
-              <span className="min-w-0 flex-1 truncate">{label}</span>
+              <span {...stylex.props(styles.itemLabel, styles.truncate)}>
+                {label}
+              </span>
               <Menu.Check on={owner === key} />
             </Menu.RadioItem>
           ))}
           <Menu.RadioItem value="everyone" closeOnClick>
-            <IconPeople size={18} className="shrink-0 text-dim" />
-            <span className="min-w-0 flex-1">Everyone</span>
+            <IconPeople size={20} {...stylex.props(styles.itemGlyph)} />
+            <span {...stylex.props(styles.itemLabel)}>Everyone</span>
             <Menu.Check on={owner === "everyone"} />
           </Menu.RadioItem>
         </Menu.RadioGroup>
@@ -520,39 +813,38 @@ export function Archived({
           render={
             <Button
               variant="ghost"
-              size="sm"
               icon={
                 repo === "all" ? (
-                  <IconRepo size={18} />
+                  <IconRepo size={20} />
                 ) : (
                   <RepoTile name={repo} size={18} />
                 )
               }
               caret
               aria-label={`Repository, ${repo === "all" ? "All repos" : repoLabel(repo)}`}
-              className="shrink-0 phone:min-h-11"
+              xstyle={styles.shrink0}
             >
-              <span className="max-w-[150px] truncate">
+              <span {...stylex.props(styles.pickerLabel)}>
                 {repo === "all" ? "All repos" : repoLabel(repo)}
               </span>
             </Button>
           }
         />
-        <Menu.Popup align={align} className="min-w-[200px]">
+        <Menu.Popup align={align}>
           <Menu.RadioGroup
             value={repo}
             onValueChange={(value) => setRepo(String(value))}
           >
             <Menu.RadioItem value="all" closeOnClick>
               {/* Sized to the tiles below so every label shares one edge. */}
-              <span className="size-[18px] shrink-0" />
-              <span className="min-w-0 flex-1">All repos</span>
+              <span {...stylex.props(styles.tileSlot)} />
+              <span {...stylex.props(styles.itemLabel)}>All repos</span>
               <Menu.Check on={repo === "all"} />
             </Menu.RadioItem>
             {repos.map((name) => (
               <Menu.RadioItem key={name} value={name} closeOnClick>
                 <RepoTile name={name} size={18} />
-                <span className="min-w-0 flex-1 truncate">
+                <span {...stylex.props(styles.itemLabel, styles.truncate)}>
                   {repoLabel(name)}
                 </span>
                 <Menu.Check on={repo === name} />
@@ -574,17 +866,14 @@ export function Archived({
           render={
             <Button
               variant="ghost"
-              size="sm"
-              icon={<IconFilter size={18} />}
+              icon={<IconFilter size={20} />}
               aria-label={`Reason, ${REASON_LABEL[reason]}`}
-              className={cn(
-                "shrink-0 phone:min-h-11",
-                reason !== "all" && "text-fg",
-              )}
+              xstyle={styles.shrink0}
+              data-on={reason !== "all" || undefined}
             />
           }
         />
-        <Menu.Popup align={align} className="min-w-[180px]">
+        <Menu.Popup align={align}>
           <Menu.RadioGroup
             value={reason}
             onValueChange={(value) => {
@@ -595,7 +884,9 @@ export function Archived({
           >
             {(["all", "auto", "manual"] as const).map((value) => (
               <Menu.RadioItem key={value} value={value} closeOnClick>
-                <span className="min-w-0 flex-1">{REASON_LABEL[value]}</span>
+                <span {...stylex.props(styles.itemLabel)}>
+                  {REASON_LABEL[value]}
+                </span>
                 <Menu.Check on={reason === value} />
               </Menu.RadioItem>
             ))}
@@ -615,29 +906,17 @@ export function Archived({
   const actions = (
     <>
       {searchAction}
-      <div className="ml-auto flex shrink-0 items-center gap-1">
-        {renderFilters("end")}
-      </div>
+      <div {...stylex.props(styles.filters)}>{renderFilters("end")}</div>
     </>
   );
 
-  const desktopPortaled = !!topbarActionsEl && !isPhone;
-
   return (
-    <div data-page-scroll className="min-h-0 w-full flex-1 overflow-y-auto">
-      {desktopPortaled ? createPortal(actions, topbarActionsEl) : null}
-      <div
-        className={cn(
-          ARCHIVED_PAGE_COLUMN,
-          "pb-[60px] pt-7 phone:px-3.5 phone:pb-[calc(5.5rem+env(safe-area-inset-bottom,0px))] phone:pt-2 phone:[body.kb-open_&]:pb-[5rem] phone:[body.kb-open_&]:pt-[max(env(safe-area-inset-top,0px),8px)]",
-        )}
-      >
-        {!isPhone && !desktopPortaled ? (
-          <div className="mb-3 flex items-center gap-2">{actions}</div>
-        ) : null}
-        <div className="mb-3 hidden min-w-0 items-center gap-1 overflow-x-auto phone:flex [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-          {renderFilters("start")}
-        </div>
+    <Page
+      title="Archived"
+      controls={isPhone ? renderFilters("start") : actions}
+    >
+      {/* Room at the bottom for the phone's docked search field. */}
+      <div {...stylex.props(styles.dockRoom)}>
         {archived.length === 0 && !loaded ? (
           // Not "nothing archived" — nothing YET. Claiming the list is empty
           // while it is still in flight is what makes a slow load read as data
@@ -647,31 +926,40 @@ export function Archived({
             variant="rows"
             rows={8}
             label="Loading archived sessions"
-            className={ARCHIVED_LIST}
-            rowClassName="px-3"
+            className={stylex.props(styles.list).className}
+            rowClassName={stylex.props(styles.skeletonRow).className}
           />
         ) : archived.length === 0 ? (
           <>
-            <Card>
-              <EmptyState>
-                Nothing archived
-                {search || owner !== "everyone" || repo !== "all"
-                  ? " matches"
-                  : " yet"}
-                .
+            {/* A search or a repo that empties the list is an answer, not an
+                empty page, so it keeps the small state. */}
+            {search || repo !== "all" ? (
+              <EmptyState
+                icon={<IconArchive size={22} />}
+                title="Nothing archived matches"
+              >
+                Try another search or filter.
               </EmptyState>
-            </Card>
+            ) : (
+              <EmptyState
+                placement="page"
+                icon={<IconArchive size={22} />}
+                title="Nothing archived yet"
+              >
+                Sessions you archive are kept here.
+              </EmptyState>
+            )}
             {hiddenMatchesNote}
           </>
         ) : (
-          <div className={ARCHIVED_LIST}>
+          <div {...stylex.props(styles.list)}>
             {sections.map((section, sectionIndex) => (
               <section
                 key={section.key}
-                className={sectionIndex > 0 ? "mt-6" : undefined}
+                {...stylex.props(sectionIndex > 0 && styles.section)}
               >
-                <h2 className={ARCHIVED_SECTION_LABEL}>{section.label}</h2>
-                <ul className={ARCHIVED_SECTION_ROWS}>
+                <h2 {...stylex.props(styles.sectionLabel)}>{section.label}</h2>
+                <ul {...stylex.props(styles.sectionRows)}>
                   {section.items.map((s) => {
                     const chip = originChip(s);
                     // A field the current filter already fixes is the same word on
@@ -682,19 +970,19 @@ export function Archived({
                       // The name the sidebar showed for this work, when the
                       // tab's own title differs from it.
                       s.workspaceName && s.workspaceName !== s.title && (
-                        <span key="ws" className="truncate">
+                        <span key="ws" {...stylex.props(styles.truncate)}>
                           {s.workspaceName}
                         </span>
                       ),
                       owner === "everyone" && s.startedBy && (
-                        <span key="by" className="truncate">
+                        <span key="by" {...stylex.props(styles.truncate)}>
                           {s.startedBy}
                         </span>
                       ),
                       reason === "all" && isAutoReason(s) && (
                         <span
                           key="auto"
-                          className={cn(SOURCE_CHIP, "bg-active text-dim")}
+                          className={cn(SOURCE_CHIP, sourceChipTone("cli"))}
                           title={`Auto-archived (${s.archivedReason})`}
                         >
                           auto
@@ -716,16 +1004,32 @@ export function Archived({
                     const rowStyle: RestoreRowStyle | undefined = swipeOffset
                       ? { "--swipe-x": `${swipeOffset}px` }
                       : undefined;
+                    // The row, which is its right-click menu's target too.
+                    const row = (
+                      <div
+                        {...stylex.props(
+                          styles.row,
+                          dragging && styles.rowDragging,
+                          !!swipeOffset && styles.rowSwiped,
+                        )}
+                        style={rowStyle}
+                        onTouchStart={(e) => restoreTouchStart(s.id, e)}
+                        onTouchMove={(e) => restoreTouchMove(s.id, e)}
+                        onTouchEnd={(e) => restoreTouchEnd(s.id, e)}
+                        onTouchCancel={restoreTouchCancel}
+                      />
+                    );
                     return (
                       <li
                         key={s.id}
-                        className={ARCHIVED_SWIPE_ROW}
+                        {...stylex.props(styles.swipeRow, archivedItemMarker)}
                         data-swipe-row=""
                         style={actionStyle}
                       >
-                        <button
+                        <ListRow
+                          variant="bare"
                           type="button"
-                          className={ARCHIVED_SWIPE_ACTION}
+                          xstyle={[styles.swipeAction]}
                           data-open={dragging || swipeOffset ? "" : undefined}
                           disabled={busy === s.id}
                           onClick={(e) => {
@@ -733,31 +1037,19 @@ export function Archived({
                             void handleUnarchive(e, s.id);
                           }}
                         >
-                          <IconUnarchive size={20} />
+                          <IconUnarchive
+                            size={20}
+                            {...stylex.props(styles.swipeGlyph)}
+                          />
                           <span>Restore</span>
-                        </button>
+                        </ListRow>
                         <ContextMenu.Root>
-                          <ContextMenu.Trigger
-                            render={
-                              <div
-                                className={cn(
-                                  ARCHIVED_ROW,
-                                  dragging &&
-                                    "phone:transition-none phone:will-change-transform",
-                                  swipeOffset && "phone:will-change-transform",
-                                )}
-                                style={rowStyle}
-                                onTouchStart={(e) => restoreTouchStart(s.id, e)}
-                                onTouchMove={(e) => restoreTouchMove(s.id, e)}
-                                onTouchEnd={(e) => restoreTouchEnd(s.id, e)}
-                                onTouchCancel={restoreTouchCancel}
-                              />
-                            }
-                          >
+                          <ContextMenu.Trigger render={row}>
                             <RepoTile name={sessionRepo(s)} />
-                            <button
+                            <ListRow
+                              variant="bare"
                               type="button"
-                              className={ARCHIVED_ROW_OPEN}
+                              xstyle={[styles.open, focusStyles.ring]}
                               onClick={() => {
                                 if (restoreSwipe?.id === s.id) {
                                   closeRestoreSwipe();
@@ -766,8 +1058,8 @@ export function Archived({
                                 onSelect(s);
                               }}
                             >
-                              <span className={ARCHIVED_ROW_TITLE_ROW}>
-                                <span className={ARCHIVED_ROW_TITLE}>
+                              <span {...stylex.props(styles.titleRow)}>
+                                <span {...stylex.props(styles.title)}>
                                   {s.title}
                                 </span>
                                 {chip && (
@@ -777,44 +1069,45 @@ export function Archived({
                                 )}
                               </span>
                               {meta.length > 0 ? (
-                                <span className={ARCHIVED_ROW_META}>
+                                <span {...stylex.props(styles.meta)}>
                                   {meta}
-                                  <span className="hidden shrink-0 phone:inline">
+                                  <span {...stylex.props(styles.metaTime)}>
                                     {relativeTime(s.lastActivity)}
                                   </span>
                                 </span>
                               ) : (
-                                <span className="mt-1 hidden text-meta text-faint phone:block">
+                                <span {...stylex.props(styles.phoneTime)}>
                                   {relativeTime(s.lastActivity)}
                                 </span>
                               )}
-                            </button>
-                            <span className={ARCHIVED_ROW_TRAIL}>
-                              <span className={ARCHIVED_ROW_TIME}>
+                            </ListRow>
+                            <span {...stylex.props(styles.trail)}>
+                              <span {...stylex.props(styles.time)}>
                                 {relativeTime(s.lastActivity)}
                               </span>
-                              <IconChevronRight
-                                size={16}
-                                className="shrink-0"
-                              />
+                              <span {...stylex.props(styles.restore)}>
+                                <Tooltip label="Restore">
+                                  <Button
+                                    size="sm"
+                                    variant="quiet"
+                                    xstyle={styles.restoreButton}
+                                    icon={<IconUnarchive size={20} />}
+                                    aria-label="Restore session"
+                                    disabled={busy === s.id}
+                                    onClick={(e) =>
+                                      void handleUnarchive(e, s.id)
+                                    }
+                                  />
+                                </Tooltip>
+                              </span>
                             </span>
-                            <Button
-                              size="sm"
-                              className={ARCHIVED_ROW_ACTION}
-                              icon={<IconUnarchive size={15} />}
-                              aria-label="Restore session"
-                              disabled={busy === s.id}
-                              onClick={(e) => void handleUnarchive(e, s.id)}
-                            >
-                              Restore
-                            </Button>
                           </ContextMenu.Trigger>
                           <ContextMenu.Popup>
                             <ContextMenu.Item
                               disabled={busy === s.id}
                               onClick={(e) => void handleUnarchive(e, s.id)}
                             >
-                              <IconUnarchive size={18} className={MENU_ICON} />
+                              <IconUnarchive size={20} className={MENU_ICON} />
                               <span>Restore</span>
                             </ContextMenu.Item>
                           </ContextMenu.Popup>
@@ -826,7 +1119,7 @@ export function Archived({
               </section>
             ))}
             {archived.length > PAGE_SIZE && (
-              <p className="m-0 px-3 pt-4 text-meta text-faint">
+              <p {...stylex.props(styles.note)}>
                 Showing the first {PAGE_SIZE} of {archived.length}. Search to
                 reach the older ones.
               </p>
@@ -836,8 +1129,8 @@ export function Archived({
         )}
       </div>
       {isPhone ? (
-        <div className={ARCHIVED_PHONE_SEARCH_DOCK}>{searchAction}</div>
+        <div {...stylex.props(styles.dock)}>{searchAction}</div>
       ) : null}
-    </div>
+    </Page>
   );
 }

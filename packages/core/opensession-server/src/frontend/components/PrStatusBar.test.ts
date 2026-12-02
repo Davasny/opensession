@@ -48,13 +48,32 @@ test("says the PR status is unavailable rather than claiming there is no PR", ()
   });
 });
 
+test("a rate-limited read is a quiet wait, not an outage", () => {
+  // Retry cannot succeed before GitHub's reset, so this headline offers none
+  // and reads muted; the detail line says when PR status returns.
+  expect(
+    deriveHeadline(
+      null,
+      gitStatus({ branch: "feature", ahead: 2 }),
+      "rate-limited",
+    ),
+  ).toEqual({
+    key: "rate-limited",
+    label: "GitHub rate limited",
+    tone: "muted",
+  });
+  expect(statusBarSource).toContain(
+    'case "rate-limited":\n        return null;',
+  );
+});
+
 test("shows the pull request API failure reason beside both retry states", () => {
   expect(statusBarSource).toContain(
-    'errorMessage(prResource.error, "Couldn’t load pull request.")',
+    'prLoadProblem(prResource.error, "Couldn’t load pull request.")',
   );
   expect(statusBarSource).toContain("{prLoadError}");
   expect(panelSource).toContain(
-    '<span className="text-pretty">{loadError}</span>',
+    "<span {...stylex.props(styles.pretty)}>{loadError}</span>",
   );
 });
 
@@ -103,4 +122,41 @@ test("offers Merge instead of Pull when a behind PR has no conflicts", () => {
       gitStatus({ behind: 2, behindBase: 3 }),
     ),
   ).toEqual({ key: "conflicts", label: "Merge conflicts", tone: "red" });
+});
+
+test("says a branch-protected PR is blocked instead of ready", () => {
+  const pr: PrDetails = {
+    number: 43,
+    title: "Held by a ruleset",
+    url: "https://github.com/acme/app/pull/43",
+    state: "OPEN",
+    isDraft: false,
+    baseRefName: "main",
+    headRefName: "feature",
+    additions: 1,
+    deletions: 0,
+    changedFiles: 1,
+    reviewDecision: "",
+    author: "octocat",
+    body: "",
+    checks: [],
+    mergeable: "MERGEABLE",
+    mergeStateStatus: "BLOCKED",
+  };
+
+  expect(deriveHeadline(pr, gitStatus())).toEqual({
+    key: "blocked",
+    label: "Blocked",
+    tone: "yellow",
+  });
+  expect(
+    deriveHeadline({ ...pr, reviewDecision: "REVIEW_REQUIRED" }, gitStatus())
+      .label,
+  ).toBe("Review required");
+  expect(
+    deriveHeadline(
+      { ...pr, autoMerge: { method: "squash", enabledBy: "octocat" } },
+      gitStatus(),
+    ),
+  ).toEqual({ key: "blocked", label: "Merges when ready", tone: "green" });
 });

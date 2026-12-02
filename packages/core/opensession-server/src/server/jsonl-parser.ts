@@ -3,7 +3,9 @@ import { pathExists } from "./shared/path-exists";
 import type { TranscriptEntry } from "./types";
 import {
   classifyEntries,
+  hiddenTurnStart,
   parseAnsweredAskData,
+  type NoticeTone,
 } from "@tellahq/opensession-protocol/notices";
 import { withToolPresentations } from "@tellahq/opensession-protocol/tool-presentation";
 import { SLACK_ID_TO_NAME } from "./shared/user-mappings";
@@ -241,6 +243,11 @@ function harnessEntryId(
   return blockIndex > 0 ? `${base}-b${blockIndex}` : base;
 }
 
+// `<runner-notice>` or `<runner-notice tone="warn">` (transcriptLineRunnerNotice).
+const RUNNER_NOTICE_OPEN_RE = /^<runner-notice(?:>|\s)/;
+const RUNNER_NOTICE_RE =
+  /^<runner-notice(?:\s+tone="(error|warn|info)")?[^>]*>([\s\S]*?)<\/runner-notice>/;
+
 function harnessEntryFor(
   text: string,
   ts: string,
@@ -266,11 +273,21 @@ function harnessEntryFor(
   // Runner-injected operational notice (account rotation, transient-error
   // retry — transcriptLineRunnerNotice in pi-transcript.ts): render as a
   // system chip, never as a user bubble.
-  if (t.startsWith("<runner-notice>")) {
-    const body = t
-      .match(/<runner-notice>([\s\S]*?)<\/runner-notice>/)?.[1]
-      ?.trim();
-    return body ? [{ id, type: "system", content: body, timestamp: ts }] : [];
+  if (RUNNER_NOTICE_OPEN_RE.test(t)) {
+    const m = t.match(RUNNER_NOTICE_RE);
+    const body = m?.[2]?.trim();
+    const tone = m?.[1] as NoticeTone | undefined;
+    return body
+      ? [
+          {
+            id,
+            type: "system",
+            content: body,
+            timestamp: ts,
+            ...(tone ? { noticeTone: tone } : {}),
+          },
+        ]
+      : [];
   }
   // An answered question card (transcriptLineAskRecord in
   // transcript-persistence.ts, written by asks.ts when the ask resolves). The
@@ -1403,9 +1420,10 @@ function stripAssistantContextTail(
 }
 
 /** Hide model-only context while preserving the one structural fact a reader
- * needs: a background wait starts another agent turn. The payload stays
- * private; clients receive only a content-free boundary carrying the original
- * sequence identity, so old stored waits gain the fix without migration. */
+ * needs: a background wait, or a nudge to continue, starts another agent turn.
+ * The payload stays private; clients receive only a content-free boundary
+ * carrying the original sequence identity, so old stored records gain the fix
+ * without migration. */
 function projectContextForWire(entries: TranscriptEntry[]): TranscriptEntry[] {
   const projected: TranscriptEntry[] = [];
   for (const entry of entries) {
@@ -1416,13 +1434,15 @@ function projectContextForWire(entries: TranscriptEntry[]): TranscriptEntry[] {
       projected.push(entry);
       continue;
     }
-    if (entry.contextInjection?.source === "background-wait") {
+    const start = hiddenTurnStart(entry);
+    if (start) {
       projected.push({
         id: entry.id,
         type: "user",
         content: "",
         timestamp: entry.timestamp,
         turnBoundary: true,
+        ...(start === "nudge" ? { turnBoundaryKind: "nudge" as const } : {}),
         ...(entry.seq !== undefined ? { seq: entry.seq } : {}),
         ...(entry.changeSeq !== undefined
           ? { changeSeq: entry.changeSeq }

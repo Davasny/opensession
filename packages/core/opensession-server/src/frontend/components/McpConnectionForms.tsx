@@ -1,4 +1,18 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Field, Input, Textarea } from "../ui/input";
+import * as stylex from "@stylexjs/stylex";
+import { SELECTABLE } from "../ui/dialog-styles";
+import { sx } from "../ui/sx";
+import {
+  color,
+  font,
+  leading,
+  media,
+  space,
+  text,
+  weight,
+  controlHeight,
+} from "../ui/tokens.stylex";
 import { displayName } from "../brand-logos";
 import { request } from "../lib/api/request";
 import { errorMessage } from "../lib/error-message";
@@ -15,8 +29,6 @@ import {
   type McpServerUpdateInput,
 } from "../lib/mcp-connections";
 import { Button } from "../ui/button";
-import { cn } from "../ui/cn";
-import { Field } from "../ui/input";
 import { Modal } from "../ui/modal";
 import { OptionSelect } from "../ui/select";
 import { Segmented, SegmentedOption } from "../ui/segmented";
@@ -28,8 +40,70 @@ import {
   SettingsFormActions,
   SettingsFormRow,
   SettingsFormTitle,
-  settingsInputClass,
 } from "../ui/settings";
+
+const styles = stylex.create({
+  body: { display: "flex", flexDirection: "column", gap: space.s16 },
+  supporting: {
+    fontSize: text.label,
+    fontWeight: weight.regular,
+    color: color.dim,
+  },
+  snug: { lineHeight: leading.snug },
+  link: {
+    textDecorationLine: "underline",
+    color: {
+      default: null,
+      ":hover": { default: null, [media.hover]: color.fg },
+    },
+  },
+  scope: { display: "flex", flexDirection: "column", gap: space.s6 },
+  mono: { fontFamily: font.mono },
+  rows: { display: "flex", flexDirection: "column", gap: space.s12 },
+  row: {
+    display: "grid",
+    gridTemplateColumns: {
+      default: "minmax(0, 2fr) minmax(0, 3fr) auto",
+      [media.phone]: "minmax(0, 1fr) auto",
+    },
+    alignItems: "center",
+    gap: space.s8,
+  },
+  rowHeader: {
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: space.s8,
+  },
+  rowLabel: {
+    fontSize: text.label,
+    fontWeight: weight.medium,
+    color: color.dim,
+  },
+  hint: { fontSize: text.meta, lineHeight: leading.snug, color: color.faint },
+  queryHint: { marginTop: `calc(-1 * ${space.s8})` },
+  input: { minWidth: 0 },
+  rowValue: {
+    minWidth: 0,
+    gridColumn: { default: null, [media.phone]: "1 / -1" },
+    gridRow: { default: null, [media.phone]: "2" },
+  },
+  remove: {
+    flexShrink: 0,
+    gridColumn: { default: null, [media.phone]: "2" },
+    gridRow: { default: null, [media.phone]: "1" },
+    width: { default: null, [media.phone]: controlHeight.touch },
+    height: { default: null, [media.phone]: controlHeight.touch },
+  },
+  /** A little more room under the form than the settings form keeps. */
+  form: {
+    marginBottom: {
+      default: space.s16,
+      [media.phone]: space.s16,
+      [media.desktop]: space.s16,
+    },
+  },
+});
 
 /**
  * Paste-a-token connect for providers whose hosted MCP gates OAuth client
@@ -88,17 +162,17 @@ export function ConnectTokenDialog({
         if (!next && !saving) onClose();
       }}
     >
-      <Modal.Content widthClassName="max-w-[30rem]">
+      <Modal.Content width="lg">
         <Modal.Header
           title={`Connect ${displayName(server.name)} with an API token`}
           description="The token is checked with the provider, then stored for agent runs."
         />
-        <div className="flex flex-col gap-4">
+        <div {...stylex.props(styles.body)}>
           {tokenPage ? (
-            <div className="text-supporting leading-snug text-dim">
+            <div {...sx([styles.supporting, styles.snug], SELECTABLE)}>
               Create a token at{" "}
               <a
-                className="underline hover:text-fg"
+                {...stylex.props(styles.link)}
                 href={tokenPage.url}
                 target="_blank"
                 rel="noreferrer"
@@ -108,8 +182,8 @@ export function ConnectTokenDialog({
               , then paste it here.
             </div>
           ) : null}
-          <div className="flex flex-col gap-1.5">
-            <span className="text-supporting text-dim">Connect as</span>
+          <div {...stylex.props(styles.scope)}>
+            <span {...sx(styles.supporting, SELECTABLE)}>Connect as</span>
             <Segmented
               label="Connect as"
               size="sm"
@@ -122,9 +196,9 @@ export function ConnectTokenDialog({
               <SegmentedOption value="me">My account</SegmentedOption>
             </Segmented>
           </div>
-          <input
+          <Input
             type="password"
-            className={cn(settingsInputClass, "font-mono")}
+            xstyle={styles.mono}
             value={token}
             onChange={(e) => setToken(e.target.value)}
             placeholder="Paste API token"
@@ -186,40 +260,34 @@ function McpKeyValueRows({
   }
 
   return (
-    <div className="flex flex-col gap-1.5">
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-label font-medium text-dim">{label}</span>
+    <div {...stylex.props(styles.scope)}>
+      <div {...stylex.props(styles.rowHeader)}>
+        <span {...stylex.props(styles.rowLabel)}>{label}</span>
         <Button
           variant="ghost"
-          size="sm"
-          icon={<IconPlus size={14} />}
-          className="phone:min-h-11"
+          size="md"
+          icon={<IconPlus size={20} />}
           onClick={() => onChange([...rows, { name: "", value: "" }])}
         >
           {addLabel}
         </Button>
       </div>
-      <div className="text-meta leading-snug text-faint">{hint}</div>
+      <div {...stylex.props(styles.hint)}>{hint}</div>
       {rows.length > 0 && (
-        <div className="flex flex-col gap-3 phone:gap-4">
+        <div {...stylex.props(styles.rows)}>
           {rows.map((row, index) => (
-            <div
-              key={index}
-              className="grid grid-cols-[minmax(0,2fr)_minmax(0,3fr)_auto] items-center gap-2 phone:grid-cols-[minmax(0,1fr)_auto]"
-            >
+            <div key={index} {...stylex.props(styles.row)}>
               {row.saved ? (
-                <span
-                  className="flex min-h-8 items-center truncate rounded-control border border-line bg-surface px-2.5 font-mono text-sm text-dim phone:min-h-11 phone:text-input-phone"
+                <Input
+                  xstyle={[styles.mono, styles.input]}
                   title={row.name}
-                >
-                  {row.name}
-                </span>
+                  value={row.name}
+                  readOnly
+                  aria-label={`${itemNoun} ${index + 1} name`}
+                />
               ) : (
-                <input
-                  className={cn(
-                    settingsInputClass,
-                    "min-w-0 font-mono phone:min-h-11 phone:text-input-phone",
-                  )}
+                <Input
+                  xstyle={[styles.mono, styles.input]}
                   value={row.name}
                   onChange={(e) => updateRow(index, "name", e.target.value)}
                   placeholder={namePlaceholder}
@@ -228,11 +296,8 @@ function McpKeyValueRows({
                   aria-label={`${itemNoun} ${index + 1} name`}
                 />
               )}
-              <input
-                className={cn(
-                  settingsInputClass,
-                  "min-w-0 font-mono phone:col-span-2 phone:row-start-2 phone:min-h-11 phone:text-input-phone",
-                )}
+              <Input
+                xstyle={[styles.mono, styles.rowValue]}
                 value={row.value}
                 onChange={(e) => updateRow(index, "value", e.target.value)}
                 placeholder={
@@ -246,20 +311,21 @@ function McpKeyValueRows({
                     : `${itemNoun} ${index + 1} value`
                 }
               />
-              <Button
-                variant="ghost"
-                size="sm"
-                icon={<IconX size={16} />}
-                className="shrink-0 phone:col-start-2 phone:row-start-1 phone:size-11"
-                onClick={() =>
-                  onChange(rows.filter((_, rowIndex) => rowIndex !== index))
-                }
-                aria-label={
-                  row.saved
-                    ? `Remove ${row.name}`
-                    : `Remove ${itemNoun.toLowerCase()} ${index + 1}`
-                }
-              />
+              <div {...stylex.props(styles.remove)}>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  icon={<IconX size={20} />}
+                  onClick={() =>
+                    onChange(rows.filter((_, rowIndex) => rowIndex !== index))
+                  }
+                  aria-label={
+                    row.saved
+                      ? `Remove ${row.name}`
+                      : `Remove ${itemNoun.toLowerCase()} ${index + 1}`
+                  }
+                />
+              </div>
             </div>
           ))}
         </div>
@@ -326,14 +392,13 @@ export function AddMcpForm({
     name.trim() && (transport === "http" ? url.trim() : command.trim());
 
   return (
-    <SettingsForm className="mb-[18px] flex flex-col gap-3.5">
+    <SettingsForm className={stylex.props(styles.form).className}>
       <SettingsFormTitle>Add MCP server</SettingsFormTitle>
 
       <SettingsFormRow>
         <SettingsField>
           Name
-          <input
-            className={settingsInputClass}
+          <Input
             value={name}
             onChange={(e) => setName(e.target.value)}
             placeholder="github"
@@ -359,8 +424,7 @@ export function AddMcpForm({
         <>
           <SettingsField>
             URL
-            <input
-              className={settingsInputClass}
+            <Input
               value={url}
               onChange={(e) => setUrl(e.target.value)}
               placeholder="https://api.example.com/mcp"
@@ -383,8 +447,7 @@ export function AddMcpForm({
           <SettingsFormRow>
             <SettingsField>
               Command
-              <input
-                className={settingsInputClass}
+              <Input
                 value={command}
                 onChange={(e) => setCommand(e.target.value)}
                 placeholder="~/bin/my-mcp"
@@ -392,8 +455,7 @@ export function AddMcpForm({
             </SettingsField>
             <SettingsField>
               Args (space-separated)
-              <input
-                className={settingsInputClass}
+              <Input
                 value={args}
                 onChange={(e) => setArgs(e.target.value)}
                 placeholder="run /path/to/server.ts"
@@ -402,8 +464,8 @@ export function AddMcpForm({
           </SettingsFormRow>
           <SettingsField>
             Env (KEY=VALUE, one per line, stored in mcp-config.json)
-            <textarea
-              className={cn(settingsInputClass, "resize-y font-mono")}
+            <Textarea
+              xstyle={styles.mono}
               value={env}
               onChange={(e) => setEnv(e.target.value)}
               rows={2}
@@ -415,8 +477,7 @@ export function AddMcpForm({
 
       <SettingsField>
         Allowed users (optional, comma-separated, blank for everyone)
-        <input
-          className={settingsInputClass}
+        <Input
           value={allowedUsers}
           onChange={(e) => setAllowedUsers(e.target.value)}
           placeholder="Alice, Bob"
@@ -426,7 +487,7 @@ export function AddMcpForm({
       {error && <InlineAlert>{error}</InlineAlert>}
 
       <SettingsFormActions>
-        <Button variant="soft" onClick={onClose} disabled={saving}>
+        <Button variant="ghost" onClick={onClose} disabled={saving}>
           Cancel
         </Button>
         <Button
@@ -527,10 +588,7 @@ export function EditMcpDialog({
         if (!next && !saving) onClose();
       }}
     >
-      <Modal.Content
-        widthClassName="max-w-[34rem]"
-        initialFocus={firstFieldRef}
-      >
+      <Modal.Content width="lg" initialFocus={firstFieldRef}>
         <Modal.Header
           title={`Edit ${displayName(server.name)}`}
           description={
@@ -539,16 +597,12 @@ export function EditMcpDialog({
               : "Local command. Stored environment values stay unless you replace them."
           }
         />
-        <div className="flex flex-col gap-4">
+        <div {...stylex.props(styles.body)}>
           {http ? (
             <>
               <Field label="URL">
-                <input
+                <Input
                   ref={firstFieldRef}
-                  className={cn(
-                    settingsInputClass,
-                    "phone:min-h-11 phone:text-input-phone",
-                  )}
                   value={url}
                   onChange={(e) => setUrl(e.target.value)}
                   placeholder="https://api.example.com/mcp"
@@ -558,7 +612,7 @@ export function EditMcpDialog({
                 />
               </Field>
               {server.urlHasQuery && (
-                <div className="-mt-2 text-meta leading-snug text-faint">
+                <div {...stylex.props(styles.hint, styles.queryHint)}>
                   The saved query string is kept unless you add a new one.
                 </div>
               )}
@@ -581,12 +635,9 @@ export function EditMcpDialog({
           ) : (
             <>
               <Field label="Command">
-                <input
+                <Input
                   ref={firstFieldRef}
-                  className={cn(
-                    settingsInputClass,
-                    "font-mono phone:min-h-11 phone:text-input-phone",
-                  )}
+                  xstyle={styles.mono}
                   value={command}
                   onChange={(e) => setCommand(e.target.value)}
                   placeholder="~/bin/my-mcp"
@@ -596,11 +647,8 @@ export function EditMcpDialog({
                 />
               </Field>
               <Field label="Args (space-separated)">
-                <input
-                  className={cn(
-                    settingsInputClass,
-                    "font-mono phone:min-h-11 phone:text-input-phone",
-                  )}
+                <Input
+                  xstyle={styles.mono}
                   value={args}
                   onChange={(e) => setArgs(e.target.value)}
                   placeholder="run /path/to/server.ts"
@@ -628,11 +676,7 @@ export function EditMcpDialog({
           )}
 
           <Field label="Allowed users (optional, comma-separated, blank for everyone)">
-            <input
-              className={cn(
-                settingsInputClass,
-                "phone:min-h-11 phone:text-input-phone",
-              )}
+            <Input
               value={allowedUsers}
               onChange={(e) => setAllowedUsers(e.target.value)}
               placeholder="Alice, Bob"
@@ -644,19 +688,13 @@ export function EditMcpDialog({
           {error && <InlineAlert>{error}</InlineAlert>}
 
           <Modal.Footer>
-            <Button
-              variant="ghost"
-              onClick={onClose}
-              disabled={saving}
-              className="phone:min-h-11"
-            >
+            <Button variant="ghost" onClick={onClose} disabled={saving}>
               Cancel
             </Button>
             <Button
               variant="primary"
               onClick={() => void handleSave()}
               disabled={saving || !valid}
-              className="phone:min-h-11"
             >
               {saving ? "Saving…" : "Save changes"}
             </Button>

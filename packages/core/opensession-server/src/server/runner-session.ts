@@ -200,6 +200,7 @@ export async function maybeLaunchRunnerRun(
     author: commitAuthorFor(opts.user, sessionPrincipal(session)),
     user: runUser,
     accountUser: runInputs.accountUser,
+    automationAccounts: runInputs.isAutomationSession || undefined,
     mcpGrantUser: runInputs.mcpGrantUser,
     linearGrant: opts.linearGrant,
     fallbackModel: isFixedSubscription(session)
@@ -255,6 +256,7 @@ export async function maybeLaunchRunnerRun(
     publicationPolicy,
     aws: !runInputs.isAutomationSession || agentAwsCredsForUntrustedRuns(),
     trustProfile: runInputs.isAutomationSession ? "automation" : "interactive",
+    automationAccounts: runInputs.isAutomationSession || undefined,
     kind: runInputs.isAutomationSession ? "automation" : "prompt",
     runnerId: runner.id,
     hostId,

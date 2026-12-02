@@ -34,8 +34,10 @@ import type { ScriptRunWire } from "@tellahq/opensession-protocol/session";
 import { writeJsonAtomicAsync } from "./shared/atomic-write";
 import { stateDir } from "./paths";
 import {
-  engineScopeSystemdArgs,
+  literalScopeArgs,
+  scriptScopeSystemdArgs,
   stopUserScopeAndWait,
+  systemdRunVersion,
   systemdUserEnv,
   systemdUserScopesAvailable,
   userScopeActive,
@@ -687,7 +689,8 @@ async function launchHost(input: {
         "--collect",
         "--quiet",
         `--unit=${input.unit}`,
-        ...engineScopeSystemdArgs(),
+        ...literalScopeArgs(await systemdRunVersion()),
+        ...scriptScopeSystemdArgs(),
         // The host forwards SIGTERM and waits for the command's own grace.
         "--property=TimeoutStopSec=20",
         "--",

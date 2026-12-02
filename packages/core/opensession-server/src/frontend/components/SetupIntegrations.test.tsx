@@ -54,10 +54,10 @@ describe("GitHub integration status", () => {
         onSaved={() => {}}
       />,
     );
-    expect(markup).toContain("Automation off");
-    expect(markup).toContain(
-      "Respond to PR webhooks, mentions, labels, and review events.",
-    );
+    // Off reads from the switch and the Set up button, not a chip.
+    expect(markup).not.toContain("Automation off");
+    expect(markup).toContain('aria-label="Enable GitHub automation"');
+    expect(markup).toContain("Reviews, mentions and labels on pull requests.");
     expect(markup).toContain(
       "GitHub App setup controls repository access. This switch only controls PR automation",
     );
@@ -158,7 +158,7 @@ describe("GitHub App onboarding actions", () => {
         onboarding
       />,
     );
-    expect(markup).toContain('class="text-green"');
+    expect(markup).toContain('class="GithubManifestSetup__styles.done"');
     expect(markup).toContain("Install Open Session for GitHub");
     expect(markup).toContain("/mac-app-icon.png");
     expect(markup).toContain("Sign in to GitHub");

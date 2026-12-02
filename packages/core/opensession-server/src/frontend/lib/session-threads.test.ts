@@ -1,9 +1,15 @@
 import { describe, expect, test } from "bun:test";
 import {
+  coordinatedPrs,
   groupThreads,
   isCoordinating,
+  liveThreads,
   sessionThreads,
   spawnedThreadId,
+  spawnedThreadPrompt,
+  startedGoalId,
+  startedSessions,
+  startedGoalName,
   threadState,
   threadStatusLine,
 } from "./session-threads";
@@ -74,6 +80,39 @@ describe("session threads", () => {
   });
 });
 
+describe("liveThreads", () => {
+  test("lists working and asking threads under any root, oldest first, once", () => {
+    const sessions = [
+      session("bks-root", { parentSessionId: undefined }),
+      session("bks-other-root", { parentSessionId: undefined }),
+      session("bks-late", {
+        isRunning: true,
+        createdAt: "2026-11-07T11:00:00Z",
+      }),
+      session("bks-early", {
+        parentSessionId: "bks-other-root",
+        waitingForInput: true,
+        createdAt: "2026-11-07T08:00:00Z",
+      }),
+      session("bks-nested", {
+        parentSessionId: "bks-late",
+        isRunning: true,
+        createdAt: "2026-11-07T10:00:00Z",
+      }),
+      session("bks-idle"),
+      session("bks-failed", {
+        lastRunError: { message: "boom", at: "2026-11-07T10:00:00Z" },
+      }),
+      session("bks-archived", { isRunning: true, archived: true }),
+    ];
+    expect(
+      liveThreads(sessions, ["bks-root", "bks-other-root", "bks-root"]).map(
+        ({ id }) => id,
+      ),
+    ).toEqual(["bks-early", "bks-nested", "bks-late"]);
+  });
+});
+
 describe("threadState", () => {
   test("merged work is shipped even while something else is true", () => {
     expect(
@@ -139,6 +178,24 @@ describe("spawnedThreadId", () => {
     ).toBe("bks-789");
   });
 
+  test("reads the reviewer started by request_review", () => {
+    expect(
+      spawnedThreadId(
+        "mcp__opensession-sessions__request_review",
+        {},
+        "Review started `bks-321`: https://example.test/session/bks-321",
+      ),
+    ).toBe("bks-321");
+    expect(
+      spawnedThreadPrompt("mcp__opensession-sessions__request_review", {
+        focus: "the retry loop",
+      }),
+    ).toBe("Review this change: the retry loop");
+    expect(
+      spawnedThreadPrompt("mcp__opensession-sessions__request_review", {}),
+    ).toBe("Review this change");
+  });
+
   test("ignores other tools and failed calls", () => {
     expect(
       spawnedThreadId("mcp__opensession-sessions__task_status", {}, "x"),
@@ -150,5 +207,108 @@ describe("spawnedThreadId", () => {
         "Depth limit reached",
       ),
     ).toBeNull();
+  });
+});
+
+describe("startedSessions", () => {
+  test("lists workers, created sessions and goals a chat started, newest first", () => {
+    const rows = [
+      session("root"),
+      session("worker", {
+        parentSessionId: "root",
+        createdAt: "2026-11-01T01:00:00Z",
+      }),
+      session("created", {
+        spawnedBy: "root",
+        createdAt: "2026-11-01T03:00:00Z",
+      }),
+      session("goal-run", {
+        goalId: "goal-1",
+        goalStartedFrom: "root",
+        createdAt: "2026-11-01T02:00:00Z",
+      }),
+      session("other", { spawnedBy: "elsewhere" }),
+    ];
+    expect(startedSessions(rows, "root").map((s) => s.id)).toEqual([
+      "created",
+      "goal-run",
+      "worker",
+    ]);
+  });
+});
+
+describe("startedGoalId", () => {
+  test("reads the goal a create_goal call started, through mcp_call too", () => {
+    const result =
+      "Created goal *Ship it* [`goal-01a2-b3`], mode code. First wake soon.";
+    expect(
+      startedGoalId("mcp__opensession-goals__create_goal", {}, result),
+    ).toBe("goal-01a2-b3");
+    const input = {
+      name: "opensession-goals_create_goal",
+      arguments: { name: "Ship it", mission: "…" },
+    };
+    expect(startedGoalId("mcp_call", input, result)).toBe("goal-01a2-b3");
+    expect(startedGoalName("mcp_call", input)).toBe("Ship it");
+  });
+
+  test("ignores other tools and failed calls", () => {
+    expect(
+      startedGoalId("mcp__opensession-goals__get_goal", {}, "Created goal x"),
+    ).toBeNull();
+    expect(
+      startedGoalId("mcp__opensession-goals__create_goal", {}, "Error: nope"),
+    ).toBeNull();
+  });
+});
+
+describe("coordinated PRs", () => {
+  test("lists the root's and its threads' PRs once, needing attention first", () => {
+    const shared = {
+      repo: "acme",
+      branch: "feature",
+      number: 7,
+      url: "https://github.com/org/acme/pull/7",
+      state: "OPEN" as const,
+    };
+    const prs = coordinatedPrs(
+      [
+        session("bks-root", {
+          parentSessionId: undefined,
+          prs: [{ ...shared, source: "discovered" }],
+        }),
+        session("thread-a", { prs: [{ ...shared, source: "primary" }] }),
+        session("thread-b", {
+          prs: [
+            {
+              repo: "acme",
+              branch: "fix",
+              number: 9,
+              state: "OPEN",
+              source: "primary",
+              checks: { total: 2, passed: 1, failed: 1, pending: 0 },
+            },
+            {
+              repo: "acme",
+              branch: "old",
+              number: 3,
+              state: "MERGED",
+              source: "linked",
+            },
+            { repo: "acme", branch: "bare", source: "attached" },
+          ],
+        }),
+        session("elsewhere", {
+          parentSessionId: "bks-other",
+          prs: [{ repo: "acme", branch: "x", number: 1, source: "primary" }],
+        }),
+      ],
+      "bks-root",
+    );
+    expect(prs.map(({ pr, session }) => [pr.number, session.id])).toEqual([
+      [9, "thread-b"],
+      [7, "thread-a"],
+      [3, "thread-b"],
+    ]);
   });
 });

@@ -1,5 +1,6 @@
+import * as stylex from "@stylexjs/stylex";
 import { Button } from "../../ui/button";
-import { cn } from "../../ui/cn";
+import { space, stroke } from "../../ui/tokens.stylex";
 import { Tooltip } from "../../ui/tooltip";
 import { IconSidebarRight } from "../icons";
 
@@ -21,14 +22,11 @@ export function SidePanelToggle({
         variant="ghost"
         size="md"
         // Passed as `icon` (not children) so the primitive keeps its 32px
-        // icon-only square, the size of the ⋯ and share buttons beside it.
-        className={cn(
-          "rounded-control text-dim hover:bg-hover hover:text-fg",
-          // Land on the header's spot: its actions end 18px from the edge,
-          // the strip's px-2 gives 8, and the strip's bottom border pulls
-          // centered content half a pixel up.
-          inPanel && "mr-2.5 mt-px shrink-0",
-        )}
+        // icon-only squircle, the size of the ⋯ and share buttons beside it.
+        // Land on the header's spot: its actions end 18px from the edge,
+        // the strip's px-2 gives 8, and the strip's bottom border pulls
+        // centered content half a pixel up.
+        xstyle={inPanel && styles.inPanel}
         onClick={onClick}
         aria-label="Toggle side panel"
         icon={<IconSidebarRight size={22} />}
@@ -36,3 +34,11 @@ export function SidePanelToggle({
     </Tooltip>
   );
 }
+
+const styles = stylex.create({
+  inPanel: {
+    marginTop: stroke.hairline,
+    marginInlineEnd: space.s10,
+    flexShrink: 0,
+  },
+});

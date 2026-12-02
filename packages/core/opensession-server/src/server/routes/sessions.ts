@@ -19,6 +19,7 @@ import {
   skipPendingAskForMessage,
 } from "../asks";
 import { prepareEntriesForWire, transcriptMatchSnippet } from "../jsonl-parser";
+import { sessionThread } from "../session-thread";
 import { classifyEntry } from "@tellahq/opensession-protocol/notices";
 import {
   pastedTextsFromWire,
@@ -144,6 +145,7 @@ import {
   loadSidebarSessionScopeContext,
   parseSidebarSessionScope,
   scopeSessionsForSidebar,
+  sidebarClaimedSessionIds,
   sessionIsRecentTeamActivity,
   sidebarSessionScopeKey,
   type SidebarSessionScope,
@@ -804,7 +806,10 @@ const SIDEBAR_AUTOMATION_RUNS = 5;
  */
 export function sidebarLiveSessions<
   T extends UnifiedSession & SessionListSignals,
->(sessions: T[]): Array<T & { automationRunCount?: number }> {
+>(
+  sessions: T[],
+  claimedSessionIds: ReadonlySet<string> = new Set(),
+): Array<T & { automationRunCount?: number }> {
   const byAutomation = new Map<string, T[]>();
   for (const session of sessions) {
     if (!session.automation) continue;
@@ -824,7 +829,8 @@ export function sidebarLiveSessions<
       if (
         sessionIsRecentTeamActivity(row, now) ||
         row.waitingForInput ||
-        row.manualStatus
+        row.manualStatus ||
+        claimedSessionIds.has(row.id)
       )
         keep.add(row);
     }
@@ -1073,13 +1079,19 @@ function refreshSidebarSessionsResponse(
     async (revision) => {
       const signals = await sessionListRuntimeSignals();
       const context = sessionEnrichmentContext();
-      const indexed = await indexedSidebarSessions(scope.selectedSessionId);
+      const claimed = await sidebarClaimedSessionIds(scope.user);
+      const indexed = await indexedSidebarSessions(
+        scope.selectedSessionId,
+        claimed,
+      );
       const sliced = await mapYielding(
         indexed ?? (await getCachedSessionsAsync("exclude")),
         (session) => enrichSession(session, signals, context, "row"),
       );
       shareWorkspacePrRefs(sliced);
-      const bounded = indexed ? sliced : sidebarLiveSessions(sliced);
+      const bounded = indexed
+        ? sliced
+        : sidebarLiveSessions(sliced, new Set(claimed));
       const scoped = scopeSessionsForSidebar(
         bounded,
         scope,
@@ -1656,6 +1668,23 @@ export async function handleSessionsRoutes(
     return Response.json(
       prepareEntriesForWire(await mergedSessionTranscriptAsync(session)),
     );
+  }
+
+  // A session as a thread (Needs you): its first ask, a count of what sits
+  // between, and the latest turn; `?all=1` sends every message instead.
+  {
+    const m = path.match(/^\/api\/sessions\/(.+)\/thread$/);
+    if (m && req.method === "GET") {
+      const session = await findSessionAsync(decodeURIComponent(m[1]));
+      if (!session)
+        return Response.json({ error: "Session not found" }, { status: 404 });
+      return Response.json(
+        sessionThread(
+          prepareEntriesForWire(await mergedSessionTranscriptAsync(session)),
+          { all: url.searchParams.get("all") === "1" },
+        ),
+      );
+    }
   }
 
   // One transcript entry, unclamped. The WS wire clamps giant entry contents

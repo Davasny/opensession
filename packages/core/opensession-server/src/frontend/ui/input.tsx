@@ -1,5 +1,67 @@
 import * as React from "react";
-import { cn } from "./cn";
+import * as stylex from "@stylexjs/stylex";
+import { field } from "./field-styles";
+import { SettingsOnboarding } from "./settings-onboarding";
+import { sx, type Styles } from "./sx";
+import {
+  color,
+  controlHeight,
+  leading,
+  media,
+  space,
+  text,
+  weight,
+} from "./tokens.stylex";
+
+const styles = stylex.create({
+  field: {
+    display: "flex",
+    minWidth: 0,
+    flexDirection: "column",
+    gap: space.s6,
+  },
+  label: { fontSize: text.label, fontWeight: weight.medium, color: color.dim },
+  /** A draft typed straight onto its surface (a composer, a reply box):
+   *  no well, no edge, no padding of its own, the body size. The surface it
+   *  sits on is the field; the caller places it. */
+  bare: {
+    display: "block",
+    width: "100%",
+    resize: "none",
+    borderStyle: "none",
+    backgroundColor: "transparent",
+    padding: space.s0,
+    outlineStyle: "none",
+    fontSize: { default: text.body, [media.phone]: text.inputPhone },
+    lineHeight: leading.body,
+    color: { default: color.fg, "::placeholder": color.faint },
+  },
+  // An Input's bare look: the size's height and type without the well.
+  inputBare: {
+    borderStyle: "none",
+    backgroundColor: color.transparent,
+    paddingInline: space.s0,
+  },
+  // First run (`SettingsOnboarding`): every field is 36px at body size. A
+  // phone keeps a single-line field's 44px touch height over that floor, and
+  // its no-zoom text size. Merged after the size, before the caller's xstyle.
+  inputOnboarding: {
+    height: { default: controlHeight.lg, [media.phone]: controlHeight.touch },
+    minHeight: controlHeight.lg,
+    paddingInline: space.s12,
+    fontSize: { default: text.body, [media.phone]: text.inputPhone },
+    lineHeight: leading.body,
+  },
+  multilineOnboarding: { minHeight: controlHeight.lg },
+  grid: {
+    display: "grid",
+    gridTemplateColumns: {
+      default: "repeat(2, minmax(0, 1fr))",
+      [media.phone]: "repeat(1, minmax(0, 1fr))",
+    },
+    gap: space.s12,
+  },
+});
 
 /**
  * Field primitive — the shared optics for single-line inputs, multi-line
@@ -12,42 +74,26 @@ import { cn } from "./cn";
  * single loudest reason a form here reads as assembled from parts rather than
  * designed.
  *
- * So the scale is deliberately Button's scale, step for step: same heights,
- * same horizontal padding, same one radius. A field and a button of the same
- * size are the same box; only the fill and the border differ, which is the
- * distinction that should carry (a well you type into vs. a plate you press).
+ * So the heights are deliberately Button's, step for step. The corner is not:
+ * buttons are pills, and a field keeps the soft `rounded-control` rect, the
+ * way macOS pairs a rounded text field with a capsule button. The shape is
+ * what says which is a well you type into and which a plate you press.
  *
- * The fill is `bg-surface` — the page's own surface, so a field reads as a
- * well cut into the group it sits in rather than another raised card. Focus
- * moves the border to the accent instead of adding a ring: the accent is ink
- * now, so a full-strength border is legible in both themes and costs no
- * layout.
+ * The well is filled, not outlined: translucent ink that deepens under the
+ * pointer and while you type, with no border and no accent ring. See
+ * `field.base` in field-styles.ts.
  */
 
-type Size = "sm" | "md" | "lg";
-
-/** Height/padding/type per step — mirrors `Button`'s `sizes`.
- * Inputs take the exact step height rather than only a minimum, so their
- * single line can be centered consistently across Chromium and WebKit. */
-const sizes: Record<Size, string> = {
-  sm: "min-h-[26px] px-2 text-xs [&:where(input)]:h-[26px]",
-  md: "min-h-8 px-2.5 text-sm [&:where(input)]:h-8",
-  lg: "min-h-9 px-3 text-base [&:where(input)]:h-9",
-};
+/** `inline` renames a label in place: see `field.inline`. */
+type Size = "sm" | "md" | "lg" | "inline";
 
 /**
- * Everything a field shares regardless of element: corner, fill, border,
- * placeholder, focus, disabled. Exported for the few natively-styled controls
+ * The field's classes as one string, for the few natively-styled controls
  * that cannot be one of the components below (a `<select>` needing its own
- * appearance reset, a contenteditable).
+ * appearance reset, a contenteditable). The caller's hook classes land last.
  */
-export const fieldClass =
-  // Block padding and a one-line box center input text vertically. The element
-  // selector deliberately leaves multiline textareas and native selects alone.
-  "w-full rounded-control border border-line bg-surface text-fg outline-none transition-colors placeholder:text-faint focus:border-accent disabled:cursor-default disabled:opacity-40 [&:where(input)]:py-0 [&:where(input)]:leading-none";
-
 export function fieldClasses(size: Size = "md", className?: string) {
-  return cn(fieldClass, sizes[size], className);
+  return sx([field.base, field[size]], className).className;
 }
 
 // `ComponentProps` rather than `ComponentPropsWithoutRef`: under React 19 a ref
@@ -58,22 +104,72 @@ export function fieldClasses(size: Size = "md", className?: string) {
 // end.
 type InputProps = Omit<React.ComponentProps<"input">, "size"> & {
   size?: Size;
+  /** `bare` drops the well (edge, fill, side padding) for a field set in a
+   *  surface that already is one, like a picker's search line; the size's
+   *  height and type stay. */
+  appearance?: "field" | "bare";
+  /** StyleX merged after the primitive's own styles in one call, so it wins
+   *  by argument order. Never pass StyleX through `className`. */
+  xstyle?: Styles;
 };
 
-export function Input({ className, size = "md", ...props }: InputProps) {
-  return <input className={fieldClasses(size, className)} {...props} />;
+export function Input({
+  className,
+  size = "md",
+  appearance = "field",
+  xstyle,
+  ...props
+}: InputProps) {
+  const onboarding = React.useContext(SettingsOnboarding);
+  return (
+    <input
+      {...sx(
+        [
+          field.base,
+          field[size],
+          appearance === "bare" && styles.inputBare,
+          onboarding && styles.inputOnboarding,
+          xstyle,
+        ],
+        className,
+      )}
+      {...props}
+    />
+  );
 }
 
 type TextareaProps = React.ComponentProps<"textarea"> & {
   size?: Size;
+  /** `bare` drops the well for a draft typed straight onto its surface
+   *  (a composer); `size` does not apply to it. */
+  appearance?: "field" | "bare";
+  /** StyleX styles merged after the appearance, for a surface that owns its
+   *  field's metrics (the session composer's `composer.field`). */
+  xstyle?: Styles;
 };
 
 /** Multi-line entry. Vertically resizable and padded like a paragraph rather
  *  than a single line, but the same well as `Input` in every other respect. */
-export function Textarea({ className, size = "md", ...props }: TextareaProps) {
+export function Textarea({
+  className,
+  size = "md",
+  appearance = "field",
+  xstyle,
+  ...props
+}: TextareaProps) {
+  const onboarding = React.useContext(SettingsOnboarding);
   return (
     <textarea
-      className={fieldClasses(size, cn("resize-y py-2", className))}
+      {...sx(
+        [
+          appearance === "bare"
+            ? styles.bare
+            : [field.base, field[size], size !== "inline" && field.textarea],
+          onboarding && styles.multilineOnboarding,
+          xstyle,
+        ],
+        className,
+      )}
       {...props}
     />
   );
@@ -81,6 +177,9 @@ export function Textarea({ className, size = "md", ...props }: TextareaProps) {
 
 type SelectProps = Omit<React.ComponentProps<"select">, "size"> & {
   size?: Size;
+  /** StyleX merged after the primitive's own styles in one call, so it wins
+   *  by argument order. Never pass StyleX through `className`. */
+  xstyle?: Styles;
 };
 
 /** Native select in the field shape. `ui/select` is the default now: it wears
@@ -88,10 +187,25 @@ type SelectProps = Omit<React.ComponentProps<"select">, "size"> & {
  *  dropdown. Reach for this one only when you specifically want the OS picker
  *  or a native select's own keyboard behaviour (see `PaletteSelect`,
  *  `SessionSearch`). */
-export function Select({ className, size = "md", ...props }: SelectProps) {
+export function Select({
+  className,
+  size = "md",
+  xstyle,
+  ...props
+}: SelectProps) {
+  const onboarding = React.useContext(SettingsOnboarding);
   return (
     <select
-      className={fieldClasses(size, cn("cursor-pointer", className))}
+      {...sx(
+        [
+          field.base,
+          field[size],
+          field.select,
+          onboarding && styles.multilineOnboarding,
+          xstyle,
+        ],
+        className,
+      )}
       {...props}
     />
   );
@@ -117,11 +231,8 @@ export function Field({
   children: React.ReactNode;
 }) {
   return (
-    <label
-      className={cn("flex min-w-0 flex-col gap-1.5", className)}
-      {...props}
-    >
-      <span className="text-label font-medium text-dim">{label}</span>
+    <label {...sx(styles.field, className)} {...props}>
+      <span {...stylex.props(styles.label)}>{label}</span>
       {children}
     </label>
   );
@@ -134,10 +245,5 @@ export function FieldGrid({
   className,
   ...props
 }: React.ComponentPropsWithoutRef<"div">) {
-  return (
-    <div
-      className={cn("grid grid-cols-2 gap-3 phone:grid-cols-1", className)}
-      {...props}
-    />
-  );
+  return <div {...sx(styles.grid, className)} {...props} />;
 }

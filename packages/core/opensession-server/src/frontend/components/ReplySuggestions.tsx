@@ -1,9 +1,14 @@
 import React from "react";
 import { motion } from "motion/react";
+import type { QuickAction } from "../lib/quick-actions";
 import type { ReplySuggestion } from "../lib/reply-suggestions";
+import { CopyCheck, useCopy } from "../ui/copy";
 import { duration, ease } from "../ui/motion";
 import { Tooltip } from "../ui/tooltip";
-import { cn } from "../ui/cn";
+import * as stylex from "@stylexjs/stylex";
+import { color, space } from "../ui/tokens.stylex";
+import { FloatingPillButton } from "../ui/floating-pill-button";
+import { IconArrowUpRight, IconCopy } from "./icons";
 
 /**
  * Quick-reply chips above the session composer: the two or three replies the
@@ -30,57 +35,101 @@ import { cn } from "../ui/cn";
  */
 
 /**
- * The composer's own material, at the composer's own height off the page.
- *
- * The row sits just above the input and belongs to it, so the two are read
- * together and any difference between them is read as depth. Glass over a blur
- * was that difference: translucent against the input's solid paper, and a
- * tight `sm` cast against its wide `soft` one, which put the pills on a lower
- * plane than the box they lead into. They wear its fill, its edge colour and
- * the same cast at half the scale instead. `md` IS `soft` halved (10/28
- * against 20/56, 10% ink against 12%), which is what a smaller object on the
- * same plane throws: `soft`'s own 20px offset under a 28px pill would put the
- * cast's core below the pill and read as a grey underline rather than a lift.
- *
- * The one thing it does not take from the composer is how faint the hairline
- * is (65% of the edge colour against the composer's 35%). That is the argument
- * `--dialog-ring` makes in base.css: the smaller the box, the more of its
- * shape the outline has to hold, and at the composer's weight a 28px pill on a
- * white page loses its ends.
- *
- * Solid rather than glass also means the answer underneath is covered rather
- * than blurred, so no `backdrop-filter` is needed to keep the label legible.
- *
- * What keeps the row quiet is its ink, not its surface: dim at medium weight,
- * no icon, against the near-black semibold of the transcript's own pills.
- *
- * The 28px height is fixed rather than left to the label, because
- * SUGGESTIONS_CLEARANCE is measured from it and inherited leading would
- * otherwise decide how much of the answer the row covers.
+ * Each chip is the floating pill's small quiet form (`FloatingPillButton`
+ * `kind="chip"`, ui/floating-pill): the opaque lid and floating ring every
+ * pill over the transcript shares, at 28px, dim at medium weight, no icon.
+ * Its height is fixed because SUGGESTIONS_CLEARANCE is measured from it.
  */
-const chip =
-  "relative inline-flex h-7 w-full items-center whitespace-nowrap rounded-[999px] px-3 " +
-  "bg-[var(--composer-surface)] " +
-  "[--smooth-ring-color:var(--composer-border)] smooth-shadow-ring-md " +
-  "text-label font-medium text-dim transition-[color,scale] " +
-  "hover:text-fg focus-visible:text-fg active:scale-[0.96] " +
-  // The hover wash layers over the lid rather than replacing it, so it paints
-  // on a pseudo-element, which needs the pill's corner treatment of its own:
-  // base.css grants `corner-shape` by matching `rounded-*` on an ELEMENT, and
-  // a pseudo-element matches no selector.
-  "before:pointer-events-none before:absolute before:inset-0 before:rounded-[inherit] " +
-  "before:[corner-shape:inherit] before:bg-transparent before:transition-colors " +
-  "before:content-[''] hover:before:bg-hover focus-visible:before:bg-hover " +
-  "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fg";
+
+const FADE = `linear-gradient(to right, var(--reply-fade-start) 0, ${color.mask} ${space.s16}, ${color.mask} calc(100% - ${space.s16}), var(--reply-fade-end) 100%)`;
+
+const styles = stylex.create({
+  /** One row that scrolls sideways rather than wrapping: a second line costs
+   *  the transcript real height, and these are optional. The caller floats it
+   *  over the transcript, so the row spans the whole column while the chips
+   *  fill only part of it: nothing but the chips takes a click. */
+  row: {
+    display: "flex",
+    gap: space.s6,
+    overflowX: "auto",
+    scrollbarWidth: "none",
+    "::-webkit-scrollbar": { display: "none" },
+    pointerEvents: "none",
+    // Fade only the edge with more content. A hard clip beside Next made a
+    // complete chip look broken, while the fade says the row scrolls.
+    "--reply-fade-start": {
+      default: color.mask,
+      ":is([data-overflow-start])": color.transparent,
+    },
+    "--reply-fade-end": {
+      default: color.mask,
+      ":is([data-overflow-end])": color.transparent,
+    },
+    WebkitMaskImage: FADE,
+    maskImage: FADE,
+  },
+  chip: { pointerEvents: "auto", flexShrink: 0 },
+  dim: { color: color.dim },
+  faint: { color: color.faint },
+});
 
 interface Props {
   suggestions: ReplySuggestion[];
+  /** Deterministic zero-latency actions (copy fences, human-action URLs). */
+  quickActions?: QuickAction[];
   /** Hands back the chip's full text for the composer to receive as a draft. */
   onPick: (text: string) => void;
   className?: string;
 }
 
-export function ReplySuggestions({ suggestions, onPick, className }: Props) {
+function CopyQuickActionPill({
+  action,
+  delay,
+}: {
+  action: Extract<QuickAction, { kind: "copy" }>;
+  delay: number;
+}) {
+  const { copied, copy } = useCopy();
+  const preview =
+    action.value.length > 140 ? action.value.slice(0, 140) + "…" : action.value;
+  return (
+    <motion.div
+      {...stylex.props(styles.chip)}
+      initial={{ opacity: 0, y: 3 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ duration: duration.base, ease, delay }}
+    >
+      <Tooltip label={preview} side="top" multiline>
+        <FloatingPillButton
+          kind="chip"
+          onClick={() =>
+            copy(action.value, { toast: action.label + " copied" })
+          }
+          aria-label={copied ? "Copied" : action.label}
+        >
+          <CopyCheck
+            copied={copied}
+            size={14}
+            idle={
+              <IconCopy
+                size={20}
+                className={stylex.props(styles.dim).className}
+              />
+            }
+          />
+          <span>{copied ? "Copied" : action.label}</span>
+        </FloatingPillButton>
+      </Tooltip>
+    </motion.div>
+  );
+}
+
+export function ReplySuggestions({
+  suggestions,
+  quickActions = [],
+  onPick,
+  className,
+}: Props) {
   const rowRef = React.useRef<HTMLDivElement>(null);
 
   React.useEffect(() => {
@@ -106,30 +155,50 @@ export function ReplySuggestions({ suggestions, onPick, className }: Props) {
       observer.disconnect();
       row.removeEventListener("scroll", syncEdges);
     };
-  }, [suggestions]);
+  }, [suggestions, quickActions]);
 
-  if (!suggestions.length) return null;
+  if (!suggestions.length && !quickActions.length) return null;
   return (
     <div
       ref={rowRef}
-      className={cn(
-        // One row that scrolls sideways rather than wrapping: a second line
-        // costs the transcript real height, and these are optional.
-        "flex gap-1.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
-        // Fade only the edge with more content. A hard clip beside Next made
-        // a complete chip look broken, while the fade says the row scrolls.
-        "[--reply-fade-start:#000] [--reply-fade-end:#000] " +
-          "data-[overflow-start]:[--reply-fade-start:transparent] data-[overflow-end]:[--reply-fade-end:transparent] " +
-          "[-webkit-mask-image:linear-gradient(to_right,var(--reply-fade-start)_0,#000_16px,#000_calc(100%_-_16px),var(--reply-fade-end)_100%)] " +
-          "[mask-image:linear-gradient(to_right,var(--reply-fade-start)_0,#000_16px,#000_calc(100%_-_16px),var(--reply-fade-end)_100%)]",
-        // The caller floats this over the transcript, so the row spans the
-        // whole column while the chips fill only part of it. Nothing but the
-        // chips may take a click: the rest of that band is transcript you
-        // should still be able to select and reach.
-        "pointer-events-none",
-        className,
-      )}
+      // The caller's placement classes land after the row's own.
+      className={`${stylex.props(styles.row).className ?? ""}${
+        className ? ` ${className}` : ""
+      }`}
     >
+      {quickActions.map((action, i) =>
+        action.kind === "copy" ? (
+          <CopyQuickActionPill
+            key={action.id}
+            action={action}
+            delay={i * 0.04}
+          />
+        ) : (
+          <motion.div
+            key={action.id}
+            {...stylex.props(styles.chip)}
+            initial={{ opacity: 0, y: 3 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: duration.base, ease, delay: i * 0.04 }}
+          >
+            <Tooltip label={action.url} side="top" multiline>
+              <FloatingPillButton
+                kind="chip"
+                render={
+                  <a href={action.url} target="_blank" rel="noreferrer" />
+                }
+                aria-label={action.label}
+              >
+                <span>{action.label}</span>
+                <IconArrowUpRight
+                  size={20}
+                  className={stylex.props(styles.faint).className}
+                />
+              </FloatingPillButton>
+            </Tooltip>
+          </motion.div>
+        ),
+      )}
       {suggestions.map((s, i) => (
         // The animation rides a wrapper rather than the button itself: the
         // button is Base UI's tooltip trigger, which renders INTO the element
@@ -137,19 +206,22 @@ export function ReplySuggestions({ suggestions, onPick, className }: Props) {
         // injected props are known to get lost.
         <motion.div
           key={`${s.label}-${i}`}
-          className="pointer-events-auto shrink-0"
+          {...stylex.props(styles.chip)}
           // The row arrives seconds after the turn ends, so it fades in from
           // its own size rather than sliding: something appearing above the
           // composer while you are reading should not also move. The small
           // stagger reads as one row settling rather than four arrivals.
           initial={{ opacity: 0, y: 3 }}
           animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: duration.base, ease, delay: i * 0.04 }}
+          transition={{
+            duration: duration.base,
+            ease,
+            delay: (quickActions.length + i) * 0.04,
+          }}
         >
           <Tooltip label={s.text} side="top" multiline>
-            <button
-              type="button"
-              className={chip}
+            <FloatingPillButton
+              kind="chip"
               onClick={() => onPick(s.text)}
               // The label is the short form; the sentence it stands for is
               // what lands in the draft, so name it for a screen reader
@@ -157,7 +229,7 @@ export function ReplySuggestions({ suggestions, onPick, className }: Props) {
               aria-label={s.text}
             >
               {s.label}
-            </button>
+            </FloatingPillButton>
           </Tooltip>
         </motion.div>
       ))}

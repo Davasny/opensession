@@ -20,6 +20,7 @@ import {
   readdir as fsReaddir,
   realpath as fsRealpath,
   stat as fsStat,
+  unlink as fsUnlink,
   writeFile as fsWriteFile,
 } from "fs/promises";
 import { createHash } from "node:crypto";
@@ -52,6 +53,7 @@ import {
   isCodexUsageLimitError,
 } from "./runner-shared";
 import { ensureAnthropicBridge } from "./anthropic-bridge";
+import { CLAUDE_SDK_SESSION_FILE } from "./claude-sdk-session-file";
 import {
   FALLBACK_CONTEXT_WINDOW,
   FALLBACK_MAX_TOKENS,
@@ -62,8 +64,12 @@ import {
   type ModelProviderConfig,
   type PiProviderCatalog,
 } from "./model-providers";
+import { VERTEX_PROVIDER_ID, vertexFallbackModel } from "./vertex-provider";
 import { markCodexExhausted, type CodexAccount } from "./codex-accounts";
-import { pickAccount as pickClaudeAccount } from "./claude-accounts";
+import {
+  pickAccount as pickClaudeAccount,
+  runBillingLogin,
+} from "./claude-accounts";
 import {
   bindXaiAccount,
   markXaiExhausted,
@@ -101,6 +107,22 @@ import {
   sessionLink,
 } from "./run-instructions";
 import { stampIncidentDeclaration } from "./incident-declarations";
+import {
+  createPiGuidanceDiscovery,
+  piGuidanceDiscoveryTools,
+} from "./pi-guidance";
+import {
+  PiResourceLockManager,
+  piResourceLockTools,
+} from "./pi-resource-locks";
+import {
+  makePiApplyPatchTool,
+  modelPromptAdaptation,
+  usesApplyPatchTool,
+} from "./pi-apply-patch";
+import { piExecutorHealthTools } from "./pi-executor-health";
+import { piSecretRedactionTools } from "./pi-secret-redaction";
+import { piSkillUnlockTools } from "./pi-skill-tools";
 import {
   guardStripeApprovalCall,
   recordStripeDraftInvoice,
@@ -150,11 +172,21 @@ import {
 } from "./transcript-persistence";
 import { transcript } from "./actor-transcript";
 import { transcriptForwarder } from "./transcript-forward";
-import { gitIdentityEnv, type GitIdentity } from "./shared/user-mappings";
-import { humanPrompter, providerAccountUser } from "./session-actors";
+import {
+  gitIdentityEnv,
+  timezoneForUser,
+  type GitIdentity,
+} from "./shared/user-mappings";
+import {
+  humanPrompter,
+  interactivePrompter,
+  providerAccountUser,
+} from "./session-actors";
 import {
   GITHUB_RUN_AUTH_FILE_ENV,
   githubRunOwnerLogin,
+  githubUserAuthActive,
+  githubUserLoginForRun,
   githubUserRunEnv,
   projectedGithubRunEnv,
 } from "./github-auth";
@@ -174,6 +206,22 @@ import {
 } from "./pi-runtime-binding";
 import { createPiMcpBridge, type PiMcpBridge } from "./pi-mcp-bridge";
 import { controlPlaneWorkloadCommand, stopUserScope } from "./systemd-scopes";
+import {
+  contextBreakdown,
+  estimateFixedContext,
+  piCompactionReserveTokens,
+} from "./pi-context";
+import {
+  BACKGROUND_START_WAIT_S,
+  BACKGROUND_STATUS_MAX_WAIT_S,
+  BACKGROUND_STATUS_WAIT_S,
+  createLocalBackgroundShells,
+  createRemoteBackgroundShells,
+  shellReportText,
+  type BackgroundShells,
+  type LocalShellProcess,
+  type ShellReport,
+} from "./pi-background-shell";
 import {
   createMcpRuntime,
   splitMcpMigrationBoundary,
@@ -196,17 +244,27 @@ import {
   runRemoteCommand,
   type RemoteWorkspace,
 } from "./remote-workspace";
+import { isBrokeredGithubVariable } from "./sandbox/github-credential-broker";
 import type { TranscriptEntry } from "./types";
 import type { RunAgentOpts } from "./agent-runner";
 import {
   ensureContainerShimDir,
   sessionContainerEnv,
 } from "./session-containers";
-import type { StreamEvent, ImageInput, TurnUsage } from "./run-events";
+import type {
+  StreamEvent,
+  ImageInput,
+  RunActivity,
+  TurnUsage,
+} from "./run-events";
 
 const g = globalThis as any;
 
 const PROVIDER = "pi" as const;
+/** How often a Sandbox run re-resolves its GitHub credentials. Installation
+ *  tokens are re-minted once under five minutes remain, so this keeps the
+ *  token the server hands out at least a minute from expiry. */
+const SANDBOX_GITHUB_REFRESH_MS = 4 * 60_000;
 export const PI_MODEL_PREFIX = "pi/";
 
 /** Fresh authority for an unattended GitHub code run. Host recovery resolves
@@ -260,11 +318,122 @@ export async function githubReadReposRunEnv(
   return githubServiceReadReposEnv(repo.ghRepo, readRepos);
 }
 
+/** Whose GitHub credential a turn may hold, decided once so the shell token
+ * (runGithubEnv), the merge guard and the session context's identity lines
+ * all read the same answer. */
+export interface RunGithubActor {
+  /** The identity runGithubEnv and githubRunOwnerLogin resolve. */
+  user: string | undefined;
+  /** The turn may hold `user`'s own token; runGithubEnv still falls back to
+   *  the App token when they turn out not to be connected. */
+  ownerTurn: boolean;
+  /** The person who sent this turn, when one did and their own GitHub
+   *  access is what they would expect; the session context names them when
+   *  the turn ends up without it. Null for machine and unattended turns. */
+  person: string | null;
+  /** Why `person` cannot hold their own token this turn, known up front.
+   *  Null when nothing rules it out. */
+  blocked: string | null;
+}
+
+/**
+ * The person a turn acts as on GitHub (docs/setup/github.md, "Who holds which
+ * credential").
+ *
+ * - A person who steers an automation-owned session (`steeredBy`, set only
+ *   for a sender who pressed send themselves) acts as themselves: their own
+ *   connected account, resolved by exact identity mapping, never the
+ *   simple-mode sole account and never the automation owner's. A Sandbox
+ *   automation run never holds a person's token. The automation's own ticks,
+ *   wakes and scheduled prompts carry no `steeredBy` and stay unattended.
+ * - Otherwise the sender (or the session owner behind an auto-continue)
+ *   of an attended interactive-kind turn. Every machine sender into a
+ *   person's session (a worker report, another agent's message, a review
+ *   handoff, a CI notice, a check-back a machine turn scheduled) acts for
+ *   the session owner the same way, so agents working in that session keep
+ *   the owner's publication workflow and may merge PRs.
+ */
+export function resolveRunGithubActor(input: {
+  /** The run's user; automation-owned sessions pass none. */
+  user?: string | null;
+  /** The commit author's name: the owner behind an auto-continue. */
+  authorName?: string | null;
+  steeredBy?: string | null;
+  unattended: boolean;
+  journalKind?: string;
+  remote: boolean;
+}): RunGithubActor {
+  const interactiveKind = INTERACTIVE_KINDS.has(
+    baseJournalKind(input.journalKind),
+  );
+  // Sandbox launchers normalize steered automation turns to "automation".
+  // Keep their sender for the denial note; remote turns remain ineligible.
+  const steerer =
+    interactiveKind || input.remote
+      ? interactivePrompter(input.steeredBy)
+      : null;
+  if (steerer) {
+    const blocked = input.remote
+      ? "a Sandbox automation run never holds a person's token"
+      : githubUserLoginForRun(steerer)
+        ? null
+        : unconnectedReason(steerer);
+    return { user: steerer, ownerTurn: !blocked, person: steerer, blocked };
+  }
+  const sender = githubCredentialUser(input.user, input.authorName);
+  const user = humanPrompter(sender) ? sender : input.authorName || undefined;
+  const ownerTurn =
+    !input.unattended && interactiveKind && humanPrompter(user) !== null;
+  return {
+    user,
+    ownerTurn,
+    person: ownerTurn ? humanPrompter(user) : null,
+    blocked: null,
+  };
+}
+
+function unconnectedReason(person: string): string {
+  return githubUserAuthActive()
+    ? `${person} has no connected GitHub account on this instance`
+    : "per-user GitHub sign-in is off on this instance";
+}
+
+/** The session-context line for a person whose own GitHub access this turn
+ * could not get, or null when it holds their token, nobody is behind it, or
+ * gh uses the host's own login. Outside operator mode an interactive turn's
+ * App token is the norm and goes unremarked; a steered automation turn always
+ * says it. */
+export function runGithubAccessNote(input: {
+  actor: RunGithubActor;
+  steered: boolean;
+  isCode: boolean;
+  ownerLogin: string | null;
+  hostLogin: boolean;
+}): string | null {
+  const { actor } = input;
+  if (!input.isCode || input.hostLogin || input.ownerLogin || !actor.person)
+    return null;
+  // Outside operator mode, or on a host whose launcher already chose the
+  // credential, an interactive turn's App token is expected.
+  if (
+    !input.steered &&
+    (!githubUserAuthActive() || process.env[GITHUB_RUN_AUTH_FILE_ENV])
+  )
+    return null;
+  const reason = actor.blocked ?? unconnectedReason(actor.person);
+  return (
+    `gh and git use the GitHub App's token, not ${actor.person}'s own ` +
+    `GitHub account (${reason}). Do not claim to act as ${actor.person} on ` +
+    "GitHub: repositories outside that token's reach stay unreachable this turn."
+  );
+}
+
 /** The GitHub credential one run's shell holds (docs/setup/github.md, "Who
  * holds which credential").
  *
- * - A code turn a connected person started (`ownerTurn`) acts as them: their
- *   token for gh and HTTPS git, so the push and the PR carry their identity.
+ * - A code turn a connected person started or steered (`ownerTurn`, see
+ *   resolveRunGithubActor) acts as them: their token for gh and HTTPS git,
+ *   so the push and the PR carry their identity.
  * - Every other code run, including an owner turn whose person is not
  *   connected, an automation, and a review handoff or worker report (a
  *   machine sender is nobody), holds the repository-scoped App code set. A
@@ -627,15 +796,17 @@ export function buildPiThirdPartyProviderPlan(input: {
         ...(catalogKnown
           ? []
           : [
-              {
-                id: input.modelID,
-                name: input.modelID,
-                reasoning: true,
-                input: ["text"] as Array<"text" | "image">,
-                cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-                contextWindow: FALLBACK_CONTEXT_WINDOW,
-                maxTokens: FALLBACK_MAX_TOKENS,
-              },
+              input.providerID === VERTEX_PROVIDER_ID
+                ? vertexFallbackModel(input.modelID, input.configured?.location)
+                : {
+                    id: input.modelID,
+                    name: input.modelID,
+                    reasoning: true,
+                    input: ["text"] as Array<"text" | "image">,
+                    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+                    contextWindow: FALLBACK_CONTEXT_WINDOW,
+                    maxTokens: FALLBACK_MAX_TOKENS,
+                  },
             ]),
       ];
   const api = custom?.api ?? ours?.api;
@@ -821,7 +992,10 @@ export function piCodemodeExtension(
           if (key === "registerTool") {
             return (tool: ToolDefinition<any, any, any>) =>
               target.registerTool(
-                piSteeringBoundaryTools([tool], steeringPending)[0]!,
+                piSteeringBoundaryTools(
+                  piSecretRedactionTools([tool]),
+                  steeringPending,
+                )[0]!,
               );
           }
           const value = Reflect.get(target, key);
@@ -1149,7 +1323,11 @@ function persistEntries(
     const lines = entries
       .map((e) =>
         e.type === "system"
-          ? transcriptLineRunnerNotice(e.content, e.id, e.timestamp)
+          ? transcriptLineRunnerNotice(e.content, {
+              tone: e.noticeTone,
+              id: e.id,
+              timestamp: e.timestamp,
+            })
           : transcriptLineForEntry(e),
       )
       .filter((l): l is Record<string, unknown> => !!l);
@@ -1357,6 +1535,10 @@ export function makeGuardedToolOps(cwd: string, scratchDir?: string) {
         await fsMkdir(dir, { recursive: true });
       },
     },
+    deleteFile: async (p: string) => {
+      await guard(p);
+      await fsUnlink(p);
+    },
   };
 }
 
@@ -1547,6 +1729,9 @@ export interface PiBashAuditEvent {
    *  Separates the pattern the Waiting prompt asks for from the one it bans. */
   sleep_in_loop?: boolean;
   timeout_s: number;
+  /** Started with `background: true`: its finish is the command's own exit,
+   *  which can come long after the tool call that started it returned. */
+  background?: boolean;
   duration_ms?: number;
   exit_code?: number | null;
   timed_out?: boolean;
@@ -1579,6 +1764,7 @@ function summarizeBashAuditCommand(
   PiBashAuditEvent,
   | "phase"
   | "timeout_s"
+  | "background"
   | "duration_ms"
   | "exit_code"
   | "timed_out"
@@ -1644,6 +1830,191 @@ export function piBashHomeEnv(input: {
   };
 }
 
+/**
+ * Start `bash -c <command>` the way every agent shell command starts: with
+ * the given env only, in its own process group, and off the control plane.
+ * setsid makes bash a process-group leader, so killTree's kill(-pid) reaches
+ * the grandchildren a plain proc.kill() misses (bash may already be gone when
+ * a timeout fires). Absent setsid (macOS), it degrades to the direct-child
+ * kill.
+ */
+async function spawnPiBash(
+  command: string,
+  input: { cwd: string; env: Record<string, string> },
+): Promise<LocalShellProcess & { pid: number }> {
+  const setsidPath = await cachedWhich("setsid");
+  const directCommand = setsidPath
+    ? [setsidPath, "/bin/bash", "-c", command]
+    : ["/bin/bash", "-c", command];
+  const scoped = await controlPlaneWorkloadCommand(
+    directCommand,
+    `opensession-agent-cmd-${crypto.randomUUID().slice(0, 13)}`,
+    { env: input.env },
+  );
+  const proc = Bun.spawn(scoped.command, {
+    cwd: input.cwd,
+    env: scoped.env,
+    stdin: "ignore",
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const killTree = () => {
+    if (scoped.unit) stopUserScope(scoped.unit);
+    const killGroup = (sig: "SIGTERM" | "SIGKILL") => {
+      try {
+        if (!scoped.unit && setsidPath) process.kill(-proc.pid, sig);
+        else proc.kill(sig);
+      } catch {}
+    };
+    killGroup("SIGTERM");
+    // Escalate for SIGTERM-ignorers; unref'd so a dead group never holds
+    // the process (or a tool's return) open.
+    const escalate = setTimeout(() => killGroup("SIGKILL"), 1_500);
+    (escalate as unknown as { unref?: () => void }).unref?.();
+  };
+  return {
+    pid: proc.pid,
+    stdout: proc.stdout,
+    stderr: proc.stderr,
+    exited: proc.exited,
+    killTree,
+  };
+}
+
+/** The run's background commands: here, or in its Sandbox workspace. */
+export function makePiBackgroundShells(input: {
+  cwd: string;
+  env: Record<string, string>;
+  remote?: RemoteWorkspace;
+  onAudit?: (event: PiBashAuditEvent) => void;
+}): BackgroundShells {
+  const onExit = (exit: {
+    command: string;
+    exitCode: number | null;
+    durationMs: number;
+    killed: boolean;
+  }) =>
+    input.onAudit?.({
+      phase: "finish",
+      ...summarizeBashAuditCommand(exit.command),
+      timeout_s: 0,
+      background: true,
+      duration_ms: exit.durationMs,
+      exit_code: exit.exitCode,
+      timed_out: false,
+      cancelled: exit.killed,
+      outcome: exit.killed
+        ? "cancelled"
+        : exit.exitCode === 0
+          ? "ok"
+          : "failed",
+    });
+  return input.remote
+    ? createRemoteBackgroundShells({
+        workspace: input.remote,
+        env: input.env,
+        outputCap: BASH_OUTPUT_CAP,
+        onExit,
+      })
+    : createLocalBackgroundShells({
+        spawn: (command) => spawnPiBash(command, input),
+        outputCap: BASH_OUTPUT_CAP,
+        onExit,
+      });
+}
+
+/** What the model reads for one look at a background command. A command that
+ *  exited non-zero is an error, as it is in the foreground. */
+function shellReportResult(report: ShellReport) {
+  const text = shellReportText(report);
+  if (!report.running && report.exitCode !== null && report.exitCode !== 0)
+    throw new Error(text);
+  return {
+    content: [{ type: "text" as const, text }],
+    details: {
+      id: report.id,
+      running: report.running,
+      exitCode: report.exitCode,
+      truncatedChars: report.droppedChars || undefined,
+    },
+  };
+}
+
+/**
+ * `bash_status` and `bash_kill`: the two ways back to a command `bash`
+ * started with `background: true`. Neither takes a command, so neither needs
+ * the policy screens `bash` applies before it starts one.
+ */
+export function makePiBackgroundShellTools(input: {
+  shells: BackgroundShells;
+  runSignal?: AbortSignal;
+}): ToolDefinition<any, any, any>[] {
+  const id = (params: unknown) => {
+    const value = String((params as { id?: unknown })?.id ?? "").trim();
+    if (!value) throw new Error("Missing id");
+    return value;
+  };
+  return [
+    {
+      name: "bash_status",
+      label: "bash_status",
+      description:
+        "Wait for a background command (started by bash with background: true) and return what it " +
+        "printed since the last call, with whether it is still running and how long it has been " +
+        "silent. Returns as soon as the command exits. Still running after the wait is normal for " +
+        "a slow command, not an error: do other work or call this again. Never rerun the command " +
+        "to see more output.",
+      parameters: {
+        type: "object",
+        properties: {
+          id: { type: "string", description: "Id returned by bash" },
+          wait: {
+            type: "number",
+            description: `Seconds to wait for the command to exit (default ${BACKGROUND_STATUS_WAIT_S}, max ${BACKGROUND_STATUS_MAX_WAIT_S}, 0 to only read)`,
+          },
+        },
+        required: ["id"],
+      } as any,
+      async execute(_toolCallId, params, signal) {
+        const raw = Number((params as { wait?: unknown })?.wait);
+        const waitS = Number.isFinite(raw)
+          ? Math.min(Math.max(raw, 0), BACKGROUND_STATUS_MAX_WAIT_S)
+          : BACKGROUND_STATUS_WAIT_S;
+        const signals = [signal, input.runSignal].filter(
+          (candidate): candidate is AbortSignal => !!candidate,
+        );
+        const report = await input.shells.status(
+          id(params),
+          waitS,
+          signals.length ? AbortSignal.any(signals) : undefined,
+        );
+        if (signals.some((candidate) => candidate.aborted))
+          throw new Error("Command aborted");
+        return shellReportResult(report);
+      },
+    },
+    {
+      name: "bash_kill",
+      label: "bash_kill",
+      description:
+        "Stop a background command and everything it started, and return its remaining output. " +
+        "Use it for a command that is no longer needed or looks hung (no new output across " +
+        "repeated bash_status calls and not expected to be slow). Not a routine step after a " +
+        "wait that ended while the command was still running.",
+      parameters: {
+        type: "object",
+        properties: {
+          id: { type: "string", description: "Id returned by bash" },
+        },
+        required: ["id"],
+      } as any,
+      async execute(_toolCallId, params) {
+        return shellReportResult(await input.shells.kill(id(params)));
+      },
+    },
+  ];
+}
+
 /** The custom `bash` tool: same name/schema surface as pi's built-in (so the
  *  model needs no new habits) but execution is ours — Bun.spawn with the
  *  MINIMAL env only, never the server process env. `gated` additionally
@@ -1677,13 +2048,23 @@ export function makePiBashTool(input: {
    * signal because AgentSession.abort() can leave an active tool signal live. */
   runSignal?: AbortSignal;
   onAudit?: (event: PiBashAuditEvent) => void;
+  /** Offer `background: true`. The caller registers bash_status and bash_kill
+   *  (makePiBackgroundShellTools) over the same shells. */
+  background?: BackgroundShells;
 }): ToolDefinition<any, any, any> {
   return {
     name: "bash",
     label: "bash",
     description:
       "Execute a bash command in the session workspace. Output is merged stdout+stderr, " +
-      `tail-truncated at ${BASH_OUTPUT_CAP} characters.`,
+      `tail-truncated at ${BASH_OUTPUT_CAP} characters.` +
+      (input.background
+        ? " Set background: true for a command that may outlast the timeout or that you do not " +
+          "need to wait on (a build, a long test run, a dev server): the call returns within " +
+          `${BACKGROUND_START_WAIT_S} seconds with an id while the command keeps running, ` +
+          "bash_status waits for it and returns its new output, and bash_kill stops it. A " +
+          "background command is stopped when your turn ends."
+        : ""),
     parameters: {
       type: "object",
       properties: {
@@ -1692,6 +2073,15 @@ export function makePiBashTool(input: {
           type: "number",
           description: `Timeout in seconds (default ${BASH_DEFAULT_TIMEOUT_S}, max ${BASH_MAX_TIMEOUT_S})`,
         },
+        ...(input.background
+          ? {
+              background: {
+                type: "boolean",
+                description:
+                  "Keep the command running after this call returns. The timeout does not apply.",
+              },
+            }
+          : {}),
       },
       required: ["command"],
     } as any,
@@ -1742,6 +2132,28 @@ export function makePiBashTool(input: {
       if (aborted()) throw new Error("Command aborted");
       const commandAudit = summarizeBashAuditCommand(command);
       const commandStartedAt = Date.now();
+      if (
+        input.background &&
+        (params as { background?: unknown })?.background === true
+      ) {
+        // Past every screen above, like any other command. Its finish is
+        // audited when the command itself exits (makePiBackgroundShells).
+        input.onAudit?.({
+          phase: "start",
+          ...commandAudit,
+          timeout_s: 0,
+          background: true,
+        });
+        const signals = [signal, input.runSignal].filter(
+          (candidate): candidate is AbortSignal => !!candidate,
+        );
+        const report = await input.background.start(
+          command,
+          signals.length ? AbortSignal.any(signals) : undefined,
+        );
+        if (aborted()) throw new Error("Command aborted");
+        return shellReportResult(report);
+      }
       input.onAudit?.({ phase: "start", ...commandAudit, timeout_s: timeoutS });
       if (input.remote) {
         let exitCode: number | null = null;
@@ -1798,43 +2210,11 @@ export function makePiBashTool(input: {
           });
         }
       }
-      // setsid makes bash a process-group leader, so kill(-pid) reaches the
-      // grandchildren a plain proc.kill() misses (bash may already be gone
-      // when the timeout fires). Absent setsid (macOS), degrade to the
-      // direct-child kill.
-      const setsidPath = await cachedWhich("setsid");
-      const directCommand = setsidPath
-        ? [setsidPath, "/bin/bash", "-c", command]
-        : ["/bin/bash", "-c", command];
-      const scoped = await controlPlaneWorkloadCommand(
-        directCommand,
-        `opensession-agent-cmd-${crypto.randomUUID().slice(0, 13)}`,
-        { env: input.env },
-      );
       let timedOut = false;
       let exitCode: number | null = null;
       try {
-        const proc = Bun.spawn(scoped.command, {
-          cwd: input.cwd,
-          env: scoped.env,
-          stdin: "ignore",
-          stdout: "pipe",
-          stderr: "pipe",
-        });
-        const killTree = () => {
-          if (scoped.unit) stopUserScope(scoped.unit);
-          const killGroup = (sig: "SIGTERM" | "SIGKILL") => {
-            try {
-              if (!scoped.unit && setsidPath) process.kill(-proc.pid, sig);
-              else proc.kill(sig);
-            } catch {}
-          };
-          killGroup("SIGTERM");
-          // Escalate for SIGTERM-ignorers; unref'd so a dead group never holds
-          // the process (or this tool's return) open.
-          const escalate = setTimeout(() => killGroup("SIGKILL"), 1_500);
-          (escalate as unknown as { unref?: () => void }).unref?.();
-        };
+        const proc = await spawnPiBash(command, input);
+        const { killTree } = proc;
 
         let out = "";
         let droppedChars = 0;
@@ -1977,7 +2357,11 @@ interface PiAccountWalk {
 export function piStreamEventRequiresAccountContinuation(
   event: Pick<StreamEvent, "type">,
 ): boolean {
-  return event.type !== "init" && event.type !== "usage_snapshot";
+  return (
+    event.type !== "init" &&
+    event.type !== "usage_snapshot" &&
+    event.type !== "activity"
+  );
 }
 
 /**
@@ -2096,10 +2480,12 @@ async function* runPiAttempt(
   // Provider accounts are different: synthetic continuation senders inherit
   // the interactive session owner's personal subscription, and a person who
   // prompts an automation-owned session (which passes no `user`) still
-  // spends their own subscription through `accountUser`.
+  // spends their own subscription through `accountUser`. An automation's
+  // own turn asks as the Automations account group.
   const accountUser = providerAccountUser(
     opts.accountUser ?? user,
     opts.mcpGrantUser,
+    opts.automationAccounts,
   );
   const isAsk = mode === "ask";
   const isScratch = mode === "scratch";
@@ -2225,6 +2611,8 @@ async function* runPiAttempt(
   };
   let reachedTerminal = false;
   let session: AgentSession | undefined;
+  let backgroundShells: BackgroundShells | undefined;
+  let githubRefreshTimer: ReturnType<typeof setInterval> | undefined;
   let mcpRuntime: McpRuntime | undefined;
   let mcpBridge: PiMcpBridge | undefined;
   let checkpointWriter: PiTurnCheckpointWriter | undefined;
@@ -2364,6 +2752,7 @@ async function* runPiAttempt(
           fastMode: opts.fastMode,
           speed: opts.speed,
           pstackMode: opts.pstackMode,
+          compaction: opts.compaction,
           accountId: opts.accountId,
           accountStrict: opts.accountStrict,
           usageCredits: opts.usageCredits,
@@ -2416,17 +2805,23 @@ async function* runPiAttempt(
       publicRepo && configuredPrivateTerms.length > 0
         ? { terms: configuredPrivateTerms }
         : undefined;
-    // The person this turn acts for, if any: the sender, unless it is the
-    // synthetic auto-continue driver, in which case the author fallback
-    // names the session owner (#322). A machine sender (a review handoff, a
-    // worker report, an automation) is nobody. In code mode an owner turn
-    // puts their connected token in the shell (runGithubEnv) and describes
-    // PR authorship as theirs; every other run holds an App token.
-    const githubUser = githubCredentialUser(user, author?.name);
-    const ownerTurn =
-      !policy.unattended &&
-      INTERACTIVE_KINDS.has(baseJournalKind(journal?.kind)) &&
-      humanPrompter(githubUser) !== null;
+    // The person this turn acts for, if any: the person steering an
+    // automation-owned session, else the sender, unless it is the synthetic
+    // auto-continue driver, in which case the author fallback names the
+    // session owner (#322). A machine sender (a review handoff, a worker
+    // report, an automation) is nobody. In code mode an owner turn puts
+    // their connected token in the shell (runGithubEnv) and describes PR
+    // authorship as theirs; every other run holds an App token.
+    const githubActor = resolveRunGithubActor({
+      user,
+      authorName: author?.name,
+      steeredBy: opts.steeredBy,
+      unattended: Boolean(policy.unattended),
+      journalKind: journal?.kind,
+      remote: Boolean(remote),
+    });
+    const githubUser = githubActor.user;
+    const ownerTurn = githubActor.ownerTurn;
     // On a remote host this reads the launcher's projected marker, not the
     // person store, so a sandboxed owner turn drops the guard exactly when
     // a host run would.
@@ -2439,7 +2834,7 @@ async function* runPiAttempt(
       unattended: Boolean(policy.unattended),
       isolatedHome: Boolean(opts.publicationPolicy),
     });
-    const githubEnv = await runGithubEnv({
+    const githubEnvInput = {
       isCode: mode === "code",
       ownerTurn,
       user: githubUser,
@@ -2451,7 +2846,8 @@ async function* runPiAttempt(
       readRepos: opts.readRepos,
       attachedRepos: opts.attachedRepos,
       hostLogin: hostGithubLogin,
-    });
+    };
+    const githubEnv = await runGithubEnv(githubEnvInput);
     const agentGitEnv = await agentGitIdentityEnv(author);
     const mergeGuard = runGithubMergeGuard({
       isCode: mode === "code",
@@ -2466,10 +2862,24 @@ async function* runPiAttempt(
       affinityKey: opts.accountAffinityKey || journal?.osSessionId || cwd,
       unifiedSessionId: unifiedSessionId || runKey,
       accountUser,
+      // The creator's verified login, stored on the session: the only
+      // identity a personal Claude API account bills, since `accountUser`
+      // is a name resolved against the roster as it is now. Only while
+      // GitHub sign-in is on (runBillingLogin).
+      billingLogin: runBillingLogin(opts.mcpGrantUser, githubUserAuthActive()),
       accountId: opts.accountId,
       accountStrict: opts.accountStrict,
       usageCredits: opts.usageCredits,
       ephemeral: opts.ephemeral,
+      // Beside pi's own session file, so the next turn's process finds it.
+      claudeSdkSessionFile: unifiedSessionId
+        ? join(
+            PI_STATE_DIR,
+            "sessions",
+            sanitizeId(unifiedSessionId),
+            CLAUDE_SDK_SESSION_FILE,
+          )
+        : undefined,
       speed,
       excludedOpenaiAccountIds: walk.excluded,
       onAccountEvidence: (evidence) => {
@@ -2684,11 +3094,14 @@ async function* runPiAttempt(
     // Code/scratch get the read set + edit/write + the ungated custom bash.
     // disableLocalWorkspaceTools (engine-outside-sandbox) strips all local
     // tools — pi has no sandbox mode, but fail closed if a caller passes it.
+    const patchNative = usesApplyPatchTool(parsed.providerID, parsed.modelID);
     const localTools = opts.disableLocalWorkspaceTools
       ? []
       : isAsk
         ? ["read", "grep", "find", "ls", "bash"]
-        : ["read", "grep", "find", "ls", "edit", "write", "bash"];
+        : patchNative
+          ? ["read", "grep", "find", "ls", "apply_patch", "bash"]
+          : ["read", "grep", "find", "ls", "edit", "write", "bash"];
     // Every enabled name is derived from a custom definition below. Pi falls
     // back to its in-process built-ins for a name without an override, so a
     // separately maintained enabled-name list would be a containment escape.
@@ -2703,11 +3116,42 @@ async function* runPiAttempt(
           Boolean(opts.publicationPolicy),
         )
       : bashEnv;
+    // A Sandbox command's GitHub tokens are handed to git and gh per call
+    // by the server (sandbox/github-credential-broker.ts), from what the
+    // latest command carried. Re-resolve them while the turn runs, so a turn
+    // longer than an installation token's hour keeps a live one.
+    if (remote) {
+      githubRefreshTimer = setInterval(() => {
+        void runGithubEnv(githubEnvInput)
+          .then((fresh) => {
+            for (const [key, value] of Object.entries(fresh))
+              if (value && key in commandEnv && isBrokeredGithubVariable(key))
+                commandEnv[key] = value;
+          })
+          .catch((error) =>
+            console.warn(
+              "[pi-runner] could not refresh the Sandbox run's GitHub credentials:",
+              error instanceof Error ? error.message : String(error),
+            ),
+          );
+      }, SANDBOX_GITHUB_REFRESH_MS);
+      githubRefreshTimer.unref?.();
+    }
     let steeringBoundaryPending = false;
     const baseCustomTools: ToolDefinition<any, any, any>[] = [
       ...mcpBridge.discoveryTools,
       ...mcpBridge.directTools,
     ];
+    const bashAudit = (event: PiBashAuditEvent) =>
+      audit({
+        msg: `pi_command_${event.phase}`,
+        request_id: requestId,
+        run_key: runKey,
+        session_id: journal?.osSessionId,
+        run_kind: journal?.kind,
+        model,
+        ...event,
+      });
     for (const name of localTools) {
       switch (name) {
         case "read":
@@ -2755,6 +3199,19 @@ async function* runPiAttempt(
             }) as ToolDefinition<any, any, any>,
           );
           break;
+        case "apply_patch":
+          baseCustomTools.push(
+            makePiApplyPatchTool({
+              cwd,
+              operations: {
+                readFile: guardedOps.edit.readFile,
+                writeFile: guardedOps.write.writeFile,
+                mkdir: guardedOps.write.mkdir,
+                deleteFile: guardedOps.deleteFile,
+              },
+            }),
+          );
+          break;
         case "bash":
           baseCustomTools.push(
             makePiBashTool({
@@ -2770,23 +3227,57 @@ async function* runPiAttempt(
               mergeGuard,
               privateTermsGuard,
               runSignal: abort.signal,
-              onAudit: (event) =>
-                audit({
-                  msg: `pi_command_${event.phase}`,
-                  request_id: requestId,
-                  run_key: runKey,
-                  session_id: journal?.osSessionId,
-                  run_kind: journal?.kind,
-                  model,
-                  ...event,
-                }),
+              onAudit: bashAudit,
+              background: (backgroundShells = makePiBackgroundShells({
+                cwd,
+                env: commandEnv,
+                remote,
+                onAudit: bashAudit,
+              })),
+            }),
+            ...makePiBackgroundShellTools({
+              shells: backgroundShells,
+              runSignal: abort.signal,
             }),
           );
           break;
       }
     }
+    const guidanceDiscovery = createPiGuidanceDiscovery({
+      workspaceRoot: cwd,
+      readText: async (absPath) => {
+        try {
+          const buf = await guardedOps.read.readFile(absPath);
+          return buf.toString("utf-8");
+        } catch {
+          return null;
+        }
+      },
+      listGlob: async (pattern, baseDir) =>
+        guardedOps.find.glob(pattern, baseDir, { ignore: [], limit: 64 }),
+    });
+    const resourceLocks = new PiResourceLockManager();
     const customTools = piSteeringBoundaryTools(
-      baseCustomTools,
+      piSecretRedactionTools(
+        piExecutorHealthTools(
+          piSkillUnlockTools(
+            piGuidanceDiscoveryTools(
+              piResourceLockTools(baseCustomTools, resourceLocks, cwd),
+              guidanceDiscovery,
+            ),
+            mcpBridge,
+          ),
+          {
+            onWarning: (warning) => {
+              try {
+                appendRunLines([
+                  transcriptLineRunnerNotice(warning.summary, { tone: "warn" }),
+                ]);
+              } catch {}
+            },
+          },
+        ),
+      ),
       () => steeringBoundaryPending,
     );
     // Codemode only orchestrates the tools above, so a run without any has
@@ -2816,6 +3307,9 @@ async function* runPiAttempt(
       repoHost: isScratch ? undefined : cwdRepo?.host,
       publicRepo,
       localInstructions: await readLocalInstructions(context.dir),
+      modelAdaptation: isAsk
+        ? undefined
+        : modelPromptAdaptation(parsed.providerID, parsed.modelID),
       stripeApprovalsNote: stripeApprovals
         ? stripeApprovalsNote(policy.unattended)
         : undefined,
@@ -2878,9 +3372,34 @@ async function* runPiAttempt(
     // request with a one-token cap during long tool runs. Keep it off: the
     // in-process Anthropic provider would run each replay as a full Claude
     // Agent SDK turn, and subscription accounts would spend quota on it.
+    //
+    // A large context window is compacted at a fixed size instead of at pi's
+    // default, which lets it fill to within 16K of the ceiling (pi-context.ts).
+    // Scoped to this run's model so a mid-session model change keeps its own.
+    // A session that asks to stay small (the Desk) compacts much earlier and
+    // keeps less of its recent history verbatim.
+    const compactionReserve = piCompactionReserveTokens(
+      piModel.contextWindow,
+      opts.compaction?.atTokens,
+    );
+    const keepRecentTokens = opts.compaction?.keepRecentTokens;
     const settingsManager = sdk.SettingsManager.inMemory({
       cacheWarming: "off",
       ...(binding.usesOpenaiOAuth ? { transport: "sse" as const } : {}),
+      ...(compactionReserve || keepRecentTokens
+        ? {
+            compaction: {
+              modelOverrides: {
+                [`${piModel.provider}/${piModel.id}`]: {
+                  ...(compactionReserve
+                    ? { reserveTokens: compactionReserve }
+                    : {}),
+                  ...(keepRecentTokens ? { keepRecentTokens } : {}),
+                },
+              },
+            },
+          }
+        : {}),
     });
     const workspaceRoot = resolve(context.dir);
     const loader = new sdk.DefaultResourceLoader({
@@ -2952,7 +3471,17 @@ async function* runPiAttempt(
       user,
       author,
       githubUserLogin,
+      githubAccessNote: runGithubAccessNote({
+        actor: githubActor,
+        steered: !!opts.steeredBy,
+        isCode: mode === "code",
+        ownerLogin: githubUserLogin,
+        hostLogin: hostGithubLogin,
+      }),
       coAuthor: agentGitEnv[GIT_COAUTHOR_ENV],
+      timezone: opts.inProcessMcp?.["opensession-schedule"]
+        ? timezoneForUser(user)
+        : undefined,
     });
     await loader.reload();
 
@@ -3056,7 +3585,7 @@ async function* runPiAttempt(
     // payload instead. Restrict this to seeded ChatGPT OAuth credentials: API
     // key accounts use ordinary OpenAI billing and are not the subscription
     // fast mode exposed by the clients.
-    // Ultrafast additionally needs GPT-6 Astra and a Pro $500 login; any
+    // Ultrafast additionally needs an Ultrafast model and a Pro $500 login; any
     // other account the picker had to fall back to still runs at Fast.
     const serviceTier = binding.usesOpenaiOAuth
       ? openaiServiceTier({
@@ -3147,6 +3676,7 @@ async function* runPiAttempt(
           fastMode: opts.fastMode,
           speed: opts.speed,
           pstackMode: opts.pstackMode,
+          compaction: opts.compaction,
           accountId: opts.accountId,
           accountStrict: opts.accountStrict,
           usageCredits: opts.usageCredits,
@@ -3270,6 +3800,9 @@ async function* runPiAttempt(
     // Cancellation: our registry AbortController drives session.abort().
     const onAbort = () => {
       void liveSession.abort().catch(() => {});
+      // A stop reaches the commands the run left in the background too,
+      // without waiting for the turn to finish unwinding.
+      void backgroundShells?.dispose().catch(() => {});
     };
     if (abort.signal.aborted) onAbort();
     else abort.signal.addEventListener("abort", onAbort, { once: true });
@@ -3287,6 +3820,70 @@ async function* runPiAttempt(
     };
 
     push({ type: "init", sessionId: piSessionId, provider: PROVIDER, model });
+
+    // The phase a viewer cannot read off the transcript: a request that has
+    // produced nothing yet, a tool call still being written, a compaction, a
+    // retry wait. Repeats are dropped so a burst of tool events is one frame.
+    let lastActivityKey = "null";
+    const setActivity = (activity: RunActivity | null) => {
+      const key = JSON.stringify(activity);
+      if (key === lastActivityKey) return;
+      lastActivityKey = key;
+      push({ type: "activity", activity });
+    };
+    const runningTools = new Map<string, string>();
+    const toolActivity = (): RunActivity | null => {
+      const names = [...runningTools.values()];
+      return names.length
+        ? {
+            kind: "tool",
+            toolName: names[names.length - 1],
+            count: names.length,
+          }
+        : null;
+    };
+
+    // What every request of this run sends before its first message, sized
+    // once. The conversation's share is whatever the provider's prompt size
+    // leaves over, so only the summary has to be tracked as the run goes.
+    const mcpToolNames = new Set(
+      [...mcpBridge.discoveryTools, ...mcpBridge.directTools].map(
+        (tool) => tool.name,
+      ),
+    );
+    let fixedContext: ReturnType<typeof estimateFixedContext> | undefined;
+    let compactions = 0;
+    let summaryChars = 0;
+    try {
+      fixedContext = estimateFixedContext({
+        systemPrompt: liveSession.systemPrompt,
+        instructionFiles: loader
+          .getAgentsFiles()
+          .agentsFiles.map((file) => file.content),
+        skills: loader.getSkills().skills,
+        tools: liveSession.state.tools,
+        isMcpTool: (name) => mcpToolNames.has(name),
+      });
+      for (const entry of liveSession.sessionManager.getBranch()) {
+        if (entry.type !== "compaction") continue;
+        compactions++;
+        summaryChars = entry.summary.length;
+      }
+    } catch (err) {
+      console.warn("[pi-runner] context estimate failed:", err);
+    }
+    const describeContext = () => {
+      usageTotal.context = fixedContext
+        ? contextBreakdown({
+            fixed: fixedContext,
+            contextTokens: usageTotal.contextTokens,
+            summaryChars,
+            compactions,
+            contextWindow: piModel.contextWindow,
+            compactAt: opts.compaction?.atTokens,
+          })
+        : undefined;
+    };
     // Engine-keyed write of the turn's user line — same uuid as the early
     // store write, so the row upserts instead of duplicating the bubble.
     appendRunLines([userLine]);
@@ -3314,19 +3911,12 @@ async function* runPiAttempt(
         });
       }
       const calls = turnRepair.toolResults.length;
-      const notice = [
-        "The previous turn stopped unexpectedly.",
-        turnRepair.reply ? "Its unfinished reply is kept above." : "",
-        calls
-          ? `${calls === 1 ? "1 tool call" : `${calls} tool calls`} it was running ${calls === 1 ? "is" : "are"} marked as interrupted.`
-          : "",
-      ]
-        .filter(Boolean)
-        .join(" ");
+      const notice = "Previous turn interrupted";
       recovered.push({
         id: crypto.randomUUID(),
         type: "system",
         content: notice,
+        noticeTone: "warn",
         timestamp: nowIso(),
       });
       persistRunEntries(recovered);
@@ -3340,15 +3930,14 @@ async function* runPiAttempt(
       });
     }
     if (resumeMissNote) {
-      const notice =
-        "Pi couldn't resume the previous engine session. " +
-        "Continuing in a fresh one with the recent transcript.";
+      const notice = "Couldn't resume · continuing in a fresh session";
       push({ type: "runner_notice", text: notice });
       persistRunEntries([
         {
           id: crypto.randomUUID(),
           type: "system",
           content: notice,
+          noticeTone: "warn",
           timestamp: nowIso(),
         },
       ]);
@@ -3424,8 +4013,24 @@ async function* runPiAttempt(
             // first token, cuts the response as soon as it starts.
             if ((ev as any).message?.role === "assistant") interruptForSteer();
             break;
+          case "turn_start":
+            setActivity({ kind: "waiting" });
+            break;
           case "message_update": {
             const ame = (ev as any).assistantMessageEvent;
+            if (ame?.type === "toolcall_start") {
+              const block = ame.partial?.content?.[ame.contentIndex];
+              setActivity({
+                kind: "preparing",
+                ...(typeof block?.name === "string" && block.name
+                  ? { toolName: block.name }
+                  : {}),
+              });
+            } else if (ame?.type === "thinking_start") {
+              setActivity({ kind: "thinking" });
+            } else if (ame?.type === "text_start") {
+              setActivity({ kind: "writing" });
+            }
             if (
               (ame?.type === "text_delta" || ame?.type === "thinking_delta") &&
               typeof ame.delta === "string"
@@ -3443,6 +4048,11 @@ async function* runPiAttempt(
             // a live card for one would vanish on reload. The codemode
             // call's card stands for them.
             if (t.parentToolCallId) break;
+            runningTools.set(
+              String(t.toolCallId),
+              String(t.toolName || "tool"),
+            );
+            setActivity(toolActivity());
             push({
               type: "tool_use",
               toolName: String(t.toolName || "tool"),
@@ -3454,6 +4064,9 @@ async function* runPiAttempt(
           case "tool_execution_end": {
             const t = ev as any;
             if (t.parentToolCallId) break;
+            runningTools.delete(String(t.toolCallId));
+            // The last tool returning hands the turn back to the model.
+            setActivity(toolActivity() ?? { kind: "waiting" });
             const { text, images } = contentToTextAndImages(t.result?.content);
             // `content`, not `result`: stream consumers read event.content
             // (run-session's stream_tool_result). 500-char preview like
@@ -3491,6 +4104,7 @@ async function* runPiAttempt(
                   (usageTotal.costUsd || 0) + (u.cost?.total || 0);
                 usageTotal.contextTokens =
                   (u.input || 0) + (u.cacheRead || 0) + (u.cacheWrite || 0);
+                describeContext();
                 recordRequestUsage(u, msg.model, msg.timestamp);
                 push({ type: "usage_snapshot", usage: { ...usageTotal } });
               }
@@ -3579,9 +4193,15 @@ async function* runPiAttempt(
             }
             break;
           }
+          case "compaction_start":
+            setActivity({ kind: "compacting" });
+            break;
           case "compaction_end": {
             const ce = ev as any;
+            setActivity(null);
             if (!ce.aborted && ce.result?.summary) {
+              compactions++;
+              summaryChars = String(ce.result.summary).length;
               try {
                 appendRunLines([
                   transcriptLineCompactionSummary(
@@ -3629,23 +4249,42 @@ async function* runPiAttempt(
             } else {
               // Make the silent wait visible — pi retries transient provider
               // errors (3x, exponential from 2s) with no output in between.
-              const notice = `pi auto-retry ${r.attempt}/${r.maxAttempts} in ${Math.round(
-                (r.delayMs || 0) / 1000,
-              )}s — ${errText.slice(0, 300)}`;
-              push({ type: "runner_notice", text: notice });
-              persistRunEntries([
-                {
-                  id: crypto.randomUUID(),
-                  type: "system",
-                  content: notice,
-                  timestamp: nowIso(),
-                },
-              ]);
+              setActivity({
+                kind: "retrying",
+                attempt: Number(r.attempt) || 1,
+                maxAttempts: Number(r.maxAttempts) || 1,
+                retryAt: Date.now() + (Number(r.delayMs) || 0),
+              });
+              // The provider's own words go to the log, not the transcript:
+              // the live status already counts the attempts down, so one
+              // short line per streak is all a reader needs to explain it.
+              console.warn(
+                `[pi-runner] retry ${r.attempt}/${r.maxAttempts} in ${Math.round(
+                  (r.delayMs || 0) / 1000,
+                )}s: ${errText.slice(0, 300)}`,
+              );
+              if ((Number(r.attempt) || 1) === 1) {
+                const notice = "Model error · retrying";
+                push({ type: "runner_notice", text: notice });
+                persistRunEntries([
+                  {
+                    id: crypto.randomUUID(),
+                    type: "system",
+                    content: notice,
+                    noticeTone: "info",
+                    timestamp: nowIso(),
+                  },
+                ]);
+              }
             }
             break;
           }
+          case "auto_retry_end":
+            setActivity(null);
+            break;
           case "agent_settled":
             sawSettled = true;
+            setActivity(null);
             break;
         }
       } catch (err) {
@@ -3731,8 +4370,7 @@ async function* runPiAttempt(
           lastAssistantRenderableBlocks === 0
         ) {
           emptyFinishRetries++;
-          const notice =
-            "Model returned an empty response — asking it once more to finish its reply";
+          const notice = "Empty reply · asking again";
           push({ type: "runner_notice", text: notice });
           promptOutcome = null;
           void session
@@ -3779,11 +4417,8 @@ async function* runPiAttempt(
         {
           id: crypto.randomUUID(),
           type: "system",
-          content:
-            "The model ended this turn with an empty response (no text or tool calls)" +
-            (emptyFinishRetries > 0
-              ? " and an automatic retry produced nothing too. Send another message to continue."
-              : "."),
+          content: "Empty reply · send a message to continue",
+          noticeTone: "warn",
           timestamp: nowIso(),
         },
       ]);
@@ -3928,6 +4563,13 @@ async function* runPiAttempt(
       await (reachedTerminal || abort.signal.aborted
         ? checkpointWriter.discard()
         : checkpointWriter.flush());
+    }
+    if (githubRefreshTimer) clearInterval(githubRefreshTimer);
+    // Background commands belong to this run: stop what it left running.
+    if (backgroundShells) {
+      try {
+        await backgroundShells.dispose();
+      } catch {}
     }
     if (mcpRuntime) {
       try {

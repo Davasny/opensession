@@ -20,9 +20,10 @@
  *    (remote-workspace.ts via sandbox/workspace-rpc.ts) all use.
  *
  * Nothing here uploads a model credential: the agent loop never runs in a
- * Sandbox. What enters one is the clone credential during the clone, a run's
- * GitHub token inside each of its shell commands' environment, and
- * short-lived workload identity leases.
+ * Sandbox. What enters one is the clone credential during the clone, and
+ * short-lived leases: workload identity, and the GitHub credential lease a
+ * run's shell commands exchange per git or gh call
+ * (sandbox/github-credential-broker.ts).
  */
 
 import { randomUUID } from "crypto";
@@ -2150,6 +2151,13 @@ export function makeRemoteSandbox(parts: RemoteSandboxParts): Sandbox {
       else if (result.exitCode !== 0 && TRANSPORT_FAILURE.test(result.stderr))
         startedAt = 0;
       return result;
+    },
+
+    async writeFile(path: string, content: string): Promise<void> {
+      await parts.driver.ensureStarted();
+      startedAt = Date.now();
+      touch();
+      await parts.driver.writeFile(path, content);
     },
 
     ports: (requestedPorts) => parts.ports(requestedPorts),

@@ -1,3 +1,4 @@
+import { COMPARE_AFTER_CLASS, COMPARE_CLASS } from "./compare-block";
 import { diagramDataUrl, readDiagramSvg } from "./diagram-media";
 import {
   commentSessionIdFor,
@@ -9,13 +10,17 @@ import {
  *  A chart's SVG is the one vega draws into its canvas (vega-chart.ts); a
  *  before/after slider's two stills are both here (compare-block.ts). */
 export const GALLERY_SELECTOR =
-  "img.md-image, video.md-video, .md-compare > img, .md-mermaid > svg, .md-chart-canvas > svg";
+  "img.md-image, video.md-video, video.md-player-video, .md-compare > img, .md-mermaid > svg, .md-chart-canvas > svg";
 
-/** Apple's page control keeps a small moving window for long galleries. */
-export const MAX_VISIBLE_LIGHTBOX_DOTS = 7;
+/** The hook class on the <video> inside a transcript's player
+ *  (components/media/TranscriptVideo), which joins the gallery above. */
+export const PLAYER_VIDEO_CLASS = "md-player-video";
 
-/** Quiet top-cluster actions shared by Download, Copy link, and Open. */
-export const LIGHTBOX_ACTION_CLASS = "shrink-0 cursor-pointer";
+/** The session input a desktop viewer keeps above its scrim: the child of
+ *  the marked host that holds Composer's box (`.composer`), which Composer
+ *  lifts itself while `html[data-lightbox-composer]` is set. */
+export const LIGHTBOX_COMPOSER_SELECTOR =
+  "[data-lightbox-composer-host] > :has(.composer)";
 export const LIGHTBOX_PREVIEW_LABEL: Record<LightboxItem["kind"], string> = {
   image: "Image preview",
   video: "Video preview",
@@ -25,17 +30,44 @@ export const LIGHTBOX_PREVIEW_LABEL: Record<LightboxItem["kind"], string> = {
 /** One node as an item, or null when it cannot be shown. */
 function galleryItem(node: Element): LightboxItem | null {
   if (node instanceof HTMLImageElement) {
+    // A slider's stills say which side they are with the same red and
+    // green pill a walkthrough uses, not their alt text as a caption.
+    if (node.parentElement?.classList.contains(COMPARE_CLASS)) {
+      return {
+        kind: "image",
+        src: node.currentSrc || node.src,
+        commentSessionId: commentSessionIdFor(node),
+        walkthroughLabel: node.classList.contains(COMPARE_AFTER_CLASS)
+          ? "after"
+          : "before",
+      };
+    }
     return {
       kind: "image",
       src: node.currentSrc || node.src,
       commentSessionId: commentSessionIdFor(node),
-      sessionTitle: node.alt.trim() || undefined,
+      // The caption written under the image marker: what the picture
+      // shows, so the viewer reads it under the picture, not as a title.
+      description: node.alt.trim() || undefined,
     };
   }
   if (node instanceof HTMLVideoElement) {
-    return { kind: "video", src: node.src };
+    // A video part way through opens where it was; one played to the end
+    // opens from the start.
+    const startAt =
+      node.currentTime > 0 && !node.ended ? node.currentTime : undefined;
+    return { kind: "video", src: node.src, startAt };
   }
-  const diagram = readDiagramSvg(node.outerHTML);
+  return diagramItem(node);
+}
+
+/** A rendered diagram or chart as a lightbox item, or null when its markup
+ *  does not say how big it is. Serialized as XML, not outerHTML: the item is
+ *  also a standalone file (Download, Copy image), and HTML serialization
+ *  writes a label's line break as an unclosed <br>, which no SVG parser
+ *  will draw. */
+export function diagramItem(svg: Element): LightboxItem | null {
+  const diagram = readDiagramSvg(new XMLSerializer().serializeToString(svg));
   return diagram
     ? { kind: "diagram", src: diagramDataUrl(diagram.svg), diagram }
     : null;
@@ -82,6 +114,31 @@ export function lightboxBlockMediaFor(target: Element): Element | null {
   return null;
 }
 
+/** True while the reader has text selected inside `node`: copying a label,
+ *  which a click or right-click must not take over. */
+function selectingIn(node: Element): boolean {
+  const selection = window.getSelection();
+  return Boolean(
+    selection &&
+    !selection.isCollapsed &&
+    selection.anchorNode &&
+    node.contains(selection.anchorNode),
+  );
+}
+
+/**
+ * The diagram or chart a right-click landed on, in the transcript or open in
+ * the viewer. Inline SVG gets no "Copy image" from the browser, so these take
+ * the app's own menu instead. A text selection inside keeps the browser's.
+ */
+export function contextMenuDiagramFor(target: Element): Element | null {
+  const svg = target
+    .closest?.(".md-mermaid, .md-chart-canvas, [data-lightbox-diagram]")
+    ?.querySelector(":scope > svg");
+  if (!svg || selectingIn(svg)) return null;
+  return svg;
+}
+
 /**
  * Resolve the diagram a click is about. A live text selection inside the SVG
  * is copying, not an attempt to open the viewer. A chart is interactive in
@@ -98,11 +155,5 @@ export function lightboxDiagramFor(target: Element): Element | null {
     ?.querySelector(".md-mermaid > svg");
   if (!svg) return null;
   if (target.closest?.("button.md-diagram-expand")) return svg;
-  const selection = window.getSelection();
-  const selecting =
-    selection &&
-    !selection.isCollapsed &&
-    selection.anchorNode &&
-    svg.contains(selection.anchorNode);
-  return selecting ? null : svg;
+  return selectingIn(svg) ? null : svg;
 }

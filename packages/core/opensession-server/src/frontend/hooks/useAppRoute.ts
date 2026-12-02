@@ -8,6 +8,7 @@ import {
   type Route,
 } from "../lib/app-route";
 import { BASE_PATH, stripBasePath } from "../lib/base";
+import { onConversationDeleted } from "../lib/conversation-deleted";
 import { keepsSingleHistoryEntry } from "../lib/history-mode";
 import { onPushNavigate } from "../lib/push";
 import { pushRecent } from "../lib/recents";
@@ -20,12 +21,25 @@ import {
   type SessionReturn,
 } from "../lib/session-return";
 
+import {
+  defaultPlaceOf,
+  isConversationRoute,
+  knownPlaceOverride,
+  placeOfRoute,
+  placeOverride,
+  type Place,
+  type PlaceOverride,
+} from "../lib/new-layout-place";
+
 const LAST_SESSION_KEY = "opensession-last-session";
 const LAST_SESSION_USER_KEY = "opensession-last-session-user";
 const POP_FALLBACK_MS = 150;
 
 type NavState = {
   d: number | null;
+  /** The entry's place when its route alone does not give it
+   *  (lib/new-layout-place.ts). */
+  place?: PlaceOverride;
   settingsReturn?: SettingsReturn;
   /** The session a PR or workspace link was followed from. */
   sessionReturn?: SessionReturn;
@@ -75,6 +89,8 @@ export type AppRouteBrowser = {
   recordRecent(sessionId: string): void;
   listenForPopState(listener: () => void): () => void;
   listenForPushNavigate(listener: (url: string) => void): () => void;
+  /** A conversation was deleted (lib/conversation-deleted.ts). */
+  listenForConversationDeleted(listener: (route: Route) => void): () => void;
   schedule(callback: () => void, delay: number): void;
 };
 
@@ -85,7 +101,11 @@ type RouteSnapshot = {
 
 function currentNavState(browser: AppRouteBrowser): NavState {
   const state = browser.history.state;
-  return state && (Number.isFinite(state.d) || state.d === null) ? state : null;
+  if (!state || !(Number.isFinite(state.d) || state.d === null)) return null;
+  // An entry from an older build can name a place that is gone (Activity).
+  return state.place && !knownPlaceOverride(state.place)
+    ? { ...state, place: undefined }
+    : state;
 }
 
 function entryDepth(browser: AppRouteBrowser): number | null {
@@ -96,17 +116,51 @@ function navState(
   depth: number | null,
   settingsReturn?: SettingsReturn,
   sessionReturn?: SessionReturn,
+  place?: PlaceOverride,
 ): NavState {
-  if (depth === null && !settingsReturn && !sessionReturn) return null;
+  if (depth === null && !settingsReturn && !sessionReturn && !place)
+    return null;
   const state: NonNullable<NavState> = { d: depth };
+  if (place) state.place = place;
   if (settingsReturn) state.settingsReturn = settingsReturn;
   if (sessionReturn) state.sessionReturn = sessionReturn;
   return state;
 }
 
+function sameConversation(remembered: Route | null | undefined, route: Route) {
+  return (
+    !!remembered &&
+    isConversationRoute(remembered) &&
+    remembered.view === route.view &&
+    "id" in remembered &&
+    "id" in route &&
+    remembered.id === route.id
+  );
+}
+
 /** Owns the logical route and the metadata carried by browser history entries. */
+/** The list an open database or report sits under, which Back steps out
+ *  to on a phone; undefined for any other route. */
+function listOf(route: Route): Route | undefined {
+  if (route.view === "databases" && route.databaseId)
+    return { view: "databases" };
+  if (route.view === "reports" && (route.automationId || route.reportId))
+    return { view: "reports" };
+  return undefined;
+}
+
 export class AppRouteController {
-  private route: Route;
+  // Assigned by `commit`, which the constructor always reaches.
+  private route!: Route;
+  /** The place the current route shows in (lib/new-layout-place.ts). */
+  private currentPlace: Place = "sessions";
+  /** The conversation last shown in Sessions, which its button returns to. */
+  private sessionsReturn: Route | null = null;
+  /** The page last shown in each other place, which its button returns to. */
+  private readonly placeReturns = new Map<Place, Route>();
+  /** The return target the server is being asked about, if any, and the
+   *  page the Sessions button was last clicked on while it was. */
+  private returnLookup: { target: Route; from: Route } | null = null;
   private firstMile: boolean;
   private readonly listeners = new Set<(snapshot: RouteSnapshot) => void>();
 
@@ -118,14 +172,20 @@ export class AppRouteController {
     this.firstMile = firstMileRequested(landingPath, landingSearch);
 
     if (parsed.view === "prs" && !this.firstMile) {
-      browser.history.replaceState(navState(0), "", browser.location.pathname);
+      // Keep a place chosen on this entry (the Sessions list beside Pull
+      // requests), so a reload of / still shows it.
+      browser.history.replaceState(
+        navState(0, undefined, undefined, currentNavState(browser)?.place),
+        "",
+        browser.location.pathname,
+      );
       const rememberedUser = browser.storage.getItem(LAST_SESSION_USER_KEY);
       const lastSessionId =
         rememberedUser === browser.currentUser()
           ? browser.storage.getItem(LAST_SESSION_KEY)
           : null;
       if (lastSessionId) {
-        this.route = { view: "session", id: lastSessionId };
+        this.commit({ view: "session", id: lastSessionId }, "sessions");
         this.pushEntry(
           {
             d: browser.singleHistoryEntry ? 0 : 1,
@@ -137,7 +197,144 @@ export class AppRouteController {
       }
     }
 
-    this.route = parsed;
+    this.commit(parsed, this.entryPlace(parsed));
+  }
+
+  /** The place the current route shows in. */
+  get place(): Place {
+    return this.currentPlace;
+  }
+
+  /**
+   * The Sessions button. It always lands on a conversation in your own
+   * list: the one on screen when there is one, else the one you last had
+   * open there, else `fallback` (a session from the list, for a tab that has
+   * not opened one yet). Only with none of those, or a fallback of null,
+   * does the page stay with the list beside it.
+   *
+   * `stillThere` says whether a remembered conversation can still be opened.
+   * One that was deleted or archived since is forgotten, and `fallback`
+   * opens instead. When it has to ask the server, the list shows at once and
+   * the conversation opens once answered, unless you have moved on by then.
+   *
+   * Clicking it again while your list is already beside a page asks again,
+   * so a lookup that failed (the connection dropped) is not the last word.
+   * One still in flight answers the click instead of a second request.
+   */
+  openSessions(
+    stillThere: (route: Route) => boolean | Promise<boolean> = () => true,
+    fallback: () => Route | null = () => null,
+  ): void {
+    const shown = this.currentPlace === "sessions";
+    const onConversation = isConversationRoute(this.route);
+    const target = onConversation ? null : this.sessionsReturn;
+    if (target && target === this.returnLookup?.target) {
+      // Already asking. The answer returns you from here instead.
+      this.returnLookup.from = this.route;
+    } else if (target) {
+      const verdict = stillThere(target);
+      if (verdict === true) {
+        this.openInSessions(target);
+        return;
+      }
+      if (verdict !== false)
+        this.returnOnceConfirmed(target, verdict, fallback);
+      else {
+        this.sessionsReturn = null;
+        if (this.openFallback(fallback)) return;
+      }
+    } else if (!onConversation && this.openFallback(fallback)) return;
+    if (shown) return;
+    // The page stays, so its entry records the choice: Back to it, a reload,
+    // or closing Settings over it then shows your list again.
+    const state = currentNavState(this.browser);
+    this.browser.history.replaceState(
+      navState(
+        state?.d ?? null,
+        state?.settingsReturn,
+        state?.sessionReturn,
+        placeOverride(this.route, "sessions"),
+      ),
+      "",
+      `${this.browser.location.pathname}${this.browser.location.search}${this.browser.location.hash}`,
+    );
+    this.commit(this.route, "sessions");
+    this.publish();
+  }
+
+  /**
+   * A place's button besides Sessions. It returns to the page you last had
+   * open in that place (a channel, a Library page, a session opened from
+   * Activity), or calls `openDefault` for its first page when there is none
+   * yet. Already in the place, the page on screen is that page, so nothing
+   * changes.
+   */
+  openPlace(place: Exclude<Place, "sessions">, openDefault: () => void): void {
+    if (this.currentPlace === place) return;
+    const target = this.placeReturns.get(place);
+    if (!target) {
+      openDefault();
+      return;
+    }
+    // Set first, so a session remembered in Activity lands in Activity.
+    this.currentPlace = place;
+    this.navigate(target);
+  }
+
+  /** Opens `route` in Sessions, even from a page of another place. */
+  private openInSessions(route: Route): void {
+    // Set first, so the conversation lands in Sessions even when the page
+    // being left belongs to Team.
+    this.currentPlace = "sessions";
+    this.navigate(route);
+  }
+
+  /** Opens the caller's fallback conversation, if it has one. */
+  private openFallback(fallback: () => Route | null): boolean {
+    const route = fallback();
+    if (!route) return false;
+    this.openInSessions(route);
+    return true;
+  }
+
+  private returnOnceConfirmed(
+    target: Route,
+    verdict: Promise<boolean>,
+    fallback: () => Route | null,
+  ): void {
+    const lookup = { target, from: this.route };
+    this.returnLookup = lookup;
+    const settle = () => {
+      if (this.returnLookup === lookup) this.returnLookup = null;
+    };
+    verdict.then(
+      (there) => {
+        settle();
+        // Forgotten or replaced meanwhile.
+        if (this.sessionsReturn !== target) return;
+        if (!there) this.sessionsReturn = null;
+        // Only from the page the button was clicked on, with your list
+        // still beside it. Anything opened since (a session, Archived,
+        // another place) is where you chose to be.
+        if (this.route !== lookup.from || this.currentPlace !== "sessions")
+          return;
+        if (there) this.navigate(target);
+        else this.openFallback(fallback);
+      },
+      // Unknown, not gone: it stays remembered, and the next click asks again.
+      settle,
+    );
+  }
+
+  /**
+   * Called once a conversation is deleted, before navigating away from it, so
+   * the Sessions button does not return to it while the lists still hold it.
+   */
+  forgetConversation(route: Route): void {
+    if (sameConversation(this.sessionsReturn, route))
+      this.sessionsReturn = null;
+    for (const [place, remembered] of this.placeReturns)
+      if (sameConversation(remembered, route)) this.placeReturns.delete(place);
   }
 
   snapshot(): RouteSnapshot {
@@ -155,7 +352,8 @@ export class AppRouteController {
         this.browser.location.pathname,
         this.browser.location.search,
       );
-      this.route = parseRoute(this.browser.location.pathname);
+      const route = parseRoute(this.browser.location.pathname);
+      this.commit(route, this.entryPlace(route));
       this.publish();
     });
     const stopPush = serviceWorker
@@ -169,9 +367,16 @@ export class AppRouteController {
           }
         })
       : () => {};
+    // Every delete ends in the delete API, which announces it. Heard here,
+    // the conversation stops being a place to return to before the lists
+    // that still hold it refresh.
+    const stopDeleted = this.browser.listenForConversationDeleted((route) =>
+      this.forgetConversation(route),
+    );
     return () => {
       stopPop();
       stopPush();
+      stopDeleted();
     };
   }
 
@@ -200,12 +405,14 @@ export class AppRouteController {
     const logicalReplace = opts?.replace ?? samePath;
     const replace = this.browser.singleHistoryEntry || logicalReplace;
     const depth = entryDepth(this.browser);
+    const currentPlace = placeOverride(current, this.currentPlace);
     const settingsReturn = settingsReturnForNavigation({
       currentIsSettings: isSettingsRoute(current),
       nextIsSettings: isSettingsRoute(next),
       currentReturn: currentNavState(this.browser)?.settingsReturn,
       currentPath: `${this.browser.location.pathname}${this.browser.location.search}${this.browser.location.hash}`,
       currentDepth: depth,
+      currentPlace,
       replace,
     });
     const sessionReturn = sessionReturnForNavigation({
@@ -216,11 +423,18 @@ export class AppRouteController {
       // should land on the conversation the link was in.
       currentPath: routePath(current),
       currentDepth: depth,
+      currentPlace,
       logicalReplace,
       pushed: !replace,
     });
+    const nextPlace = placeOfRoute(next, this.currentPlace);
     const nextState = (nextDepth: number | null) =>
-      navState(nextDepth, settingsReturn, sessionReturn);
+      navState(
+        nextDepth,
+        settingsReturn,
+        sessionReturn,
+        placeOverride(next, nextPlace),
+      );
 
     if (replace) {
       this.browser.history.replaceState(
@@ -237,7 +451,7 @@ export class AppRouteController {
         path,
       );
     }
-    this.route = next;
+    this.commit(next, nextPlace);
     this.publish();
   }
 
@@ -252,6 +466,22 @@ export class AppRouteController {
       return;
     }
     const depth = entryDepth(this.browser);
+    // A conversation or page in Channels sits one level under the Channels
+    // list on a phone, as in Slack: Back steps out to it, not to the root.
+    if (this.route.view === "channels" && (this.route.id || this.route.page)) {
+      const list = () => this.navigate({ view: "channels" }, { replace: true });
+      if (depth !== null && depth > 0) this.popOr(1, list);
+      else list();
+      return;
+    }
+    // An open database or report is the same: one level under its list. Its
+    // selection replaces the history entry rather than pushing one, so the
+    // list is put back in place instead of popped to.
+    const listRoute = listOf(this.route);
+    if (listRoute) {
+      this.navigate(listRoute, { replace: true });
+      return;
+    }
     if (depth !== null && depth > 0) {
       this.popOr(depth, () =>
         this.navigate({ view: "prs" }, { replace: true }),
@@ -308,7 +538,10 @@ export class AppRouteController {
       `${path}${url.search}${url.hash}`,
     );
     this.firstMile = false;
-    if (leavingWelcome) this.route = { view: "prs" };
+    if (leavingWelcome) {
+      const home: Route = { view: "prs" };
+      this.commit(home, defaultPlaceOf(home));
+    }
     this.publish();
   }
 
@@ -338,20 +571,29 @@ export class AppRouteController {
   }
 
   canonicalizePath(path: string): void {
+    // The page under the Settings modal keeps rendering, and may tidy its own
+    // address; the address bar belongs to Settings until it closes.
+    if (isSettingsRoute(this.route)) return;
     this.browser.history.replaceState(this.browser.history.state, "", path);
   }
 
   // Pop the entries pushed since `target` was left, or rewrite this entry to
-  // it when they are gone (single-entry history, or a pruned stack).
+  // it when they are gone (single-entry history, or a pruned stack). The
+  // rewrite takes its place from the target too: the pages opened since can
+  // have moved it (Settings to Goals is Library), and it is the page being
+  // returned to that is on screen.
   private returnTo(target: SettingsReturn | SessionReturn): void {
     const restore = () => {
       const url = new URL(target.path, this.browser.location.origin);
+      const route = parseRoute(url.pathname);
+      const targetPlace = knownPlaceOverride(target.place);
+      const place = targetPlace ?? defaultPlaceOf(route);
       this.browser.history.replaceState(
-        navState(target.depth),
+        navState(target.depth, undefined, undefined, targetPlace),
         "",
         `${url.pathname}${url.search}${url.hash}`,
       );
-      this.route = parseRoute(url.pathname);
+      this.commit(route, place);
       this.publish();
     };
     if (target.steps > 0) this.popOr(target.steps, restore);
@@ -380,6 +622,20 @@ export class AppRouteController {
     }, POP_FALLBACK_MS);
   }
 
+  /** The place the current history entry shows `route` in. */
+  private entryPlace(route: Route): Place {
+    return currentNavState(this.browser)?.place ?? defaultPlaceOf(route);
+  }
+
+  /** Every route change ends here, so the place can never lag the route. */
+  private commit(route: Route, place: Place): void {
+    this.route = route;
+    this.currentPlace = place;
+    if (this.currentPlace === "sessions") {
+      if (isConversationRoute(route)) this.sessionsReturn = route;
+    } else this.placeReturns.set(this.currentPlace, route);
+  }
+
   private publish(): void {
     const snapshot = this.snapshot();
     for (const listener of this.listeners) listener(snapshot);
@@ -401,6 +657,7 @@ function browserAdapter(currentUser: () => string): AppRouteBrowser {
       return () => window.removeEventListener("popstate", listener);
     },
     listenForPushNavigate: onPushNavigate,
+    listenForConversationDeleted: onConversationDeleted,
     schedule(callback, delay) {
       window.setTimeout(callback, delay);
     },
@@ -435,6 +692,13 @@ export function useAppRoute({
     forgetLastSession: (expected?: string | readonly string[]) =>
       controller.forgetLastSession(expected),
     canonicalizePath: (path: string) => controller.canonicalizePath(path),
+    forgetConversation: (route: Route) => controller.forgetConversation(route),
+    openSessions: (
+      stillThere?: (route: Route) => boolean | Promise<boolean>,
+      fallback?: () => Route | null,
+    ) => controller.openSessions(stillThere, fallback),
+    openPlace: (place: Exclude<Place, "sessions">, openDefault: () => void) =>
+      controller.openPlace(place, openDefault),
   }));
 
   useLayoutEffect(() => controller.subscribe(setSnapshot), [controller]);
@@ -449,6 +713,13 @@ export function useAppRoute({
     forceFirstMile: snapshot.forceFirstMile,
     returnsToSession: controller.returnsToSession,
     restoredSessionId: controller.restoredSessionId,
+    // The new layout's place: read at render like the two above, since every
+    // change to it publishes a snapshot.
+    places: {
+      current: controller.place,
+      openSessions: actions.openSessions,
+      openPlace: actions.openPlace,
+    },
     ...actions,
   };
 }

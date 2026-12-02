@@ -1,5 +1,12 @@
+import * as stylex from "@stylexjs/stylex";
 import { Button } from "../ui/button";
 import { Modal } from "../ui/modal";
+import { media } from "../ui/tokens.stylex";
+
+const styles = stylex.create({
+  /** Phone footers split the row between the actions. */
+  action: { flex: { default: null, [media.phone]: 1 } },
+});
 
 interface Props {
   open: boolean;
@@ -25,7 +32,7 @@ export function DeleteSessionDialog({
       }}
       disablePointerDismissal={deleting}
     >
-      <Modal.Content role="alertdialog" widthClassName="max-w-[25rem]">
+      <Modal.Content role="alertdialog" width="sm">
         <Modal.Header
           title="Delete session"
           description={
@@ -39,7 +46,7 @@ export function DeleteSessionDialog({
             type="button"
             size="lg"
             variant={hasWorktree ? "warning" : "danger-strong"}
-            className="phone:min-h-11 phone:flex-1"
+            xstyle={styles.action}
             disabled={deleting}
             onClick={() => onDelete(false)}
           >
@@ -50,7 +57,7 @@ export function DeleteSessionDialog({
               type="button"
               size="lg"
               variant="danger-strong"
-              className="phone:min-h-11 phone:flex-1"
+              xstyle={styles.action}
               disabled={deleting}
               onClick={() => onDelete(true)}
             >

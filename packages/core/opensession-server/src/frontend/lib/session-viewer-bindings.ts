@@ -1,5 +1,5 @@
+import type { TabStripPlacement } from "./split-tabs";
 import type { RefWebPanel } from "../components/FeedWebPane";
-import type { RelatedSession } from "../components/SessionRelations";
 import type { SubagentRef } from "../components/SubagentPane";
 import type { Lane } from "./lanes";
 import type { PortalTarget } from "./portals";
@@ -78,6 +78,12 @@ export interface SessionViewerChromeBinding {
   /** The unfocused half of a split keeps its conversation chrome-free. */
   hideHeader?: boolean;
   hideRightPanel?: boolean;
+  /**
+   * This pane is one column of a split, beside the other one. The summary
+   * card hangs from the window's right edge, so a column never has room for
+   * it to stand open; it opens only on request, over the content.
+   */
+  sharesPane?: boolean;
   /** App-level top-bar node above the tab strip; when present the header renders
    * there (name-on-top layout) instead of inline. */
   topbarEl?: HTMLElement | null;
@@ -85,10 +91,9 @@ export interface SessionViewerChromeBinding {
    * On phones the header actions portal there — a single iOS-style nav bar —
    * instead of rendering as their own row. Desktop ignores it. */
   headerActionsEl?: HTMLElement | null;
-  /** Centered slot under the mobile top-bar title. On phones the composer's
-   * model pill is hidden, so a compact tap-to-switch model selector portals
-   * here instead. Desktop ignores it. */
-  headerModelEl?: HTMLElement | null;
+  /** Trailing slot in the mobile top-bar title row. The running dot portals
+   * here; model and usage stay with the composer. Desktop ignores it. */
+  headerStatusEl?: HTMLElement | null;
   /** Leading slot inside the mobile top-bar title pill. The repo tile portals
    * here so it sits in front of the title (Slack-header style); an archived
    * session replaces it with its archive mark. Desktop ignores it. */
@@ -122,7 +127,7 @@ export interface SessionViewerWorkspaceBinding {
   /** True when the tab strip is on screen (2+ sessions, an open view tab, or a
    * split). The strip carries its own "+", so the header one stands down
    * rather than showing a second plus a few pixels above it. */
-  tabStripVisible?: boolean;
+  tabStripVisible?: TabStripPlacement;
   /** This workspace's closed sessions, newest activity first. With no strip
    * there is no history button, so the ⋯ menu carries the list instead. */
   archivedSessions?: UnifiedSession[];
@@ -212,12 +217,18 @@ export interface SessionViewerViewTabsBinding {
   browserUrl?: string | null;
 }
 
+/** A session a header links to: the parent crumb on a worker's header. */
+export interface RelatedSession {
+  id: string;
+  title: string;
+  model?: string;
+  isRunning?: boolean;
+}
+
 export interface SessionViewerSubagentsBinding {
-  /** Orchestrator this session was delegated from (when it's a worker
-   * sub-session), and the worker sessions it in turn spawned. Powers the
-   * header relationship chips. */
+  /** Orchestrator this session was delegated from, when it is a worker
+   * sub-session: its header shows the parent as a crumb before the title. */
   parentSession?: RelatedSession | null;
-  workerSessions?: RelatedSession[];
   /**
    * Whether the sub-agent pane (a Task drill-in from this session's transcript,
    * full-width) is foregrounded — driven by the top tab strip's sub-agent

@@ -1,6 +1,8 @@
+import { modelCatalogPath } from "../lib/api/automations";
 import { BASE_PATH } from "../lib/base";
 import { errorMessage } from "../lib/error-message";
 import { useEffect, useState } from "react";
+import { z } from "zod";
 import { shortModelLabel, splitModelOptions } from "./ModelEffortSelect";
 import { ModelMark } from "./ModelMark";
 import { Select } from "../ui/select";
@@ -11,12 +13,10 @@ import {
   SettingRowDescription,
   SettingRowText,
   SettingRowTitle,
-  SettingsGroupLabel,
-  SettingsHint,
 } from "../ui/settings";
 import { Switch } from "../ui/switch";
 
-// The default-model half of Settings → Providers: which model a run starts on
+// The default-model half of Settings → Models: which model a run starts on
 // and which engine carries it. The subscription accounts those runs draw from,
 // and how full they are, sit further down the same page
 // (settings/ModelAccounts.tsx). Everything here follows the Settings idiom
@@ -30,7 +30,7 @@ interface ModelInfo {
   efforts: string[];
 }
 
-/** The model half of Settings → Providers: what new runs start on. Renders as
+/** The model half of Settings → Models: what new runs start on. Renders as
  * groups, not a page: ProvidersPanel owns the header. */
 export function ModelDefaultsSection({
   onChanged,
@@ -40,19 +40,47 @@ export function ModelDefaultsSection({
 } = {}) {
   return (
     <>
-      <SettingsGroupLabel className="mt-0">Default model</SettingsGroupLabel>
       <SettingCard>
         <DefaultModelRow onChanged={onChanged} />
         <AutoFallbackRow />
       </SettingCard>
-      <SettingsHint>
-        Applies to new runs unless the session has its own model.
-      </SettingsHint>
     </>
   );
 }
 
 // ── Default model ──────────────────────────────────────────────────────────
+
+const MENU_KEY = "opensession-default-model-menu";
+
+/** What the menu showed the last time the catalog loaded: the default's
+ *  label and every label it sized itself to. */
+const storedMenu = z.object({
+  value: z.string(),
+  label: z.string(),
+  labels: z.array(z.string()),
+});
+type StoredMenu = z.infer<typeof storedMenu>;
+
+function readStoredMenu(): StoredMenu | null {
+  try {
+    const parsed = storedMenu.safeParse(
+      JSON.parse(localStorage.getItem(MENU_KEY) || "null"),
+    );
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
+}
+
+function storeMenu(menu: StoredMenu): void {
+  try {
+    const next = JSON.stringify(menu);
+    if (localStorage.getItem(MENU_KEY) !== next)
+      localStorage.setItem(MENU_KEY, next);
+  } catch {
+    // Private mode: the next load shows an empty menu while it loads.
+  }
+}
 
 function DefaultModelRow({
   onChanged,
@@ -63,9 +91,13 @@ function DefaultModelRow({
   const [current, setCurrent] = useState<string>("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // While the catalog loads, the menu shows what it showed last time at the
+  // width it had: empty, it was a narrow box, and the loaded name widened
+  // it and wrapped the description onto another line.
+  const [remembered] = useState(readStoredMenu);
 
   useEffect(() => {
-    fetch(`${BASE_PATH}/api/models`)
+    fetch(`${BASE_PATH}/api${modelCatalogPath()}`)
       .then((response) => {
         if (!response.ok)
           throw new Error(`Failed to load models (${response.status})`);
@@ -119,33 +151,52 @@ function DefaultModelRow({
     ...claudeModels.map((m) => ({ value: m.id, label: m.label })),
     ...codexModels.map((m) => ({ value: m.id, label: m.label })),
   ];
+  // A default the catalog does not list still reads as a name.
+  if (current && !items.some((item) => item.value === current))
+    items.push({
+      value: current,
+      label: shortModelLabel(current, models || []),
+    });
   // Vendor mark per row; the slot stays reserved on every row (and the
   // trigger) for alignment.
   const markFor = (m: ModelInfo) => (
     <ModelMark id={m.id} provider={m.provider} />
   );
   const currentModel = (models || []).find((m) => m.id === current);
+  const currentLabel = items.find((item) => item.value === current)?.label;
+  const labels = items.map((m) => m.label);
+  const labelsKey = labels.join("\n");
+  useEffect(() => {
+    if (!models || !current || !currentLabel) return;
+    storeMenu({
+      value: current,
+      label: currentLabel,
+      labels: labelsKey.split("\n"),
+    });
+  }, [models, current, currentLabel, labelsKey]);
+  const pending = !models && !error ? remembered : null;
 
   return (
     <SettingRow>
       <SettingRowText>
-        <SettingRowTitle>What new sessions run on</SettingRowTitle>
+        <SettingRowTitle>Default model</SettingRowTitle>
         <SettingRowDescription>
-          {error ||
-            "Sessions and agent runs (Slack, Linear, Plain, automations without their own model) start on this."}
+          {error || "For everyone. Yours is in Preferences."}
         </SettingRowDescription>
       </SettingRowText>
       <SettingRowControl>
         <Select.Root
-          items={items}
-          value={current}
+          items={
+            pending ? [{ value: pending.value, label: pending.label }] : items
+          }
+          value={pending ? pending.value : current}
           disabled={!models || saving}
           onValueChange={(id) => handleChange(String(id))}
         >
           <Select.Trigger
             aria-label="Default model"
             icon={currentModel ? markFor(currentModel) : null}
-            sizeTo={items.map((m) => m.label)}
+            sizeTo={pending ? pending.labels : labels}
           />
           <Select.Popup align="end">
             {primaryModels.map((m) => (
@@ -194,7 +245,7 @@ function AutoFallbackRow() {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    fetch(`${BASE_PATH}/api/models`)
+    fetch(`${BASE_PATH}/api${modelCatalogPath()}`)
       .then((response) => {
         if (!response.ok)
           throw new Error(`Failed to load auto-switching (${response.status})`);
@@ -232,10 +283,9 @@ function AutoFallbackRow() {
   return (
     <SettingRow>
       <SettingRowText>
-        <SettingRowTitle>Auto-switch when out of credits</SettingRowTitle>
+        <SettingRowTitle>Switch when out of credits</SettingRowTitle>
         <SettingRowDescription>
-          {error ||
-            "Switch to the configured fallback when the current model runs out of credits."}
+          {error || "Moves to the fallback model."}
         </SettingRowDescription>
       </SettingRowText>
       <SettingRowControl>

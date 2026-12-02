@@ -1,6 +1,14 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import * as stylex from "@stylexjs/stylex";
 import { getCurrentUser } from "./UserPicker";
 import { Button } from "../ui/button";
+import { Textarea } from "../ui/input";
+import { IconMessage } from "./icons";
+import { cn } from "../ui/cn";
+import { SELECTABLE } from "../ui/dialog-styles";
+import { popup } from "../ui/popup-styles";
+import { selectionPopScale } from "../lib/transcript.stylex";
+import { color, layer, space, stroke, text, weight } from "../ui/tokens.stylex";
 import { noAutofill } from "../lib/composer-autofill";
 import type { WSClientMessage } from "../lib/types";
 
@@ -15,8 +23,21 @@ interface Props {
 
 interface Selection {
   text: string;
+  /** The popover's centre, kept inside the window. */
   x: number;
+  /** Its top edge below the selection, or, when the selection sits too low
+   *  for the composer to fit underneath, its bottom edge's distance from the
+   *  window's foot, so it grows upward from just above the selection. */
   y: number;
+  above: boolean;
+}
+
+/** Room the open composer needs under a selection before it flips above. */
+const ROOM_BELOW = 220;
+/** Half the popover's widest size (340px, or 90vw) plus an 8px margin. */
+function clampX(x: number): number {
+  const half = Math.min(170, window.innerWidth * 0.45) + 8;
+  return Math.min(Math.max(x, half), window.innerWidth - half);
 }
 
 /**
@@ -59,7 +80,14 @@ export function SelectionToSession({
         return;
       if (popRef.current && anchor && popRef.current.contains(anchor)) return;
       const rect = s.getRangeAt(0).getBoundingClientRect();
-      setSel({ text, x: rect.left + rect.width / 2, y: rect.bottom });
+      const below = window.innerHeight - rect.bottom;
+      const above = below < ROOM_BELOW && rect.top > below;
+      setSel({
+        text,
+        x: clampX(rect.left + rect.width / 2),
+        y: above ? window.innerHeight - rect.top + 6 : rect.bottom + 6,
+        above,
+      });
       setComposing(false);
       setMessage("");
       setSent(false);
@@ -106,28 +134,33 @@ export function SelectionToSession({
 
   return (
     // display:contents so wrapping a region doesn't disturb its layout.
-    <div ref={hostRef} className="contents" onMouseUp={onMouseUp}>
+    <div ref={hostRef} {...stylex.props(styles.host)} onMouseUp={onMouseUp}>
       {children}
       {sel && send && (
         <div
           ref={popRef}
-          className="fixed z-1000 max-w-[min(340px,90vw)] -translate-x-1/2 rounded-md border border-accent bg-popup-glass [backdrop-filter:var(--popup-blur)] font-sans smooth-shadow-md"
-          style={{ left: sel.x, top: sel.y + 6 }}
+          // The menus' surface, so a selection's popover reads as one of them.
+          {...stylex.props(popup.surface, styles.pop)}
+          style={
+            sel.above
+              ? { left: sel.x, bottom: sel.y }
+              : { left: sel.x, top: sel.y }
+          }
           onMouseDown={(e) => e.stopPropagation()}
         >
           {sent ? (
-            <div className="px-3.5 py-2 text-label whitespace-nowrap text-accent">
-              Sent to session ✓
-            </div>
+            <div {...stylex.props(styles.sent)}>Sent to session ✓</div>
           ) : composing ? (
-            <div className="flex flex-col gap-2 p-2.5">
-              <div className="max-h-16 overflow-y-auto border-l-2 border-line-strong pl-2 text-supporting break-words whitespace-pre-wrap text-faint">
+            <div {...stylex.props(styles.compose)}>
+              <div
+                // The quote stays selectable (base.css opts it back in).
+                className={cn(SELECTABLE, stylex.props(styles.quote).className)}
+              >
                 {sel.text}
               </div>
-              <textarea
+              <Textarea
                 autoFocus
                 {...noAutofill}
-                className="resize-y rounded-md border border-line-strong bg-raised px-2.5 py-2 font-sans text-label leading-[1.45] text-fg outline-none focus:border-accent"
                 rows={2}
                 placeholder="Message to the session (optional)… ⌘↵ to send"
                 value={message}
@@ -139,35 +172,69 @@ export function SelectionToSession({
                   }
                 }}
               />
-              <div className="flex justify-end gap-2">
-                <Button
-                  variant="soft"
-                  size="sm"
-                  className="min-h-0 px-3 py-[5px] text-label font-normal"
-                  onClick={dismiss}
-                >
+              <div {...stylex.props(styles.actions)}>
+                <Button variant="ghost" size="sm" onClick={dismiss}>
                   Cancel
                 </Button>
-                <Button
-                  variant="primary"
-                  size="sm"
-                  className="min-h-0 px-[14px] py-[6px] text-supporting font-medium shadow-none"
-                  onClick={doSend}
-                >
+                <Button variant="primary" size="sm" onClick={doSend}>
                   Send to session
                 </Button>
               </div>
             </div>
           ) : (
-            <button
-              className="block cursor-pointer rounded-md border-none bg-transparent px-3 py-[7px] font-sans text-label whitespace-nowrap text-fg hover:bg-hover"
-              onClick={() => setComposing(true)}
-            >
-              💬 Send to session
-            </button>
+            <div {...stylex.props(styles.offer)}>
+              <Button
+                variant="ghost"
+                size="md"
+                icon={<IconMessage size={20} />}
+                onClick={() => setComposing(true)}
+              >
+                Send to session
+              </Button>
+            </div>
           )}
         </div>
       )}
     </div>
   );
 }
+
+const styles = stylex.create({
+  host: { display: "contents" },
+  pop: {
+    position: "fixed",
+    zIndex: layer.inlineFloat,
+    maxWidth: selectionPopScale.maxWidth,
+    minWidth: 0,
+    translate: "-50% 0",
+    fontFamily: "var(--sans)",
+  },
+  sent: {
+    paddingInline: space.s14,
+    paddingBlock: space.s8,
+    fontSize: text.label,
+    whiteSpace: "nowrap",
+    color: color.accentInk,
+  },
+  compose: {
+    display: "flex",
+    flexDirection: "column",
+    gap: space.s8,
+    padding: space.s10,
+  },
+  quote: {
+    maxHeight: selectionPopScale.quoteMax,
+    overflowY: "auto",
+    borderLeftStyle: "solid",
+    borderLeftWidth: stroke.double,
+    borderLeftColor: color.lineStrong,
+    paddingLeft: space.s8,
+    fontSize: text.label,
+    fontWeight: weight.regular,
+    overflowWrap: "break-word",
+    whiteSpace: "pre-wrap",
+    color: color.faint,
+  },
+  actions: { display: "flex", justifyContent: "flex-end", gap: space.s8 },
+  offer: { padding: space.s4 },
+});

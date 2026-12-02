@@ -6,58 +6,63 @@ test("a long phone prompt scrolls without moving the title bar or send button", 
     new URL("./NewSession.tsx", import.meta.url),
   ).text();
   const layoutStart = source.indexOf(
-    '"relative flex min-h-0 flex-col"',
+    "stylex.props(ns.body)",
     source.indexOf("const card ="),
   );
   const promptStart = source.indexOf("<NewSessionPrompt", layoutStart);
   const layout = source.slice(layoutStart, promptStart);
 
   expect(layoutStart).toBeGreaterThan(-1);
-  expect(layout).toContain('"flex min-h-0 flex-1 flex-col"');
+  expect(layout).toContain("stylex.props(ns.bodyInner)");
 });
 
 test("the phone footer drops the covered safe-area inset while the keyboard is open", async () => {
   const source = await Bun.file(
     new URL("../lib/new-session-classes.ts", import.meta.url),
   ).text();
-  const footerStart = source.indexOf("const FOOTER =");
-  const footerEnd = source.indexOf(";", footerStart);
+  const footerStart = source.indexOf("  footer: {");
+  const footerEnd = source.indexOf("  },", footerStart);
   const footer = source.slice(footerStart, footerEnd);
+  const keyboard = source.slice(source.indexOf("  footerKeyboard: {"));
+  const geometry = await Bun.file(
+    new URL("../lib/composer.stylex.ts", import.meta.url),
+  ).text();
 
   expect(footerStart).toBeGreaterThan(-1);
-  expect(footer).toContain(
-    "phone:pb-[calc(0.75rem+env(safe-area-inset-bottom))]",
+  expect(footer).toContain("[media.phone]: newSession.footerPadPhone");
+  expect(geometry).toContain(
+    'footerPadPhone: "calc(0.75rem + env(safe-area-inset-bottom))"',
   );
-  expect(footer).toContain("phone:[body.kb-open_&]:pb-3");
+  // With the keyboard up the home indicator is covered, so the plain pad
+  // takes over.
+  expect(keyboard).toContain("[media.phone]: space.s12");
 });
 
 test("the phone title bar's project trigger carries no surface of its own", async () => {
   const source = await Bun.file(
-    new URL("../lib/new-session-classes.ts", import.meta.url),
+    new URL("./PaletteSelect.tsx", import.meta.url),
   ).text();
-  const triggerStart = source.indexOf("const MOBILE_TRIGGER =");
-  const triggerEnd = source.indexOf(";", triggerStart);
-  const trigger = source.slice(triggerStart, triggerEnd);
-
-  expect(triggerStart).toBeGreaterThan(-1);
-  expect(trigger).not.toContain("phone:bg-");
-  expect(trigger).not.toContain("phone:border");
-  // Still a 44px target, even without a surface to show for it.
-  expect(trigger).toContain("phone:min-h-11");
+  // A ghost button: no fill or edge at rest, and Button is a 44px target on
+  // a phone without being told.
+  expect(source).toContain('variant="ghost"');
+  expect(source).not.toContain("phone:bg-");
 });
 
 test("the new composer keeps the full model name ahead of its effort suffix", async () => {
   const source = await Bun.file(
     new URL("../lib/new-session-classes.ts", import.meta.url),
   ).text();
-  const pillStart = source.indexOf("const MODEL_PILL");
-  const pillEnd = source.indexOf(");", pillStart);
+  const pillStart = source.indexOf("  modelPill: {");
+  const pillEnd = source.indexOf("  },", pillStart);
   const pill = source.slice(pillStart, pillEnd);
+  const sheet = await Bun.file(
+    new URL("./NewSession.tsx", import.meta.url),
+  ).text();
 
   expect(pillStart).toBeGreaterThan(-1);
-  expect(pill).toContain("max-w-none");
-  expect(pill).toContain("phone:[&_[data-effort]]:hidden");
-  expect(pill).not.toContain("max-w-[150px]");
+  expect(pill).toContain('maxWidth: "none"');
+  // On a phone the effort suffix steps aside first.
+  expect(sheet).toContain("hideEffortOnPhone: true");
 });
 
 test("the new composer uses the shared model settings component with every axis", async () => {
@@ -136,9 +141,7 @@ test("the default create exposes its deterministic session id immediately", asyn
     "const clientSessionId = newClientSessionId()",
   );
   expect(createHandler).toContain("id: clientSessionId");
-  expect(createHandler).toContain(
-    'createAction === "open" ? { openImmediately: true }',
-  );
+  expect(createHandler).toContain("optimisticCreate.openImmediately = true");
   expect(createHandler).toContain("onCreateStarted?.(optimisticCreate)");
 });
 
@@ -245,8 +248,15 @@ test("the phone composer keeps its buttons concentric with the sheet corner", as
 
   expect(source).toContain("<PhoneTopBar");
   expect(source).toContain("<PhoneTopBarAction");
-  expect(source).toContain("phone:rounded-t-[calc(40px*var(--rf))]");
-  expect(classes).toContain("phone:px-[18px] phone:pb-3 phone:pt-[18px]");
+  expect(classes).toContain(
+    "borderTopLeftRadius: { default: null, [media.phone]: radius.sheet }",
+  );
+  expect(classes).toContain(
+    "paddingInline: { default: space.s16, [media.phone]: newSession.sheetInset }",
+  );
+  expect(classes).toContain(
+    "paddingTop: { default: space.s16, [media.phone]: newSession.sheetInset }",
+  );
 });
 
 test("a parked draft keeps the composer copy and carries its attachments", async () => {
@@ -353,7 +363,7 @@ test("empty creation is enabled without bypassing upload and connection guards",
   expect(source).not.toContain("Create empty session");
   // A shared placeholder branch would adopt the previous empty workspace.
   expect(source).toContain("`session-${clientSessionId.slice(-12)}`");
-  expect(source).toContain("aria-label={CREATE_LABELS[createAction]}");
+  expect(source).toContain('aria-label="Create"');
 });
 
 test("empty creates are idle but any opening input starts a turn", () => {

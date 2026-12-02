@@ -21,8 +21,9 @@ Pure SwiftUI with SwiftStreamingMarkdown for CommonMark/GFM rendering. See
   flat single-line workspace rows with live/PR status marks and a running-time
   ticker, larger mobile type, and the web client's warm dark palette. Inbox
   keeps Active work in stable creation order with a nearby Snoozed shelf,
-  sharing `/api/snoozes` with the web sidebar. Activity restores Needs action,
-  Recent, Yesterday, and Earlier; Status remains the dynamic lane view. Group
+  sharing `/api/snoozes` with the web sidebar. Activity restores Merged, Needs
+  action, Recent, Yesterday, and Earlier (idle rows whose PR merged collect in
+  Merged at the top, as on the web); Status remains the dynamic lane view. Group
   by project is an independent switch for all three modes. The
   compact toolbar search/filter finds session metadata (title, repository,
   branch, workspace name) with the web's typo-tolerant matcher
@@ -135,11 +136,23 @@ Pure SwiftUI with SwiftStreamingMarkdown for CommonMark/GFM rendering. See
 - **Session view:** live transcript over the `/ws` WebSocket, grouped into
   turns the way the web viewer groups them: **question → folded work → answer →
   footer**. A turn's tool calls and the narration between them collapse behind
-  one header. Phones keep that header to outcome, duration and failure count;
-  opening it reveals steps, tool families and changed files. Wider layouts also
-  show the richer fingerprint inline. The turn's final answer escapes the fold
-  and renders as a normal message. On phones, one changed-files summary
-  replaces the footer chip cloud while opening the same Changes panel. Comment
+  one quiet gray header that says only `Worked for 12s`; opening it shows the
+  steps and changed files flush under it, with a hairline closing the fold. The step count,
+  failures and line changes head the open fold only when calls render flat;
+  grouped tool rows already carry their own. The
+  turn's final answer escapes the fold and renders as a normal message. An agent's
+  opt-in status line (`◷ **CI**: Running`, later `✓ **CI**: All checks
+passed`, the whole message and nothing else) draws as one compact row per
+  task: it sits at the latest update, whatever its topic, and takes in the
+  check-back fold beside it, so earlier updates and that work are one tap
+  away (`Models/ProgressUpdates.swift`, mirroring the web). Once the task
+  ends in an ordinary answer, its work, statuses and check-backs fold into
+  one `Worked for …` row above that answer. A human message,
+  a review handoff or a team note starts a new row; blockers, questions and
+  anything with extra prose or attachments stay ordinary messages, and the
+  stored transcript is unchanged. An answer's footer carries no touched-file
+  chips: its ⋯ menu lists the changed files and opens each diff, and the
+  Changes panel has the whole set; only assets the turn wrote keep chips. Comment
   threads sit beside that timeline without entering the agent context: a
   thread with no passage is a team note in the timeline (the yellow composer
   mode posts one), and a thread on a passage shows as a quoted chip under the
@@ -154,20 +167,33 @@ Pure SwiftUI with SwiftStreamingMarkdown for CommonMark/GFM rendering. See
   apart from the question; only colour changes, on the field's own text view.
   Tool rows use the server's presentation metadata for canonical names,
   humanized MCP server/tool labels, glyph families, summaries and ±lines; the
-  native derivation remains as an older-server fallback. Expanding one renders
+  native derivation remains as an older-server fallback. A row is one plain
+  phrase beside its glyph (`Read ToolCallRow.swift`, a shell call's command,
+  `Publish walkthrough`), never the tool name plus its arguments; see
+  `ToolRowTitle`. Expanding one renders
   the tool's own shape: a unified diff
   for an edit, the command for a shell call, file content for a write.
-  Routine calls fold into one `N steps` run, and consecutive edits to the same
+  A running turn's header and a run's running step say what is happening in
+  plain words (`Running a command`, `Reading a file`), the same wording as the
+  web, rather than the raw tool name.
+  Routine calls fold into one run named by what it did
+  (`Ran 3 commands, read 2 files`), a lone call included (`Ran 1 command`),
+  and consecutive edits to the same
   file into one row — the path once, the summed ±lines, and a `×3` count —
   both opening to the individual calls. The shared Thinking messages preference
   shows none, all, or only the newest provider reasoning row, with Latest as the
-  default.
+  default. A reasoning row is one step like a tool row: a lightbulb,
+  `Thinking` and one line of what it was about, opening to the full trace
+  (open by default under Tool calls · Open). The row at the end of a running
+  turn is the pulsing dot and the run's elapsed time from `0s`; the phase
+  (`Working`, or `Thinking` while the turn ends on an open thought) is read
+  to VoiceOver only.
   Transcript videos stream inline on both platforms. Tool-result screenshots
   and recordings marked as featured stay visible when their work fold closes,
   while incidental media remains inside the producing tool row.
   A `Task` row opens the sub-agent's own transcript in a sheet (polled while
   the worker runs, via `GET /api/sessions/:id/subagent/:agentId`), and a
-  footer's file chip opens that file's diff for the turn. A published
+  changed file in the footer's ⋯ menu opens that file's diff for the turn. A published
   walkthrough (demo recording, writeup, before/after stills) renders as a card
   under the turn that published it. A `suggest_task` proposal renders as a
   card under its work fold, open or shut: Start session creates the session
@@ -205,19 +231,33 @@ Pure SwiftUI with SwiftStreamingMarkdown for CommonMark/GFM rendering. See
   moves to the Closed sessions submenu of the session's overflow menu, which
   reopens a row the same way. On macOS, where the sidebar is the live-session
   switcher, the same scoped history lives in the selected session's toolbar
-  instead. On iOS, Archive and the session actions menu sit in the navigation
-  bar beside the title as one two-button group. With the Next chat preference
-  on, a Liquid Glass action bar floats above the composer holding that button;
-  it stays directly above the composer when the keyboard opens. The actions
+  instead. On iOS, the session actions menu sits in the navigation bar beside
+  the title, and its Archive workspace item archives the workspace and opens
+  the next unread session. With the Next chat preference on, a Liquid Glass
+  action bar floats above the composer holding the Next button. The actions
   menu carries New session in workspace, worktree details, the pull request
   panel, Add to sidebar when needed, rename,
   share, hide or restore, and archive, matching the sidebar row's long-press
   menu. The model settings menu (the toolbar's slider control on macOS, nested
-  in the actions menu on iOS) opens with a Weekly remaining row: what is left
-  on the account the current model will run on, over a breakdown of every
+  in the actions menu on iOS, and the composer's model name) has the web
+  menu's shape: five models, the account's recent picks (the synced
+  `recent-models` pref, which picks here also write) filled from a curated
+  list (`Models/TopModels.swift`, mirroring the web's), in the order the account dragged them into on the web (the
+  synced `top-model-order` pref, read-only here), More models with the rest
+  grouped by provider, Effort, Speed, and an Options submenu. The new-session
+  model chip and worktree details list models the same way
+  (`Views/ModelMenuRows.swift`). Options holds a Weekly remaining row: what is
+  left on the account the current model will run on, over a breakdown of every
   subscription account you can spend, yours first and then the shared pool,
   each with its refill day. Choosing one for the current model's pool pins it
-  for the session through `/account`. Completed native sessions can also fork from the current transcript tip
+  for the session through `/account`. Its Show usage bar switch (also in
+  Settings → Preferences) is the account's synced `usage-bar` pref: when on,
+  a strip above the composer shows context, spend, the account's 5-hour and
+  weekly limits and which account the session runs on. Context readouts (the
+  header ring, Conversation usage, the strip's detail) fill toward the
+  engine's compaction point and break the prompt down by part (messages,
+  summary, system prompt, instructions, tools, MCP tools, skills, Other).
+  Completed native sessions can also fork from the current transcript tip
   or a message menu; the composer names the source and opens the new session
   after creation. A bounded cache keeps
   recently visited conversations loaded while their
@@ -229,7 +269,8 @@ Pure SwiftUI with SwiftStreamingMarkdown for CommonMark/GFM rendering. See
   the rest of the web's block catalog (`docs/blocks.md`) renders natively:
   quick-reply chips that send or fill the composer, collapsible file trees
   whose rows open the Changes panel, placed images and videos under their
-  heading with captions, a before/after compare control, Swift Charts for a
+  heading with captions, before/after stills (stacked on iOS, a slider on
+  the Mac), Swift Charts for a
   Vega-Lite subset, locked artifact/SVG frames, slide decks, palettes, data
   grids, JSON trees, ANSI output, washed diffs, display math, callouts and
   metric cards. Every parser lives in `Models/` and falls back to the plain
@@ -238,12 +279,25 @@ Pure SwiftUI with SwiftStreamingMarkdown for CommonMark/GFM rendering. See
   the body column widths and scroll with the rows when the table overflows.
 
   ```
-- **Workspace details** — tapping the session title opens a native worktree sheet
-  with repository and branch metadata, local git status, changed files, a
-  color-coded pull request card for checks, review state and conflicts,
-  workspace context, a Conversation filmstrip for pictures and recordings,
-  native preview frames for visual session assets while documents and data keep
-  their file rows, model/reasoning controls, and live remote
+- **Workspace details**: tapping the session title pushes a native overview
+  page onto the conversation's stack (back chevron or edge swipe returns to
+  the chat; the sidebar row menu shows the same page as a sheet). It leads with a large title and state pills (run or PR state, +/−
+  lines that open Changes), then a merge card (headline such as "Ready to
+  merge", reviewers and the checks rollup, base ← head with a merge-method
+  menu, and a `SlideToMerge` track: the slide is the confirmation, and a PR
+  with conflicts, failing or running checks, a draft or requested changes
+  still asks first; VoiceOver activates it as a button). A PR GitHub reports
+  as BLOCKED reads "Blocked" or "Review required", slides to auto-merge, and
+  keeps Force merge in the method menu; with auto-merge on it reads "Merges
+  when ready" and has no slide. A refused merge shows the server's sentence
+  on the card. Then a
+  Deployments list (the PR's preview environment plus deploy checks such as
+  Vercel; a merged PR keeps its preview until production has the merge,
+  re-fetching every minute while the session is on screen, then links
+  production), and a Demos carousel of the conversation's and assets' pictures and
+  recordings, videos first. Below that: repository and branch metadata, local
+  git status, changed files, workspace context, document and data assets as
+  Files rows, model/reasoning controls, and live remote
   sandbox status. Sandboxed workspaces expose explicit pause, wake, and
   confirmed recreate controls without embedding the web client. A code session
   on this machine gets a Runtime section instead, with "Move to Daytona/Box"
@@ -263,11 +317,10 @@ Pure SwiftUI with SwiftStreamingMarkdown for CommonMark/GFM rendering. See
   back, and nothing is left open to close later. Portals opens and controls
   exposed services. Terminal creates a new shell in the session's worktree and
   closes it when the panel disconnects. A `SessionPanel` names the kind;
-  `SessionPanelView` draws it, so a new kind lands in both hosts (the session's
-  stack and the workspace sheet's) at once. Pushed through the `openPanel`
+  `SessionPanelView` draws it, so a new kind lands in every host at once. Pushed through the `openPanel`
   environment action from the transcript and the overflow menu, and directly
-  by the workspace sheet's own rows — which push within the sheet, so that page
-  stays where it was.
+  by the overview page's own rows, which push one level deeper so the chevron
+  comes back to the overview.
 - **Agent runs**: the Agents panel reads every workflow a session started and
   updates each run immediately from `workflow_update` socket frames. A 3-second
   poll remains while a run is live for compatibility with older servers.
@@ -284,7 +337,7 @@ Pure SwiftUI with SwiftStreamingMarkdown for CommonMark/GFM rendering. See
   should know note offers Learn more, Ask about this (quotes it under the
   draft), I knew this and Turn off (press twice); Preferences has the toggle.
 - **Changes** — every file the worktree has touched, and the diff of any one of
-  them, reached from the overflow menu or the workspace sheet (whose file rows
+  them, reached from the overflow menu or the overview page (whose file rows
   open that file directly, and whose "Show all N files" replaces what used to
   be a note pointing at the browser). One `GET /api/sessions/:id/diff` answers
   the file list and the whole worktree's patch together, so a file's diff is a
@@ -309,7 +362,7 @@ Pure SwiftUI with SwiftStreamingMarkdown for CommonMark/GFM rendering. See
   reached five ways: the "Open" chip on a `write_asset` tool row (straight to
   that file), the chips under the turn's answer, the name of the file in the
   answer's own prose (`AssetLinks`, the same rewrite as `FileLinks` on its own
-  scheme), the workspace sheet's assets section, and the overflow menu.
+  scheme), the overview page's Files and Demos, and the overflow menu.
   HTML and media render in a `WKWebView` pointed at the raw route — the
   session token rides in as a cookie scoped to that session's assets path, so
   relative references between assets resolve — while markdown and code render
@@ -372,8 +425,13 @@ Pure SwiftUI with SwiftStreamingMarkdown for CommonMark/GFM rendering. See
   GitHub app through its universal link, instead of the Review panel or the
   in-app browser. Without the app installed they fall back to the in-app
   browser (`GitHubAppLinks`).
+- **A session's own PR in its chat** is a plain link, not a chip (the
+  `transcriptOwnPrs` environment, as the web's `ownPrs`): the status pill would
+  only repeat the toolbar, but a tap still opens the Review panel. A session
+  with several PRs has no single own PR, so all of its mentions keep their
+  chips, as do mentions of any other PR.
 - **PR panel** — sessions with a pull request expose a row in the title-opened
-  workspace sheet and the overflow menu; it opens a panel with state, review
+  overview page and the overflow menu; it opens a panel with state, review
   decision, conflicts, every check with its status, and reviewers, via
   `GET /api/sessions/:id/pr`. While the PR is open it also carries the web
   panel's actions, on the same routes: **Review** (approve / request changes /
@@ -432,6 +490,17 @@ Pure SwiftUI with SwiftStreamingMarkdown for CommonMark/GFM rendering. See
   On macOS, when the prompt is empty, **Start from a recipe** loads
   `/api/library` and prefills the editable prompt, mode, and any still-available
   model.
+  Start opens the conversation at once under a temporary `pending-` id with the
+  prompt already in place. When the server answers, the same view model takes
+  the real id (`SessionViewModel.adoptCreatedSession`, re-keyed in
+  `SessionViewModelCache`), so the opening bubble never reloads or moves. A new
+  conversation's first frame uses the last measured transcript height, and a
+  transcript within two screens scrolls to its content's end rather than to a
+  row, which could overshoot a short one past its top. In DEBUG,
+  `OS1_NEW_CHAT_FIXTURE=create` starts a real Ask session from
+  `OS1_NEW_CHAT_PROMPT` after `OS1_NEW_CHAT_DELAY` seconds (any other value
+  resolves the temporary id to that existing session) for recording the
+  hand-off.
 - **Action Button / Siri / Spotlight — "Start an Agent"** — one App Intent
   (`Intents/StartAgentIntent.swift`), and it deliberately OPENS the app
   (`openAppWhenRun = true`) rather than collecting the idea in the system's
@@ -461,7 +530,7 @@ Pure SwiftUI with SwiftStreamingMarkdown for CommonMark/GFM rendering. See
   on `DeskCallRequest`, the sessions list opens the Desk, and the Desk sheet
   shows the call screen (`DeskVoiceEngine.open()`). A second press from
   outside the app hangs up. Running the intent is the opt-in, so it works with
-  the Desk voice preference off, and the Desk header keeps its mic button while
+  the Show Desk and Desk voice preferences off, and the Desk header keeps its mic button while
   that call runs. `AgentShortcuts` registers it beside "Start an Agent".
 - **Desk call Live Activity** (`OS1Widgets/DeskCallLiveActivity.swift`, driven
   by `DeskCallActivityController`) — every Desk call, however it started, shows
@@ -547,7 +616,10 @@ Pure SwiftUI with SwiftStreamingMarkdown for CommonMark/GFM rendering. See
 - **Desk** — a standing per-user concierge session (`POST /api/desk/ensure`
   get-or-creates it), summoned as a sheet from a toolbar button next to the
   sessions list (iOS: `lamp.desk` toolbar item; macOS: the same button in the
-  sidebar header). It's an ordinary `SessionView` under a compact header, so
+  sidebar header). Those buttons and the palette's "Open the Desk" show only
+  with Show Desk on (Settings → Personal → Preferences, off by default), the
+  account's `desk` ui-pref shared with the web (`Models/DeskPref.swift`).
+  It's an ordinary `SessionView` under a compact header, so
   everything the session view already does — streaming, tool folds, questions
   — works there too. Voice mode is opt-in under Settings → Personal →
   Preferences and syncs through the account's `desk-voice` ui-pref.
@@ -745,7 +817,8 @@ OS1/
     NewSessionView.swift     Full-height create-session editor
     LibraryView.swift        Startable recipes and templates
     TranscriptRow.swift      Per-block rendering: bubbles, notices, clamping
-    TurnBlockView.swift      Work fold header + turn footer + file chips
+    TurnBlockView.swift      Work fold header + turn footer + asset chips
+    ProgressStatusRow.swift  One agent status row with its update history
     ToolCallRow.swift        Tool rows, bespoke bodies, unified-diff rendering
     SubagentView.swift       A Task call's sub-agent transcript, in a sheet
     SessionPanel.swift       Pushed session details + the openPanel action

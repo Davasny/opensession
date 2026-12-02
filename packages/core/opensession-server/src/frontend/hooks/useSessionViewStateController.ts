@@ -43,6 +43,7 @@ import { reviewLoopResult, type ReviewLoopResult } from "../lib/review-loop";
 import { useSidePanel } from "./useSidePanel";
 import { useSessionAssets } from "../components/AssetsPanel";
 import { setOpenAsset, useOpenAssetPath } from "../lib/asset-overlay-store";
+import { setAssetTabPath, useAssetTabPath } from "../lib/asset-tab-store";
 import { useSessionReports } from "../components/SessionReportsPanel";
 import { useSessionDatabases } from "../components/SessionDatabasesPanel";
 import { fetchThreadsApi } from "../lib/api";
@@ -63,6 +64,10 @@ import type { LiveTurnStore } from "../lib/live-turn-store";
 import type { TranscriptViewStore } from "../lib/transcript-view-store";
 import type { SessionPrRef } from "../lib/types";
 import type { PortalTarget } from "../lib/portals";
+import { dropKeptFrame, keptFrameKey } from "../lib/kept-frames";
+import { sidePanelKey } from "../lib/side-panel-store";
+import { useRoomAfterResize } from "../lib/shell-resize";
+import type { SidePanelPage } from "../lib/side-panel-open";
 import {
   onPanelBrowserRequest,
   type PanelBrowserTarget,
@@ -291,6 +296,16 @@ export function useSessionViewStateController({
   const setActivePanelOpen = showReview
     ? setReviewPanelOpen
     : sidePanel.setOpen;
+  // Open the panel on `page`. Without one (the side panel toggle) Review's own
+  // panel just opens, and the session's opens on its overview, never on
+  // whatever tool page it last showed.
+  const openActivePanel = (page?: SidePanelPage) => {
+    if (page) {
+      sidePanel.setPage(page);
+      setActivePanelOpen(true);
+    } else if (showReview) setReviewPanelOpen(true);
+    else sidePanel.openOverview();
+  };
   const [panelPage, setPanelPage] = useState<
     null | "changes" | "portals" | "agents" | "terminal"
   >(null);
@@ -348,12 +363,17 @@ export function useSessionViewStateController({
     },
   );
   useEffect(() => onPanelBrowserRequest(takePanelBrowserRequest), []);
+  /** Detach the panel's page and close the tab it shows in (a Portal's is
+   *  Portals). */
   const closePanelBrowser = () => {
+    dropKeptFrame(keptFrameKey("panel", sidePanelKey(session.id)));
     sidePanel.setBrowser(null);
-    sidePanel.closeTab("browser");
+    sidePanel.closeTab(panelBrowser?.kind === "portal" ? "portals" : "browser");
   };
+  // In the new layout the panel is the window's, so the pinned Portal can be
+  // another session's; it is still this panel's to close or expand.
   const closePinnedPortal = () => {
-    if (pinnedPortal?.sessionId !== session.id) return;
+    if (!pinnedPortal) return;
     closePanelBrowser();
   };
   /** Hand the Browser tab's page over (to the main strip) and close the tab. */
@@ -363,7 +383,7 @@ export function useSessionViewStateController({
     return target;
   };
   const expandPinnedPortal = () => {
-    if (pinnedPortal?.sessionId !== session.id) return null;
+    if (!pinnedPortal) return null;
     const target = pinnedPortal;
     closePanelBrowser();
     return target;
@@ -373,8 +393,11 @@ export function useSessionViewStateController({
     () => assets.files.map((file) => file.path),
     [assets.files],
   );
-  const [selectedAssetPath, setSelectedAssetPath] = useState<string | null>(
-    null,
+  // Shared with the tab strip, which names the Assets tab after this file.
+  const selectedAssetPath = useAssetTabPath(session.id);
+  const setSelectedAssetPath = useCallback(
+    (path: string | null) => setAssetTabPath(session.id, path),
+    [session.id],
   );
   const overlayAssetPath = useOpenAssetPath(session.id);
   const setOverlayAssetPath = useCallback(
@@ -385,10 +408,6 @@ export function useSessionViewStateController({
   useLayoutEffect(() => {
     openAssetsRef.current = openAssets;
   }, [openAssets]);
-  const openAssetFromTranscript = useCallback(
-    (path: string) => setOverlayAssetPath(path),
-    [setOverlayAssetPath],
-  );
   const closeAssetOverlay = useCallback(
     () => setOverlayAssetPath(null),
     [setOverlayAssetPath],
@@ -399,7 +418,15 @@ export function useSessionViewStateController({
       setOverlayAssetPath(null);
       openAssetsRef.current?.();
     },
-    [setOverlayAssetPath],
+    [setSelectedAssetPath, setOverlayAssetPath],
+  );
+  // An asset opened from the chat (its chip, a link, the inline card) opens
+  // full size in the Assets tab. The overlay is only for a view with no tab.
+  const canOpenAssetTab = Boolean(openAssets);
+  const openAssetFromTranscript = useCallback(
+    (path: string) =>
+      canOpenAssetTab ? promoteAssetToTab(path) : setOverlayAssetPath(path),
+    [canOpenAssetTab, promoteAssetToTab, setOverlayAssetPath],
   );
   const sessionReports = useSessionReports(session.id, addHandler);
   const sessionDatabases = useSessionDatabases(session.id, addHandler);
@@ -505,9 +532,10 @@ export function useSessionViewStateController({
       desktopPanelPage: sidePanel.page,
       setDesktopPanelPage: sidePanel.setPage,
       panelStyle: sidePanel.style,
-      panelResizeHandle: sidePanel.resizeHandle,
+      panelResizeStart: sidePanel.onResizeStart,
       activePanelOpen,
       setActivePanelOpen,
+      openActivePanel,
       panelPage,
       setPanelPage,
       panelTerminalMounted,
@@ -551,6 +579,8 @@ export function useSessionViewStateController({
 
 interface HeaderLayoutControllerOptions {
   topbarEl?: HTMLElement | null;
+  /** A split column (SessionViewerChromeBinding.sharesPane). */
+  sharesPane?: boolean;
   activePanelOpen: boolean;
   desktopPanelPage: string;
   setPanelTerminalMounted: Dispatch<SetStateAction<boolean>>;
@@ -570,6 +600,7 @@ export function useSessionHeaderLayoutController(
 ) {
   const {
     topbarEl,
+    sharesPane = false,
     activePanelOpen,
     desktopPanelPage,
     setPanelTerminalMounted,
@@ -587,7 +618,7 @@ export function useSessionHeaderLayoutController(
     topbarEl,
     workspaceSummaryOpen,
   });
-  const { headerW } = headerLayout.width;
+  const { paneW, paneReachW } = headerLayout.width;
   const { summaryOpen } = headerLayout.summary;
   const { isPhone } = headerLayout.viewport;
   useEffect(() => {
@@ -601,11 +632,23 @@ export function useSessionHeaderLayoutController(
   // panel is open (its Changes tab carries the same summary) and comes back
   // when the panel closes. The stored preference is left alone, and the
   // header button still opens the card as an overlay.
-  const summaryHasRoom =
-    (headerW === 0 || headerW >= WS_SUMMARY_ROOM_W) && !activePanelOpen;
+  // A split column is measured against the whole pane, and the card stands
+  // at the window's right edge, over the other column, so neither column
+  // makes room for it (or steps its conversation aside).
+  // Dragging the sidebar or the panel across that width hides the card once
+  // and brings it back on release, rather than flipping the card, the step
+  // and the header's PR controls on every pointer wobble.
+  const paneHasRoom = useRoomAfterResize(
+    paneW === 0 || paneW >= WS_SUMMARY_ROOM_W,
+  );
+  const summaryHasRoom = paneHasRoom && !activePanelOpen && !sharesPane;
   const summaryVisible =
     summaryOpen && summaryHasRoom && !isPhone && hasRepoWork;
-  const summaryStep = summaryVisible ? workspaceSummaryShift(headerW) : 0;
+  // Whether the card would have room with the side panel shut. The window's
+  // right edge is a few pixels past the pane's, hence the allowance.
+  const summaryRoomWithoutPanel =
+    (paneReachW === 0 || paneReachW - 16 >= WS_SUMMARY_ROOM_W) && !sharesPane;
+  const summaryStep = summaryVisible ? workspaceSummaryShift(paneW) : 0;
   const summaryStepStyle: WorkspaceSummaryStyle | undefined =
     summaryStep > 0 ? { "--ws-summary-step": `-${summaryStep}px` } : undefined;
   useEffect(() => {
@@ -632,7 +675,13 @@ export function useSessionHeaderLayoutController(
       ...headerLayout.summary,
       ...headerLayout.viewport,
     },
-    summary: { summaryHasRoom, summaryVisible, summaryStep, summaryStepStyle },
+    summary: {
+      summaryHasRoom,
+      summaryRoomWithoutPanel,
+      summaryVisible,
+      summaryStep,
+      summaryStepStyle,
+    },
     composer: { focusComposerForQuote },
     agents: { runningWorkflowRuns, anySubagentRunning, showAgents, livePlan },
   };

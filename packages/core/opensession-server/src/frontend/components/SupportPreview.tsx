@@ -1,3 +1,5 @@
+import * as stylex from "@stylexjs/stylex";
+import { geometry, space } from "../ui/tokens.stylex";
 import { AGENT_NAME } from "../lib/brand";
 import React, { useEffect, useRef, useState } from "react";
 import type { WSClientMessage, WSServerMessage } from "../lib/types";
@@ -49,6 +51,10 @@ export function SupportPreview({
   }, [draftKey, prompt]);
   const [starting, setStarting] = useState(false);
   const [startError, setStartError] = useState<string | null>(null);
+  // Try again resends what the failed start sent, pasted text included.
+  const lastStartOpts = useRef<{ pastedTexts?: string[] } | undefined>(
+    undefined,
+  );
   const startingRef = useRef(false);
   const startTimer = useRef<ReturnType<typeof setTimeout> | undefined>(
     undefined,
@@ -109,6 +115,7 @@ export function SupportPreview({
   function handleStart(_text: string, opts?: { pastedTexts?: string[] }) {
     const q = prompt.trim();
     const pastedTexts = opts?.pastedTexts ?? [];
+    lastStartOpts.current = opts;
     if ((!q && pastedTexts.length === 0) || starting || !connected) return;
     setStarting(true);
     startingRef.current = true;
@@ -118,9 +125,7 @@ export function SupportPreview({
       if (!startingRef.current) return;
       startingRef.current = false;
       setStarting(false);
-      setStartError(
-        `${AGENT_NAME} didn't respond. Check your connection and try again.`,
-      );
+      setStartError(`${AGENT_NAME} didn't respond.`);
     }, 15_000);
     const message: Extract<WSClientMessage, { type: "create_session" }> = {
       type: "create_session",
@@ -152,10 +157,10 @@ export function SupportPreview({
   }
 
   return (
-    <div className="flex flex-col h-full min-h-0">
+    <div {...stylex.props(styles.page)}>
       <ConversationPane threadId={threadId} onOpenSession={onOpenSession} />
 
-      <div className="w-full max-w-[760px] mx-auto px-5 pb-5 shrink-0">
+      <div {...stylex.props(styles.composer)}>
         <Composer
           value={prompt}
           onChange={setPrompt}
@@ -177,9 +182,34 @@ export function SupportPreview({
           }}
         />
         {startError && (
-          <InlineAlert className="mt-2.5">{startError}</InlineAlert>
+          <InlineAlert
+            appearance="plain"
+            xstyle={styles.alert}
+            onRetry={() => handleStart(prompt, lastStartOpts.current)}
+            onDismiss={() => setStartError(null)}
+          >
+            {startError}
+          </InlineAlert>
         )}
       </div>
     </div>
   );
 }
+
+const styles = stylex.create({
+  page: {
+    display: "flex",
+    flexDirection: "column",
+    height: "100%",
+    minHeight: 0,
+  },
+  composer: {
+    width: "100%",
+    maxWidth: geometry.pageNarrow,
+    marginInline: "auto",
+    paddingInline: space.s20,
+    paddingBottom: space.s20,
+    flexShrink: 0,
+  },
+  alert: { marginTop: space.s8, paddingInline: space.s16 },
+});

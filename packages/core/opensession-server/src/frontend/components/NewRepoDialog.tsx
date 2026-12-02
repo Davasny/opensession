@@ -1,8 +1,10 @@
+import * as stylex from "@stylexjs/stylex";
 import React, { useEffect, useRef, useState } from "react";
 import { registerNewRepoApi, type CreatedRepo } from "../lib/api";
 import { errorMessage } from "../lib/error-message";
 import { Modal } from "../ui/modal";
 import { InlineAlert } from "../ui/state";
+import { space } from "../ui/tokens.stylex";
 import { NewRepoForm } from "./NewRepoForm";
 
 /**
@@ -61,15 +63,23 @@ export function NewRepoDialog({
       }}
       disablePointerDismissal={busy}
     >
-      <Modal.Content widthClassName="max-w-[28rem]" initialFocus={inputRef}>
+      <Modal.Content initialFocus={inputRef}>
         {/* The form's own sentence says what you get; a second line here
             only repeated it. */}
         <Modal.Header title="New repository" />
         <div>
           <NewRepoForm inputRef={inputRef} busy={busy} onSubmit={create} />
-          {error && <InlineAlert className="mt-2.5">{error}</InlineAlert>}
+          {error && (
+            <InlineAlert className={stylex.props(styles.alert).className}>
+              {error}
+            </InlineAlert>
+          )}
         </div>
       </Modal.Content>
     </Modal.Root>
   );
 }
+
+const styles = stylex.create({
+  alert: { marginTop: space.s10 },
+});

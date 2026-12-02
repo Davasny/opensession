@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import type { UnifiedSession } from "./types";
+import type { DotTone } from "../ui/status";
 
 export type NewTabMorphOrigin = {
   left: number;
@@ -15,8 +16,8 @@ export type ViewTab = {
   label: string;
   /** Whether this pane is the foregrounded tab. */
   active: boolean;
-  /** Optional status-dot class (e.g. PR state) shown before the label. */
-  dotClass?: string | null;
+  /** Optional status dot (e.g. PR state) shown before the label. */
+  dotTone?: DotTone | null;
   /**
    * Optional glyph shown INSTEAD of the text label — the tab reads as just the
    * icon (e.g. Staging → a globe). `label` still supplies the tooltip/aria.
@@ -69,14 +70,27 @@ export interface SessionTabsLayout {
    * holding one tab must still be able to hand it over.
    */
   inSplit?: boolean;
+  /**
+   * The new layout's strip: it sits in the window row, the active tab is
+   * attached to the sheet under it, and it shows even for a single tab.
+   */
+  attached?: boolean;
   /** Show the archived-sessions menu — only the rightmost bar does. */
   showHistory?: boolean;
   /** Client-minted tab id available in the same optimistic render as the click. */
   morphingSessionId?: string | null;
-  /** Pointer control rectangle that the opening tab grows from. */
+  /** The + a pointer clicked to open the tab. Present only when the opening
+   *  tab should grow in (a click, motion allowed, desktop). */
   morphOrigin?: NewTabMorphOrigin | null;
   /** Where `moveAcross` lands — it names the menu item. */
   moveAcrossSide?: "left" | "right";
+  /**
+   * An attached strip that starts at the split's divider rather than at the
+   * panel's left edge: its first tab keeps its flare and the room for it.
+   */
+  trailing?: boolean;
+  /** A split column's Focus pane control: fill the pane with this column. */
+  focusPane?: { zoomed: boolean; toggle: () => void };
 }
 
 export interface SessionTabsActions {

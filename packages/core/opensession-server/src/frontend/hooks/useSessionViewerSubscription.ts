@@ -4,7 +4,11 @@ import { useEffect, useEffectEvent } from "react";
 import { z } from "zod";
 import type { Dispatch, RefObject, SetStateAction } from "react";
 import { withModelSwitches } from "../components/session-viewer/model-switches";
-import { switchDividerText } from "../components/session-viewer/model-labels";
+import {
+  switchDividerText,
+  switchDividerTone,
+} from "../components/session-viewer/model-labels";
+import { noticeText } from "@tellahq/opensession-protocol/notices";
 import type { SlackSent } from "../components/ShippedChangeComposer";
 import { getCurrentUser } from "../components/UserPicker";
 import type { FileAttachment } from "../lib/images";
@@ -12,14 +16,12 @@ import { applyCredentialRegistrationFrame } from "../lib/credential-registration
 import { applyKeychainAsksFrame } from "../lib/keychain-ask-store";
 import { applyForceMergeFrame } from "../lib/force-merge-store";
 import { loadDraft } from "../lib/drafts";
-import { getLiveTypingPref } from "../lib/live-typing-pref";
 import { randomUUID } from "../lib/random-uuid";
 import {
   hasRestartQueueNotice,
   restartQueueNoticeEntryId,
   withoutRestartQueueNotice,
 } from "../lib/restart-queue-notice";
-import { isTimelineOnlyRunnerNotice } from "../lib/runner-events";
 import type { SessionRuntimeAction } from "../lib/session-runtime";
 import { shouldContinueHistoryReveal } from "../lib/transcript-history";
 import type {
@@ -36,6 +38,7 @@ import type {
 import { otherTyping, type TypingPresence } from "../lib/typing";
 import type { LiveTurnStore } from "../lib/live-turn-store";
 import { toast } from "../ui/toast";
+import { observePromptFrame } from "../lib/pr-prompt-pending";
 import type { ReplySuggestion } from "../lib/reply-suggestions";
 import type {
   SessionSocketAddHandler,
@@ -251,6 +254,9 @@ export function useSessionViewerSubscription({
       if ("sessionId" in msg && msg.sessionId && msg.sessionId !== session.id) {
         return;
       }
+      // A PR action's "Fixing…" follows its own prompt through the queue and
+      // its turn. This viewer outlives the strips that show it.
+      observePromptFrame(session.id, msg);
       switch (msg.type) {
         case "workflow_update": {
           // Dynamic workflows: upsert the live run snapshot (already
@@ -614,17 +620,15 @@ export function useSessionViewerSubscription({
           setReplySuggestions(emptySuggestions);
           setComposerPrediction(null);
           break;
-        case "stream_text": {
-          if (isTimelineOnlyRunnerNotice(msg.text)) break;
-          // Live typing is per viewer (Settings > Preferences), default off.
-          // Dropping the frame is the whole implementation: the durable
-          // entry for the block still lands over the transcript feed, which
-          // is what filled the transcript before streaming existed. Read per
-          // frame rather than captured, so a toggle takes on the running turn.
-          if (!getLiveTypingPref()) break;
-          liveTurnStore.append(msg.text, msg.blockId);
+        // A reply is not typed out as the model writes it: the durable entry
+        // for each block lands over the transcript feed as the block
+        // completes, so text never moves the page while it is being read.
+        case "stream_text":
           break;
-        }
+        case "stream_activity":
+          if (msg.sessionId && msg.sessionId !== session.id) break;
+          liveTurnStore.setActivity(msg.activity);
+          break;
         case "stream_tool_use":
         case "stream_tool_result":
           transcriptViewStore.merge([msg.entry]);
@@ -644,6 +648,7 @@ export function useSessionViewerSubscription({
                 id: `model-switch-live-${Date.now()}`,
                 type: "system",
                 content: switchDividerText(msg.model, msg.from, msg.by),
+                noticeTone: switchDividerTone(msg.by),
                 timestamp: new Date().toISOString(),
               },
             ]);
@@ -670,6 +675,7 @@ export function useSessionViewerSubscription({
               id: restartQueueNoticeEntryId(msg.message) ?? randomUUID(),
               type: "system",
               content: msg.message,
+              noticeTone: msg.tone,
               timestamp: new Date().toISOString(),
             },
           ]);
@@ -685,7 +691,8 @@ export function useSessionViewerSubscription({
               {
                 id: randomUUID(),
                 type: "system",
-                content: `⚠ Run failed: ${msg.message}`,
+                content: noticeText("Run failed", msg.message),
+                noticeTone: "error",
                 timestamp: new Date().toISOString(),
               },
             ]);

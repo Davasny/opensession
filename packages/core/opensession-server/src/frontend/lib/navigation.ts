@@ -33,21 +33,42 @@ export interface NavigationActions {
   openPrs(): void;
   openIssues(): void;
   openFeed(): void;
+  /** Your notifications as a page. */
+  openInbox(): void;
   openSettings(section?: SettingsSectionKey): void;
   openTasks(): void;
   openAutomation(name: string): void;
   openPrItem(item: ReviewQueueItem): Promise<void>;
-  openPlain(): void;
+  /** The Support page, with `threadId`'s ticket open when given. */
+  openPlain(threadId?: string): void;
   openSupportTinder(): void;
   openReports(target?: NavigationReportTarget): void;
   openDatabases(databaseId?: string): void;
   openAnalytics(): void;
+  /** The company's subscription revenue (Library → ChartMogul). */
+  openChartMogul(): void;
+  /** How agents use the MCP server (Library → PostHog). */
+  openMcpAnalytics(): void;
+  /** Notes from every call you can see (Library → Meetings), or one note. */
+  openMeetings(noteId?: string): void;
+  /** Library's home: the dashboard Library opens on. */
+  openLibrary(): void;
+  /** The company roadmap (Library → Roadmap): the plan, or its ideas. */
+  openRoadmap(target?: { tab?: "ideas"; id?: string }): void;
   openArchived(): void;
   openCatchUp(): void;
+  /** Everything waiting on you: questions, and work you have not checked. */
+  openNeedsYou(): void;
+  /** The Channels place: a conversation id, `threads` or `drafts`, or
+   *  whatever you last had open there. */
+  openChannels(target?: string, thread?: string): void;
 
   openSession(id: string, created?: UnifiedSession | null): void;
   openWorkspace(id: string, preferredSessionId?: string): void;
   openSessionReview(session: UnifiedSession): void;
+  /** A session with its chat in front, forgetting the pane its workspace
+   *  last showed (a review ask comes for the report, not the diff). */
+  openSessionChat(id: string): void;
   openTicket(ticket: SupportThread): Promise<void>;
   openFeedItem(feed: FeedDescriptor, item: FeedItem): Promise<void>;
   openPr(repo: string, branch: string): void;
@@ -64,7 +85,9 @@ export interface NavigationActions {
   openPrefilledSession(prefill: NewSessionPrefill): void;
 
   openReview(): void;
-  openStaging(): void;
+  /** Open the PR preview in this workspace's Browser tab. `background` adds
+   *  the tab without bringing it to the front. */
+  openStaging(options?: { background?: boolean }): void;
   /** Open a link in this workspace's Browser tab. */
   openBrowser(url: string): void;
   openPortal(target: PortalTarget): void;

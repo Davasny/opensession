@@ -15,18 +15,15 @@ export function useDeskShowNavigation({
   openReviewForSession,
   setActiveViewTabState,
   navigate,
-  isPhone,
-  setDeskOverlay,
 }: {
   sessions: UnifiedSession[];
   wsKeyFor: WorkspacePanes["wsKeyFor"];
   openReviewForSession: WorkspacePanes["openReviewForSession"];
   setActiveViewTabState: ViewState["setActiveViewTabState"];
   navigate: (route: Route) => void;
-  isPhone: boolean;
-  setDeskOverlay: ViewState["setDeskOverlay"];
 }) {
-  // Desk's show_in_app landed here (lib/desk-show). A workspace pane is part
+  // The Desk's show_in_app landed here (lib/desk-show): the Desk session asked
+  // this browser to open another session or workspace. A workspace pane is part
   // of the route; a session's tab is applied the way the sidebar does it: Review
   // through the pending-open pulse that survives the workspace-change reset,
   // chat by clearing the workspace's remembered pane before the route lands.
@@ -57,9 +54,6 @@ export function useDeskShowNavigation({
     } else {
       navigate(route);
     }
-    // The phone sheet covers the page; minimise it so what was asked for is
-    // visible. The call keeps running in the mounted body.
-    if (isPhone) setDeskOverlay((desk) => ({ ...desk, open: false }));
   });
   useEffect(() => onDeskShow(voiceShow), []);
 }

@@ -151,9 +151,13 @@ export interface RunAgentOpts {
   effort?: string;
   /** Use OpenAI's priority service tier when this is a ChatGPT OAuth Codex run. */
   fastMode?: boolean;
-  speed?: SessionSpeed; // unset falls back to fastMode; "ultrafast" needs GPT-6 Astra and a Pro $500 login
+  speed?: SessionSpeed; // unset falls back to fastMode; "ultrafast" needs Astra or Sol and a Pro $500 login
   /** Pstack mode: the pstack skill family is visible to the model. */
   pstackMode?: boolean;
+  /** Compact this conversation early: at `atTokens` of prompt, keeping
+   *  about `keepRecentTokens` of the newest messages verbatim. For a session
+   *  that should stay small (the Desk). Pi runs only; unset = the default. */
+  compaction?: { atTokens: number; keepRecentTokens: number };
   /**
    * External MCP servers this run may mount. REQUIRED and with no implicit
    * default: pass an allowlist, `[]` for none, or `"all"` to mount every
@@ -275,6 +279,22 @@ export interface RunAgentOpts {
    * provider account selection only; MCP, GitHub and trust policy ignore it.
    */
   accountUser?: string;
+  /**
+   * The person who sent this turn into an automation-owned session
+   * themselves (SessionRunInputs.steeredBy). The run's GitHub credential and
+   * the identity its session context describes follow them instead of the
+   * automation (pi-runner resolveRunGithubActor): their own connected
+   * account or, failing that, the App token with a plain note. Unset for
+   * every other run, which keeps the existing rules.
+   */
+  steeredBy?: string;
+  /**
+   * The run belongs to an automation (its own session or a descendant). When
+   * no person is behind the turn (`accountUser`), provider account selection
+   * draws from the Automations account group first, shared pool as backup.
+   * Account selection only, like `accountUser`. Journaled for resume.
+   */
+  automationAccounts?: boolean;
   /**
    * Model to switch to when the primary model dies on usage limits with no
    * account left in its pool (claude-runner/codex-runner rotate their own
@@ -1633,7 +1653,11 @@ export async function resumeInterruptedRuns(
   reposNoteFor?: (
     osSessionId: string,
   ) => string | undefined | Promise<string | undefined>,
-  onEvent?: (osSessionId: string, event: StreamEvent) => void | Promise<void>,
+  onEvent?: (
+    osSessionId: string,
+    event: StreamEvent,
+    run: ActiveRunRecord,
+  ) => void | Promise<void>,
   snapshotLocalHostRuns: ActiveRunRecord[] = [],
   deferRecovery?: (run: ActiveRunRecord) => boolean | Promise<boolean>,
 ): Promise<string[]> {
@@ -1650,7 +1674,7 @@ export async function resumeInterruptedRuns(
   ): Promise<void> => {
     if (!run.osSessionId) return;
     try {
-      await onEvent?.(run.osSessionId, event);
+      await onEvent?.(run.osSessionId, event, run);
     } catch (e) {
       console.error(
         `[runner] Recovered event observer failed for ${run.runKey}:`,
@@ -2140,6 +2164,7 @@ export async function resumeInterruptedRuns(
                   effort: run.effort,
                   fastMode: run.fastMode,
                   speed: run.speed,
+                  compaction: run.compaction,
                   mcpServers: run.mcpServers ?? "all",
                   linearGrant: run.linearGrant,
                   inProcessMcp: run.osSessionId
@@ -2150,6 +2175,8 @@ export async function resumeInterruptedRuns(
                     : undefined,
                   user: run.user,
                   accountUser: run.accountUser,
+                  steeredBy: run.steeredBy,
+                  automationAccounts: run.automationAccounts,
                   deniedTools: run.deniedTools,
                   publicationPolicy: run.publicationPolicy,
                   confirmTools: run.confirmTools,
@@ -2255,6 +2282,7 @@ export async function resumeInterruptedRuns(
                 effort: run.effort,
                 fastMode: run.fastMode,
                 speed: run.speed,
+                compaction: run.compaction,
                 mcpServers: run.mcpServers ?? "all",
                 linearGrant: run.linearGrant,
                 inProcessMcp: run.osSessionId
@@ -2265,6 +2293,8 @@ export async function resumeInterruptedRuns(
                   : undefined,
                 user: run.user,
                 accountUser: run.accountUser,
+                steeredBy: run.steeredBy,
+                automationAccounts: run.automationAccounts,
                 deniedTools: run.deniedTools,
                 publicationPolicy: run.publicationPolicy,
                 confirmTools: run.confirmTools,
@@ -2362,6 +2392,7 @@ export async function resumeInterruptedRuns(
               effort: run.effort,
               fastMode: run.fastMode,
               speed: run.speed,
+              compaction: run.compaction,
               mcpServers: run.mcpServers ?? "all",
               linearGrant: run.linearGrant,
               inProcessMcp: run.osSessionId
@@ -2372,6 +2403,8 @@ export async function resumeInterruptedRuns(
                 : undefined,
               user: run.user,
               accountUser: run.accountUser,
+              steeredBy: run.steeredBy,
+              automationAccounts: run.automationAccounts,
               deniedTools: run.deniedTools,
               publicationPolicy: run.publicationPolicy,
               confirmTools: run.confirmTools,

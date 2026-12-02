@@ -1,3 +1,5 @@
+import * as stylex from "@stylexjs/stylex";
+import { color, space, text, weight } from "../ui/tokens.stylex";
 import { useEffect, useState } from "react";
 import { fetchSandboxStatus } from "../lib/api/automations";
 import { ApiError } from "../lib/api/request";
@@ -9,10 +11,10 @@ import {
   sandboxProviderLabel,
   splitSandboxChoice,
 } from "../lib/ready-sandbox-providers";
-import { Menu, MENU_ICON } from "../ui/menu";
+import { Menu, MENU_ICON, MenuLabel, MenuSubmenuArrow } from "../ui/menu";
 import type { ConfirmRequest } from "../ui/confirm";
 import { toast } from "../ui/toast";
-import { IconBox, IconChevronRight } from "./icons";
+import { IconBox } from "./icons";
 import { getCurrentUser } from "./UserPicker";
 
 /** What decides whether a session may move between machines. */
@@ -187,26 +189,22 @@ export function MoveToSandboxMenu({
         data-testid="move-to-sandbox"
       >
         <IconBox size={20} className={MENU_ICON} />
-        <span className="grow">
-          {current ? "Move session" : "Move to Sandbox"}
-        </span>
-        <IconChevronRight size={16} className="text-faint" />
+        <MenuLabel>{current ? "Move session" : "Move to Sandbox"}</MenuLabel>
+        <MenuSubmenuArrow />
       </Menu.SubmenuTrigger>
-      <Menu.Popup className="min-w-[220px] max-w-[300px]">
+      <Menu.Popup>
         {current && (
           <Menu.Item
             onClick={pickHost}
             title="Move this session back to a worktree on this server"
           >
-            <span className="grow">This machine</span>
+            <MenuLabel>This machine</MenuLabel>
           </Menu.Item>
         )}
         {providers === null ? (
-          <div className="px-2.5 py-2 text-meta text-dim">
-            Checking Sandboxes…
-          </div>
+          <div {...stylex.props(styles.note)}>Checking Sandboxes…</div>
         ) : destinations.length === 0 ? (
-          <div className="px-2.5 py-2 text-meta text-dim">
+          <div {...stylex.props(styles.note)}>
             {current
               ? "No other Sandbox provider is ready."
               : "No Sandbox is ready. Connect Daytona or Boat in Workspace > Sandboxes."}
@@ -218,7 +216,7 @@ export function MoveToSandboxMenu({
               onClick={() => pickSandbox(provider)}
               title={`Move this session to ${sandboxProviderLabel(provider)}`}
             >
-              <span className="grow">{sandboxProviderLabel(provider)}</span>
+              <MenuLabel>{sandboxProviderLabel(provider)}</MenuLabel>
             </Menu.Item>
           ))
         )}
@@ -226,3 +224,13 @@ export function MoveToSandboxMenu({
     </Menu.SubmenuRoot>
   );
 }
+
+const styles = stylex.create({
+  note: {
+    paddingInline: space.s10,
+    paddingBlock: space.s8,
+    fontSize: text.meta,
+    fontWeight: weight.regular,
+    color: color.dim,
+  },
+});

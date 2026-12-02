@@ -1,3 +1,6 @@
+import * as stylex from "@stylexjs/stylex";
+import { popup } from "../ui/popup-styles";
+import { color, space } from "../ui/tokens.stylex";
 import {
   type ReactNode,
   useEffect,
@@ -6,7 +9,7 @@ import {
 } from "react";
 import { BASE_PATH } from "../lib/base";
 import { errorMessage } from "../lib/error-message";
-import { composerQueue } from "../lib/composer-classes";
+import { composerFlap } from "../ui/composer-flap";
 import {
   connectLocalFolder,
   disconnectLocalFolder,
@@ -20,11 +23,10 @@ import {
 import type { WSServerMessage } from "../lib/types";
 import { useSessionSocket } from "../hooks/useSessionSocket";
 import type { FolderGrant } from "../lib/local-folders/provider";
-import { composerMenuIcon, composerMenuItem } from "../lib/composer-classes";
+
 import { Button } from "../ui/button";
-import { Menu, MENU_ICON } from "../ui/menu";
+import { Menu, MENU_ICON, MenuLabel } from "../ui/menu";
 import { ComposerPressButton } from "./composer/ComposerControls";
-import { cn } from "../ui/cn";
 import { toast } from "../ui/toast";
 import { getCurrentUser } from "./UserPicker";
 import { IconFolder, IconFolderPlus, IconX } from "./icons";
@@ -97,8 +99,26 @@ function report<Rejected>(error: Rejected) {
   });
 }
 
-const chip =
-  "focus-ring inline-flex min-h-7 max-w-full items-center gap-1.5 rounded-control px-2 text-label font-medium text-fg hover:bg-hover phone:min-h-11";
+const styles = stylex.create({
+  /** A long folder name truncates inside the flap rather than widening it. */
+  chip: { maxWidth: "100%" },
+  /** The chips' own padding is pulled out, so their words line up with the
+   *  flap's other rows. */
+  row: {
+    marginInline: `calc(-1 * ${space.s6})`,
+    display: "flex",
+    flexWrap: "wrap",
+    alignItems: "center",
+    columnGap: space.s4,
+    rowGap: space.s2,
+  },
+  name: {
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+  },
+  where: { flexShrink: 0, color: color.faint },
+});
 
 /**
  * The folders on people's own computers that this session can reach, as a
@@ -136,15 +156,16 @@ interface FlapProps {
 function LocalFoldersFlap({ sessionId, folders, grants, waiting }: FlapProps) {
   const deviceId = useDeviceId();
   return (
-    <div className={composerQueue}>
-      <div className="flex flex-wrap items-center gap-x-1 gap-y-0.5 -mx-1.5">
+    <div {...stylex.props(composerFlap.flap)}>
+      <div {...stylex.props(styles.row)}>
         {waiting.map((grant) => (
           <Button
+            // ui-audit-keep: folder chips in the composer flap, the same
+            // compact chip as the attachments beside the composer.
             key={grant.id}
             variant="ghost"
             size="sm"
-            className="phone:min-h-11"
-            icon={<IconFolder size={18} aria-hidden />}
+            icon={<IconFolder size={20} aria-hidden />}
             onClick={() =>
               void reauthorizeLocalFolder(grant.id).then((ok) => {
                 if (!ok)
@@ -165,21 +186,20 @@ function LocalFoldersFlap({ sessionId, folders, grants, waiting }: FlapProps) {
           return (
             <Menu.Root key={folder.key}>
               <Menu.Trigger
-                className={chip}
                 aria-label={`${folder.name} on ${folder.deviceLabel}`}
+                // The same ghost chip as the "Allow access again" ones
+                // beside it.
+                render={
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    xstyle={styles.chip}
+                    icon={<IconFolder size={20} aria-hidden />}
+                  />
+                }
               >
-                <IconFolder
-                  size={18}
-                  className={cn(
-                    "shrink-0",
-                    folder.online ? "text-dim" : "text-faint",
-                  )}
-                  aria-hidden
-                />
-                <span className={cn("truncate", !folder.online && "text-dim")}>
-                  {folder.name}
-                </span>
-                <span className="shrink-0 text-faint">
+                <span {...stylex.props(styles.name)}>{folder.name}</span>
+                <span {...stylex.props(styles.where)}>
                   {folder.online
                     ? folder.readOnly
                       ? "Read only"
@@ -203,7 +223,7 @@ function LocalFoldersFlap({ sessionId, folders, grants, waiting }: FlapProps) {
                         )
                       }
                     >
-                      <span className="grow">Allow edits</span>
+                      <MenuLabel>Allow edits</MenuLabel>
                       <Menu.Check on={!grant.readOnly} />
                     </Menu.CheckboxItem>
                   )}
@@ -216,7 +236,7 @@ function LocalFoldersFlap({ sessionId, folders, grants, waiting }: FlapProps) {
                       ).catch(report)
                     }
                   >
-                    <IconX size={18} className={MENU_ICON} aria-hidden />
+                    <IconX size={20} className={MENU_ICON} aria-hidden />
                     Disconnect
                   </Menu.Item>
                 </Menu.Group>
@@ -242,7 +262,7 @@ export function ConnectFolderMenuItem({
   return (
     <ComposerPressButton
       type="button"
-      className={composerMenuItem}
+      {...stylex.props(popup.item, popup.plainItem)}
       title="Let this session read and edit a folder on this computer while the app is open"
       onPress={() => {
         close();
@@ -251,10 +271,10 @@ export function ConnectFolderMenuItem({
         }, report);
       }}
     >
-      <span className={composerMenuIcon}>
-        <IconFolderPlus size={22} />
+      <span {...stylex.props(popup.itemGlyph)}>
+        <IconFolderPlus size={20} />
       </span>
-      <span className="grow whitespace-nowrap">Connect a folder…</span>
+      <MenuLabel>Connect a folder…</MenuLabel>
     </ComposerPressButton>
   );
 }

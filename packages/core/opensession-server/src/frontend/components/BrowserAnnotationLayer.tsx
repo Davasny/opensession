@@ -1,3 +1,19 @@
+import * as stylex from "@stylexjs/stylex";
+import {
+  color,
+  controlHeight,
+  corner,
+  layer,
+  leading,
+  media,
+  radius,
+  shadow,
+  space,
+  stroke,
+  text,
+  tint,
+} from "../ui/tokens.stylex";
+import { annotationNote } from "../lib/workspace.stylex";
 import { motion, useReducedMotion } from "motion/react";
 import {
   type PointerEvent as ReactPointerEvent,
@@ -27,8 +43,11 @@ import { randomUUID } from "../lib/random-uuid";
 import { Button } from "../ui/button";
 import { cn } from "../ui/cn";
 import { duration } from "../ui/motion";
+import { Textarea } from "../ui/input";
+import { SendButton } from "../ui/send-button";
 import { toast } from "../ui/toast";
-import { IconArrowUp, IconX } from "./icons";
+import { Tooltip } from "../ui/tooltip";
+import { IconX } from "./icons";
 
 /** How long a page gets to answer an inspect request before we go without. */
 const INSPECT_TIMEOUT_MS = 250;
@@ -73,13 +92,30 @@ export function BrowserAnnotationLayer({
   sessionId,
   url,
   frame,
+  asset,
+  inspect,
+  capture,
+  scrollBy,
+  hint = "Click an element or drag an area",
   onExit,
 }: {
   sessionId: string;
   /** The page's current address, as the address bar shows it. */
   url: string;
   /** The framed page, looked up when needed: kept frames live elsewhere. */
-  frame: () => HTMLIFrameElement | null;
+  frame?: () => HTMLIFrameElement | null;
+  /** A session asset under the layer: the comment names it instead of a URL. */
+  asset?: string;
+  /** Read what is at a point directly, instead of asking the framed page. */
+  inspect?: (
+    layer: HTMLElement,
+    point: { x: number; y: number },
+  ) => InspectReply | null;
+  /** The comment's picture, when the default window capture does not fit. */
+  capture?: (layer: DOMRect, box: FrameRect) => Promise<File | null>;
+  /** Scroll what is under the layer; true when it moved. */
+  scrollBy?: (dx: number, dy: number) => boolean;
+  hint?: string;
   onExit: () => void;
 }) {
   const layerRef = useRef<HTMLDivElement>(null);
@@ -116,14 +152,35 @@ export function BrowserAnnotationLayer({
   const onKey = useEffectEvent((event: KeyboardEvent) => {
     if (event.key !== "Escape") return;
     event.preventDefault();
+    // Esc belongs to the comment layer, not the dialog or chat behind it.
+    event.stopPropagation();
     if (pending && !sending) reset();
     else if (!pending) onExit();
   });
   useEffect(() => {
+    // Capture phase, so Esc closes the comment before the transcript reads it
+    // as the first press of a stop.
     const listener = (event: KeyboardEvent) => onKey(event);
-    window.addEventListener("keydown", listener);
-    return () => window.removeEventListener("keydown", listener);
+    window.addEventListener("keydown", listener, true);
+    return () => window.removeEventListener("keydown", listener, true);
   }, []);
+  // A wheel over the layer scrolls what is under it. Native and non-passive:
+  // when the page moved, the chat around it must not scroll too.
+  const onWheel = useEffectEvent((event: WheelEvent) => {
+    if (scrollBy?.(event.deltaX, event.deltaY)) event.preventDefault();
+  });
+  useEffect(() => {
+    const layer = layerRef.current;
+    if (!layer) return;
+    const listener = (event: WheelEvent) => onWheel(event);
+    layer.addEventListener("wheel", listener, { passive: false });
+    return () => layer.removeEventListener("wheel", listener);
+  }, []);
+  const inspectAt = (point: { x: number; y: number }) => {
+    const layer = layerRef.current;
+    if (inspect) return Promise.resolve(layer ? inspect(layer, point) : null);
+    return inspectFrame(frame?.() ?? null, point);
+  };
 
   useLayoutEffect(() => {
     if (!pending) return;
@@ -146,7 +203,7 @@ export function BrowserAnnotationLayer({
   const hoverAt = async (point: { x: number; y: number }) => {
     if (hoverBusy.current || pending) return;
     hoverBusy.current = true;
-    const reply = await inspectFrame(frame(), point);
+    const reply = await inspectAt(point);
     hoverBusy.current = false;
     setHover(reply?.element ?? null);
   };
@@ -158,9 +215,11 @@ export function BrowserAnnotationLayer({
     setHover(null);
     const layer = layerRef.current?.getBoundingClientRect();
     if (!layer) return;
-    const inspected = await inspectFrame(frame(), markCenter(mark));
+    const inspected = await inspectAt(markCenter(mark));
     const box = markBox(mark, inspected?.element ?? null);
-    const screenshot = await captureMarkedFrame(layer, box).catch(() => null);
+    const screenshot = await (capture ?? captureMarkedFrame)(layer, box).catch(
+      () => null,
+    );
     setPending({
       mark,
       inspected,
@@ -176,7 +235,7 @@ export function BrowserAnnotationLayer({
     setError(null);
     await submitPageComment({
       sessionId,
-      text: browserCommentMessage({ url, ...pending, text: typed }),
+      text: browserCommentMessage({ url, asset, ...pending, text: typed }),
       files: pending.screenshot ? [pending.screenshot] : [],
     }).then(
       () => {
@@ -213,10 +272,12 @@ export function BrowserAnnotationLayer({
   return (
     <div
       ref={layerRef}
-      // Over the frame, which paints from KeptFrameLayer: z-10 lifts this
+      // Over the frame, which paints from KeptFrameLayer: z-sticky lifts this
       // above it. A crosshair says the page is not live while this is up.
-      className="absolute inset-0 z-10 cursor-crosshair touch-none overflow-hidden select-none"
+      {...stylex.props(styles.layer)}
       data-testid="browser-annotation-layer"
+      // A dialog around the layer leaves Esc to it (ui/sheet.tsx).
+      data-consumes-escape=""
       onPointerMove={(event) => {
         if (press) {
           setPress({ ...press, end: local(event) });
@@ -243,18 +304,16 @@ export function BrowserAnnotationLayer({
       onPointerCancel={() => setPress(null)}
     >
       {!pending && !press ? (
-        <div className="pointer-events-none absolute inset-x-0 top-3 flex justify-center">
-          <div className="rounded-[999px] bg-popup-glass px-3 py-1.5 text-label text-fg [backdrop-filter:var(--popup-blur)] [--smooth-ring-color:var(--popup-ring)] smooth-shadow-ring-md">
-            Click an element or drag an area
-          </div>
+        <div {...stylex.props(styles.hintRow)}>
+          <div {...stylex.props(styles.hint)}>{hint}</div>
         </div>
       ) : null}
       {marked ? (
         <div
           aria-hidden="true"
-          className={cn(
-            "pointer-events-none absolute rounded-sm border-2 border-blue",
-            pending || press ? "bg-blue/10" : "bg-blue/5",
+          {...stylex.props(
+            styles.mark,
+            pending || press ? styles.markActive : styles.markIdle,
           )}
           style={{
             left: marked.x,
@@ -267,7 +326,7 @@ export function BrowserAnnotationLayer({
       {pending && anchor ? (
         <motion.form
           ref={cardRef}
-          className="absolute flex w-[min(340px,calc(100%-24px))] cursor-text flex-col gap-1 rounded-popup bg-popup-glass p-1.5 [backdrop-filter:var(--popup-blur)] [--smooth-ring-color:var(--popup-ring)] smooth-shadow-ring-md"
+          {...stylex.props(styles.note)}
           initial={reduceMotion ? false : { opacity: 0, scale: 0.96 }}
           animate={{ opacity: 1, scale: 1 }}
           transition={{ type: "spring", duration: duration.base, bounce: 0 }}
@@ -276,15 +335,16 @@ export function BrowserAnnotationLayer({
             top: anchor.top,
             transformOrigin:
               anchor.placement === "above" ? "bottom left" : "top left",
-            visibility: cardSize ? undefined : "hidden",
+            ...(cardSize ? null : { visibility: "hidden" }),
           }}
           onSubmit={(event) => {
             event.preventDefault();
             void send();
           }}
         >
-          <div className="flex items-end gap-1">
-            <textarea
+          <div {...stylex.props(styles.composeRow)}>
+            <Textarea
+              appearance="bare"
               ref={inputRef}
               value={text}
               rows={1}
@@ -309,29 +369,29 @@ export function BrowserAnnotationLayer({
                   void send();
                 }
               }}
-              className="block min-h-9 w-full flex-1 resize-none appearance-none border-0 bg-transparent px-2.5 py-2 text-body leading-snug text-fg outline-none [scrollbar-width:none] placeholder:text-faint phone:min-h-11 phone:text-input-phone [&::-webkit-scrollbar]:hidden"
+              xstyle={styles.draft}
             />
-            <Button
-              variant="ghost"
-              size="lg"
-              icon={<IconX size={16} />}
-              className="shrink-0 rounded-[999px] phone:size-11"
-              onClick={reset}
-              disabled={sending}
-              aria-label="Cancel comment"
-            />
-            <Button
-              type="submit"
-              variant="primary"
-              size="lg"
-              icon={<IconArrowUp size={17} />}
-              className="shrink-0 rounded-[999px] phone:size-11"
-              disabled={!text.trim() || sending}
-              aria-label={sending ? "Sending comment" : "Send comment"}
-            />
+            <Tooltip label="Cancel" shortcut={["Esc"]}>
+              <Button
+                variant="ghost"
+                icon={<IconX size={20} />}
+                xstyle={styles.cancel}
+                onClick={reset}
+                disabled={sending}
+                aria-label="Cancel comment"
+              />
+            </Tooltip>
+            <Tooltip label="Send" shortcut={["↵"]}>
+              <SendButton
+                type="submit"
+                touch
+                disabled={!text.trim() || sending}
+                aria-label={sending ? "Sending comment" : "Send comment"}
+              />
+            </Tooltip>
           </div>
           {error ? (
-            <div className="px-2.5 pb-1 text-label text-red" role="alert">
+            <div {...stylex.props(styles.error)} role="alert">
               {error}
             </div>
           ) : null}
@@ -340,3 +400,90 @@ export function BrowserAnnotationLayer({
     </div>
   );
 }
+
+const styles = stylex.create({
+  draft: {
+    minHeight: {
+      default: controlHeight.lg,
+      [media.phone]: controlHeight.touch,
+    },
+    flex: "1",
+    scrollbarWidth: "none",
+    paddingInline: space.s10,
+    paddingBlock: space.s8,
+    lineHeight: leading.snug,
+    "::-webkit-scrollbar": { display: "none" },
+  },
+  cancel: { flexShrink: 0 },
+  layer: {
+    position: "absolute",
+    inset: 0,
+    zIndex: layer.sticky,
+    cursor: "crosshair",
+    touchAction: "none",
+    overflow: "hidden",
+    WebkitUserSelect: "none",
+    userSelect: "none",
+  },
+  hintRow: {
+    pointerEvents: "none",
+    position: "absolute",
+    insetInline: 0,
+    top: space.s12,
+    display: "flex",
+    justifyContent: "center",
+  },
+  hint: {
+    borderRadius: radius.capsule,
+    backgroundColor: color.popupGlass,
+    paddingInline: space.s12,
+    paddingBlock: space.s6,
+    fontSize: text.label,
+    color: color.fg,
+    boxShadow: shadow.ringMd,
+    backdropFilter: "var(--popup-blur)",
+    "--smooth-ring-color": color.floatingRing,
+    ["cornerShape"]: corner.squircle,
+  },
+  mark: {
+    pointerEvents: "none",
+    position: "absolute",
+    borderRadius: radius.sm,
+    borderStyle: "solid",
+    borderWidth: stroke.double,
+    borderColor: color.blue,
+    ["cornerShape"]: corner.squircle,
+  },
+  note: {
+    position: "absolute",
+    display: "flex",
+    width: annotationNote.width,
+    cursor: "text",
+    flexDirection: "column",
+    gap: space.s4,
+    borderRadius: radius.popup,
+    backgroundColor: color.popupGlass,
+    padding: space.s6,
+    boxShadow: shadow.ringMd,
+    backdropFilter: "var(--popup-blur)",
+    "--smooth-ring-color": color.popupRing,
+    ["cornerShape"]: corner.squircle,
+  },
+  composeRow: {
+    display: "flex",
+    alignItems: "flex-end",
+    gap: space.s4,
+  },
+  error: {
+    paddingInline: space.s10,
+    paddingBottom: space.s4,
+    fontSize: text.label,
+    color: color.red,
+  },
+  markActive: {
+    backgroundColor: tint.blue10,
+  },
+  markIdle: {
+    backgroundColor: tint.blue6,
+  },
+});

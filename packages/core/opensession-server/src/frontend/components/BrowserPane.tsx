@@ -1,3 +1,14 @@
+import * as stylex from "@stylexjs/stylex";
+import {
+  color,
+  controlHeight,
+  layer,
+  leading,
+  space,
+  stroke,
+  text,
+  weight,
+} from "../ui/tokens.stylex";
 import {
   type ReactNode,
   useLayoutEffect,
@@ -10,6 +21,7 @@ import {
   hideKeptFrame,
   keptFrameElement,
   keptFrameStepped,
+  keptPageDeploying,
   loadKeptFrame,
   showKeptFrame,
   subscribeKeptFrames,
@@ -146,7 +158,7 @@ function OwnedBrowserPane({
   }
 
   return (
-    <div className={BROWSER_PANE}>
+    <div {...stylex.props(styles.pane)}>
       <BrowserToolbar
         name={name}
         address={reported ?? address}
@@ -161,7 +173,7 @@ function OwnedBrowserPane({
         annotating={commentSessionId ? annotating : undefined}
         onAnnotate={setAnnotating}
       />
-      <div className="relative min-h-0 flex-1 bg-white">
+      <div {...stylex.props(styles.stage)}>
         {loading ? <BrowserLoading name={name} /> : null}
         {commentSessionId && annotating ? (
           <BrowserAnnotationLayer
@@ -174,7 +186,7 @@ function OwnedBrowserPane({
         <iframe
           key={`${address}#${reloadNonce}`}
           ref={frameRef}
-          className={BROWSER_FRAME}
+          {...stylex.props(browserStyles.frame)}
           src={address}
           title={frameTitle}
           onLoad={loaded}
@@ -216,23 +228,37 @@ function KeptBrowserPane({
   }, [key, slot, url, name, frameTitle, allow, sandbox]);
 
   const address = frame?.url === url ? (frame.location ?? frame.address) : url;
+  // A newer deploy of this preview is on its way; the page reloads by itself
+  // once it lands (see useReloadOnFreshDeploy). The pane's own status, when
+  // it passes one, already says so.
+  const readDeploying = () => keptPageDeploying(url);
+  const deploying = useSyncExternalStore(
+    subscribeKeptFrames,
+    readDeploying,
+    readDeploying,
+  );
 
   return (
-    <div className={BROWSER_PANE}>
+    <div {...stylex.props(styles.pane)}>
       <BrowserToolbar
         name={name}
         address={address}
         history={frame?.url === url ? frame.history : undefined}
         onLoad={(next) => loadKeptFrame(key, next)}
         onStep={(delta, length) => keptFrameStepped(key, delta, length)}
-        leading={leading}
+        leading={
+          leading ??
+          (deploying ? (
+            <span {...stylex.props(styles.deploying)}>Deploying…</span>
+          ) : undefined)
+        }
         actions={actions}
         openWindowName={openWindowName}
         annotating={commentSessionId ? annotating : undefined}
         onAnnotate={setAnnotating}
       />
-      <div className="relative flex min-h-0 flex-1 flex-col">
-        <div ref={setSlot} className="min-h-0 flex-1 bg-white" />
+      <div {...stylex.props(styles.keptStage)}>
+        <div ref={setSlot} {...stylex.props(styles.slot)} />
         {commentSessionId && annotating ? (
           <BrowserAnnotationLayer
             sessionId={commentSessionId}
@@ -246,17 +272,27 @@ function KeptBrowserPane({
   );
 }
 
-const BROWSER_PANE = "flex h-full min-h-0 flex-col bg-panel";
-export const BROWSER_FRAME = "block h-full w-full border-0 bg-white";
+/** The page itself, white like a browser's own canvas until it paints.
+ *  KeptFrameLayer draws the kept frames with it. */
+export const browserStyles = stylex.create({
+  frame: {
+    display: "block",
+    height: "100%",
+    width: "100%",
+    borderStyle: "solid",
+    borderWidth: 0,
+    backgroundColor: color.onScrim,
+  },
+});
 
 export function BrowserLoading({ name }: { name: string }) {
   return (
     <div
       role="status"
       aria-label={`Loading ${name}`}
-      className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center bg-panel"
+      {...stylex.props(styles.loading)}
     >
-      <PageLoader className="text-dim" />
+      <PageLoader {...stylex.props(styles.loader)} />
     </div>
   );
 }
@@ -309,12 +345,12 @@ function BrowserToolbar({
   };
 
   return (
-    <div className="flex min-h-11 items-center gap-1.5 border-b border-divider px-3 py-1.5">
+    <div {...stylex.props(styles.toolbar)}>
       {leading}
       <Button
         variant="ghost"
         size="md"
-        icon={<IconChevronLeft size={16} />}
+        icon={<IconChevronLeft size={20} />}
         onClick={() => step(-1)}
         disabled={!canStep(-1)}
         aria-label={`Back in ${name}`}
@@ -323,7 +359,7 @@ function BrowserToolbar({
       <Button
         variant="ghost"
         size="md"
-        icon={<IconChevronRight size={16} />}
+        icon={<IconChevronRight size={20} />}
         onClick={() => step(1)}
         disabled={!canStep(1)}
         aria-label={`Forward in ${name}`}
@@ -332,7 +368,7 @@ function BrowserToolbar({
       <Button
         variant="ghost"
         size="md"
-        icon={<IconRestore size={16} />}
+        icon={<IconRestore size={20} />}
         onClick={() => onLoad(address)}
         aria-label={`Reload ${name}`}
         title="Reload"
@@ -346,7 +382,7 @@ function BrowserToolbar({
         autoCorrect="off"
         spellCheck={false}
         aria-label={`${name} address`}
-        className="min-w-0 flex-1 text-supporting text-dim focus:text-fg"
+        xstyle={styles.address}
         value={draft}
         onChange={(event) => setDraft(event.target.value)}
         onFocus={(event) => event.target.select()}
@@ -365,9 +401,9 @@ function BrowserToolbar({
       />
       {annotating !== undefined ? (
         <Button
-          variant={annotating ? "soft" : "ghost"}
+          variant="ghost"
           size="md"
-          icon={<IconMessage size={16} />}
+          icon={<IconMessage size={20} />}
           onClick={() => onAnnotate?.(!annotating)}
           aria-pressed={annotating}
           aria-label={
@@ -379,7 +415,7 @@ function BrowserToolbar({
       <Button
         variant="ghost"
         size="md"
-        icon={<IconArrowUpRight size={16} />}
+        icon={<IconArrowUpRight size={20} />}
         onClick={() => window.open(address, openWindowName, "noopener")}
         aria-label={`Open ${name} in a new browser tab`}
         title="Open in browser"
@@ -388,3 +424,68 @@ function BrowserToolbar({
     </div>
   );
 }
+
+const styles = stylex.create({
+  pane: {
+    display: "flex",
+    height: "100%",
+    minHeight: 0,
+    flexDirection: "column",
+    backgroundColor: color.panel,
+  },
+  loader: { color: color.dim },
+  /** The address reads quieter than the page until you edit it. */
+  address: {
+    minWidth: 0,
+    flex: "1",
+    fontSize: text.label,
+    fontWeight: weight.regular,
+    color: { default: color.dim, ":focus": color.fg },
+  },
+  stage: {
+    position: "relative",
+    minHeight: 0,
+    flex: 1,
+    backgroundColor: color.onScrim,
+  },
+  deploying: {
+    marginRight: space.s4,
+    flexShrink: 0,
+    fontSize: text.label,
+    lineHeight: leading.small,
+    color: color.dim,
+  },
+  keptStage: {
+    position: "relative",
+    display: "flex",
+    minHeight: 0,
+    flex: 1,
+    flexDirection: "column",
+  },
+  slot: {
+    minHeight: 0,
+    flex: 1,
+    backgroundColor: color.onScrim,
+  },
+  loading: {
+    pointerEvents: "none",
+    position: "absolute",
+    inset: 0,
+    zIndex: layer.sticky,
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: color.panel,
+  },
+  toolbar: {
+    display: "flex",
+    minHeight: controlHeight.touch,
+    alignItems: "center",
+    gap: space.s6,
+    borderBottomStyle: "solid",
+    borderBottomWidth: stroke.hairline,
+    borderColor: color.divider,
+    paddingInline: space.s12,
+    paddingBlock: space.s6,
+  },
+});

@@ -1,7 +1,18 @@
 import React from "react";
-import { SETTINGS_NAV_ICON, SETTINGS_NAV_ROW } from "../lib/settings-classes";
-import { SIDEBAR_HOVER_LAYER, SIDEBAR_RAIL_GAP } from "../lib/sidebar-classes";
+import {
+  SETTINGS_ACCOUNT_FOOTER,
+  SETTINGS_ACCOUNT_ROW,
+  SETTINGS_ACCOUNT_SWITCH,
+  SETTINGS_NAV_ICON,
+  SETTINGS_NAV_ROW,
+  SETTINGS_SHEET_CAPTION,
+  SETTINGS_SHEET_GLYPH,
+  SETTINGS_SHEET_LABEL,
+  SETTINGS_SHEET_ROW,
+} from "../lib/settings-classes";
+import { ListRow } from "../ui/list-row";
 import { Menu } from "../ui/menu";
+import { SETTINGS_PLATE } from "../ui/settings";
 import { IconCheck, IconChevronRight, IconLogOut } from "./icons";
 import {
   TEAM,
@@ -11,6 +22,8 @@ import {
   useCurrentUser,
 } from "./UserPicker";
 import { UserAvatar } from "./UserAvatar";
+import * as stylex from "@stylexjs/stylex";
+import { color, leading, space, text, weight } from "../ui/tokens.stylex";
 
 // The account lives at the bottom of Settings: who your sessions act as, and
 // the way out. Two shapes for the two Settings layouts — a footer pinned under
@@ -47,14 +60,10 @@ function AccountIdentity({
 }) {
   return (
     <>
-      <UserAvatar name={name} size={28} className="shrink-0" />
-      <span className="flex min-w-0 flex-1 flex-col gap-0.5 text-left leading-tight">
-        <span className="truncate text-label font-semibold text-fg">
-          {name}
-        </span>
-        <span className="truncate text-meta font-medium text-faint">
-          {subtitle}
-        </span>
+      <UserAvatar name={name} size={28} {...stylex.props(styles.avatar)} />
+      <span {...stylex.props(styles.identity)}>
+        <span {...stylex.props(styles.identityName)}>{name}</span>
+        <span {...stylex.props(styles.identitySubtitle)}>{subtitle}</span>
       </span>
     </>
   );
@@ -63,6 +72,7 @@ function AccountIdentity({
 /** Desktop: pinned to the bottom of the settings sub-nav. */
 export function SettingsAccountFooter() {
   const { currentUser, githubAuth, canSignOut, subtitle } = useAccount();
+  const switchRow = <ListRow variant="bare" xstyle={SETTINGS_ACCOUNT_SWITCH} />;
 
   return (
     // Sticky so it stays reachable once the section list outgrows the nav
@@ -71,42 +81,27 @@ export function SettingsAccountFooter() {
     // bottom of that column, not a bar laid across it. Its 6px gutter is the
     // list's outdent spelled forwards, so the account row and Sign out sit on
     // the same rail as the sections above them.
-    <div className="sticky bottom-0 -mx-3 -mb-4 mt-auto flex flex-col border-x-0 border-b-0 border-t border-solid border-divider bg-sidebar px-1.5 pb-4 pt-3">
+    <div className={SETTINGS_ACCOUNT_FOOTER}>
       {githubAuth ? (
-        <div
-          className={`flex items-center ${SIDEBAR_RAIL_GAP} py-[var(--sidebar-row-pad)] pl-2.5 pr-2`}
-        >
+        <div className={SETTINGS_ACCOUNT_ROW}>
           <AccountIdentity name={currentUser} subtitle={subtitle} />
         </div>
       ) : (
         <Menu.Root>
-          <Menu.Trigger
-            aria-label="Switch account"
-            className={`flex w-full min-w-0 items-center ${SIDEBAR_RAIL_GAP} rounded-row border-none bg-transparent py-[var(--sidebar-row-pad)] pl-2.5 pr-2 text-left data-[popup-open]:bg-selected ${SIDEBAR_HOVER_LAYER}`}
-          >
+          <Menu.Trigger aria-label="Switch account" render={switchRow}>
             <AccountIdentity name={currentUser} subtitle={subtitle} />
-            <IconChevronRight size={20} className="shrink-0 text-faint" />
+            <IconChevronRight size={20} {...stylex.props(styles.chevron)} />
           </Menu.Trigger>
           {/* The trigger sits at the very bottom — open upward. */}
-          <Menu.Popup
-            side="top"
-            align="start"
-            sideOffset={8}
-            className="min-w-[200px]"
-          >
+          <Menu.Popup side="top" align="start" sideOffset={8}>
             <Menu.RadioGroup
               value={currentUser}
               onValueChange={(value) => setCurrentUser(String(value))}
             >
               {TEAM.map((name) => (
-                <Menu.RadioItem
-                  key={name}
-                  value={name}
-                  closeOnClick
-                  className="gap-[9px] rounded-sm px-2 py-1.5"
-                >
+                <Menu.RadioItem key={name} value={name} closeOnClick>
                   <UserAvatar name={name} size={22} />
-                  <span className="min-w-0 flex-1 font-medium">{name}</span>
+                  <span {...stylex.props(styles.teamName)}>{name}</span>
                   <Menu.Check on={name === currentUser} />
                 </Menu.RadioItem>
               ))}
@@ -115,12 +110,16 @@ export function SettingsAccountFooter() {
         </Menu.Root>
       )}
       {canSignOut && (
-        <button className={SETTINGS_NAV_ROW} onClick={() => void signOut()}>
+        <ListRow
+          variant="bare"
+          xstyle={SETTINGS_NAV_ROW}
+          onClick={() => void signOut()}
+        >
           <span className={SETTINGS_NAV_ICON}>
             <IconLogOut />
           </span>
           Sign out
-        </button>
+        </ListRow>
       )}
     </div>
   );
@@ -129,47 +128,93 @@ export function SettingsAccountFooter() {
 /** Phone: the last card in the settings sheet's root list. */
 export function SettingsAccountCard() {
   const { currentUser, githubAuth, canSignOut, subtitle } = useAccount();
-  const rowClass =
-    "relative flex w-full items-center gap-3 border-0 bg-transparent px-3.5 py-3 text-left after:absolute after:bottom-0 after:left-[54px] after:right-0 after:h-px after:bg-divider-soft last:after:hidden active:bg-hover";
+  const rowClass = SETTINGS_SHEET_ROW;
 
   return (
     <div>
-      <div className="mb-2 mt-5 px-1 text-control-label font-semibold text-faint">
-        Account
-      </div>
-      <div className="overflow-hidden rounded-2xl border border-divider-soft bg-settings-plate">
+      <div className={SETTINGS_SHEET_CAPTION}>Account</div>
+      <div className={SETTINGS_PLATE}>
         {githubAuth ? (
-          <div className={rowClass}>
+          <div {...stylex.props(rowClass)}>
             <AccountIdentity name={currentUser} subtitle={subtitle} />
           </div>
         ) : (
           TEAM.map((name) => (
-            <button
+            <ListRow
+              variant="bare"
               key={name}
-              className={rowClass}
+              xstyle={rowClass}
               onClick={() => setCurrentUser(name)}
             >
-              <UserAvatar name={name} size={28} className="shrink-0" />
-              <span className="min-w-0 flex-1 text-item-title font-medium text-fg">
-                {name}
-              </span>
+              <UserAvatar
+                name={name}
+                size={28}
+                {...stylex.props(styles.avatar)}
+              />
+              <span className={SETTINGS_SHEET_LABEL}>{name}</span>
               {name === currentUser && (
-                <IconCheck size={22} className="shrink-0 text-accent" />
+                <IconCheck size={22} {...stylex.props(styles.check)} />
               )}
-            </button>
+            </ListRow>
           ))
         )}
         {canSignOut && (
-          <button className={rowClass} onClick={() => void signOut()}>
-            <span className="flex h-7 w-7 shrink-0 items-center justify-center text-dim">
+          <ListRow
+            variant="bare"
+            xstyle={rowClass}
+            onClick={() => void signOut()}
+          >
+            <span className={SETTINGS_SHEET_GLYPH}>
               <IconLogOut size={20} />
             </span>
-            <span className="min-w-0 flex-1 text-item-title font-medium text-fg">
-              Sign out
-            </span>
-          </button>
+            <span className={SETTINGS_SHEET_LABEL}>Sign out</span>
+          </ListRow>
         )}
       </div>
     </div>
   );
 }
+
+const styles = stylex.create({
+  avatar: {
+    flexShrink: 0,
+  },
+  identity: {
+    display: "flex",
+    minWidth: 0,
+    flex: 1,
+    flexDirection: "column",
+    gap: space.s2,
+    textAlign: "left",
+    lineHeight: leading.tight,
+  },
+  identityName: {
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+    fontSize: text.label,
+    fontWeight: weight.strong,
+    color: color.fg,
+  },
+  identitySubtitle: {
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+    fontSize: text.meta,
+    fontWeight: weight.medium,
+    color: color.faint,
+  },
+  chevron: {
+    flexShrink: 0,
+    color: color.faint,
+  },
+  teamName: {
+    minWidth: 0,
+    flex: 1,
+    fontWeight: weight.medium,
+  },
+  check: {
+    flexShrink: 0,
+    color: color.accentInk,
+  },
+});

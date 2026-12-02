@@ -1,30 +1,29 @@
+import React from "react";
+import * as stylex from "@stylexjs/stylex";
 import { RepoTile } from "../RepoTile";
+import { toolGlyphScale } from "../../lib/sidebar.stylex";
 import {
   IconArchive,
   IconChart,
   IconFeed,
   IconDatabase,
+  IconDollarCircle,
+  IconHub,
   IconFile,
+  IconFlag,
   IconInbox,
   IconIssue,
   IconListCircles,
   IconMail,
+  IconNote,
   IconPullRequest,
   IconStack,
 } from "../icons";
 import type { SidebarToolsNavItem } from "./SidebarToolsNav";
 import type { SidebarMenuTool } from "./SidebarToolsMenu";
-import { cn } from "../../ui/cn";
 import type { NavigationActions } from "../../lib/navigation";
-import {
-  SIDEBAR_GROUP_HEADER,
-  SIDEBAR_GROUP_HEADER_INSET,
-  SIDEBAR_GROUP_NAME,
-  SIDEBAR_HEADER_ROW,
-  SIDEBAR_HOVER_LAYER,
-  SIDEBAR_RAIL,
-  SIDEBAR_REPO_TILE,
-} from "../../lib/sidebar-classes";
+import { SIDEBAR_RAIL, sidebarStyles } from "../../lib/sidebar-classes";
+import { classString } from "../../ui/sx";
 import {
   mergeSidebarToolOrder,
   SIDEBAR_TOOL_LABELS,
@@ -33,6 +32,7 @@ import {
 } from "../../lib/sidebar-tools";
 import { PLAIN_ID, supportSurfaceOf } from "../../lib/support-surface";
 import type { FeedDescriptor } from "../../lib/types";
+import { SidebarHeaderButton } from "./SidebarRowButton";
 
 interface SidebarToolsModelOptions {
   navigation: NavigationActions;
@@ -48,6 +48,10 @@ interface SidebarToolsModelOptions {
   reportsActive: boolean;
   databasesActive: boolean;
   analyticsActive: boolean;
+  chartmogulActive: boolean;
+  mcpAnalyticsActive: boolean;
+  meetingsActive: boolean;
+  roadmapActive: boolean;
   isPhone: boolean;
   toolOrder: SidebarToolId[];
   hiddenTools: Set<SidebarToolId>;
@@ -56,6 +60,23 @@ interface SidebarToolsModelOptions {
   productEmpty: boolean;
   feeds: FeedDescriptor[];
   archivedActive: boolean;
+}
+
+const styles = stylex.create({
+  prGlyph: { translate: toolGlyphScale.prNudge },
+});
+
+/**
+ * A tool's glyph at the size its slot draws (a menu's 20, the rail's 22).
+ * The glyphs come unsized, at the icon default; a repo tile sizes itself.
+ */
+export function toolGlyph(
+  icon: React.ReactNode,
+  size: 20 | 22,
+): React.ReactNode {
+  return React.isValidElement<{ size?: number }>(icon) && icon.type !== RepoTile
+    ? React.cloneElement(icon, { size })
+    : icon;
 }
 
 export function createSidebarToolsModel({
@@ -72,6 +93,10 @@ export function createSidebarToolsModel({
   reportsActive,
   databasesActive,
   analyticsActive,
+  chartmogulActive,
+  mcpAnalyticsActive,
+  meetingsActive,
+  roadmapActive,
   isPhone,
   toolOrder,
   hiddenTools,
@@ -99,7 +124,7 @@ export function createSidebarToolsModel({
     {
       id: "prs",
       label: SIDEBAR_TOOL_LABELS.prs,
-      icon: <IconPullRequest className="translate-x-px -translate-y-px" />,
+      icon: <IconPullRequest {...stylex.props(styles.prGlyph)} />,
       active: prsActive,
       onClick: navigation.openPrs,
       title: "Pull request worktrees",
@@ -126,7 +151,7 @@ export function createSidebarToolsModel({
       label: SIDEBAR_TOOL_LABELS.plain,
       icon: <IconMail />,
       active: plainActive,
-      onClick: navigation.openPlain,
+      onClick: () => navigation.openPlain(),
       title: "Support tickets waiting in Plain",
     },
     {
@@ -171,6 +196,38 @@ export function createSidebarToolsModel({
       active: analyticsActive,
       onClick: navigation.openAnalytics,
       title: "Sessions, tokens, models & PRs over time",
+    },
+    {
+      id: "chartmogul",
+      label: SIDEBAR_TOOL_LABELS.chartmogul,
+      icon: <IconDollarCircle />,
+      active: chartmogulActive,
+      onClick: navigation.openChartMogul,
+      title: "Revenue, customers and churn from ChartMogul",
+    },
+    {
+      id: "mcpanalytics",
+      label: SIDEBAR_TOOL_LABELS.mcpanalytics,
+      icon: <IconHub />,
+      active: mcpAnalyticsActive,
+      onClick: navigation.openMcpAnalytics,
+      title: "MCP tool usage, errors, journeys and team charts from PostHog",
+    },
+    {
+      id: "meetings",
+      label: SIDEBAR_TOOL_LABELS.meetings,
+      icon: <IconNote />,
+      active: meetingsActive,
+      onClick: () => navigation.openMeetings(),
+      title: "Notes from calls in channels and sessions",
+    },
+    {
+      id: "roadmap",
+      label: SIDEBAR_TOOL_LABELS.roadmap,
+      icon: <IconFlag />,
+      active: roadmapActive,
+      onClick: () => navigation.openRoadmap(),
+      title: "Where the company is going, and the ideas behind it",
     },
   ];
   // Tools this width offers at all — the switches below only choose among
@@ -233,7 +290,7 @@ export function createSidebarToolsModel({
     .map((feed) => ({
       id: feed.id,
       label: feed.title,
-      icon: <RepoTile name={feed.id} className={SIDEBAR_REPO_TILE} />,
+      icon: <RepoTile name={feed.id} />,
       shown: !hiddenFeeds.has(feed.id),
     }));
 
@@ -241,18 +298,15 @@ export function createSidebarToolsModel({
   // one row means the sidebar never needs the archive index or its inline rows.
   // The shared rail centres its 20px glyph on the same line as the 18px repo tiles.
   const archivedLink = (
-    <button
-      className={cn(
-        SIDEBAR_GROUP_HEADER,
-        SIDEBAR_GROUP_HEADER_INSET,
-        SIDEBAR_HEADER_ROW,
+    <SidebarHeaderButton
+      header={{
+        kind: "item",
         // The one heading that navigates, so the one heading that paints a
         // fill. Its neighbours in the rail collapse a group instead and
         // deliberately take none. See the two signals in sidebar-classes.ts.
-        SIDEBAR_HOVER_LAYER,
-        "transition-colors",
-        archivedActive && "bg-selected text-fg",
-      )}
+        navigates: true,
+        selected: archivedActive,
+      }}
       data-selected={archivedActive || undefined}
       onClick={navigation.openArchived}
       title="View archived sessions"
@@ -260,8 +314,20 @@ export function createSidebarToolsModel({
       <span className={SIDEBAR_RAIL}>
         <IconArchive size={20} />
       </span>
-      <span className={cn(SIDEBAR_GROUP_NAME, "font-semibold")}>Archived</span>
-    </button>
+      <span
+        className={classString(sidebarStyles.groupName, sidebarStyles.strong)}
+      >
+        Archived
+      </span>
+    </SidebarHeaderButton>
   );
-  return { archivedLink, sidebarMenuSources, sidebarMenuTools, visibleTools };
+  return {
+    archivedLink,
+    sidebarMenuSources,
+    sidebarMenuTools,
+    visibleTools,
+    // Every tool whatever the strip shows: the new layout lists them by place
+    // (components/shell/place-nav-model.tsx) rather than by this choice.
+    allTools: tools,
+  };
 }

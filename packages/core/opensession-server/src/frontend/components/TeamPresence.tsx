@@ -1,11 +1,16 @@
+import * as stylex from "@stylexjs/stylex";
 import React from "react";
 import type { UnifiedSession } from "../lib/types";
 import { PRODUCT_NAME } from "../lib/brand";
 import { usePeople, type Person } from "../lib/people";
 import { cn } from "../ui/cn";
-import { Menu } from "../ui/menu";
-import { IconChevronDown } from "./icons";
+import { Button } from "../ui/button";
+import { Menu, MenuLabel } from "../ui/menu";
 import { UserAvatar } from "./UserAvatar";
+import { Dot } from "../ui/status";
+import { clockOptions } from "../lib/time";
+import { color, sidebarScale, space, text, weight } from "../ui/tokens.stylex";
+import { presenceScale } from "../lib/sidebar.stylex";
 
 /**
  * The team, as a face row. One derivation (`useTeamPresence`) feeds every
@@ -47,6 +52,35 @@ export interface TeamMember {
 }
 
 export type PresenceState = "working" | "online" | "away";
+
+const styles = stylex.create({
+  statusDot: { position: "absolute", right: space.s0, bottom: space.s0 },
+  // The "+N" tail of a capped pile, in both its readings (plain count, menu).
+  overflow: {
+    marginLeft: space.s6,
+    display: "flex",
+    alignItems: "center",
+    fontSize: text.meta,
+    fontWeight: weight.strong,
+    fontVariantNumeric: "tabular-nums",
+  },
+  // `flex`, not `inline-flex`: an inline box sits on its parent's baseline
+  // and carries the descender space below it, which makes the face ride
+  // high against anything centred beside it (the pile's "+N").
+  face: { position: "relative", display: "flex" },
+  away: {
+    opacity: presenceScale.awayOpacity,
+    filter: presenceScale.awayFilter,
+  },
+  pile: { display: "flex", alignItems: "center" },
+  slot: { position: "relative" },
+  // Sized to the faces above so every label shares one edge.
+  spacer: {
+    width: sidebarScale.rail,
+    height: sidebarScale.rail,
+    flexShrink: 0,
+  },
+});
 
 export function presenceState(m: TeamMember): PresenceState {
   return m.working ? "working" : m.online ? "online" : "away";
@@ -118,8 +152,9 @@ export function useTeamPresence({
       session: running || live || latest.get(key),
       localTime: person.timezone
         ? new Intl.DateTimeFormat([], {
-            hour: "2-digit",
+            hour: "numeric",
             minute: "2-digit",
+            ...clockOptions(),
             timeZone: person.timezone,
           }).format(new Date())
         : undefined,
@@ -147,34 +182,25 @@ export function useTeamPresence({
 export function StatusDot({
   state,
   ring,
-  size = 7,
 }: {
   state: PresenceState;
   ring: string;
-  /** Scale the dot to the face it sits on. */
-  size?: number;
 }) {
   if (state === "away") return null;
+  // Working is solid; around but idle is the same dot, hollow, filled with
+  // the surface so the picture does not show through it.
   return (
-    <span
-      className="absolute bottom-0 right-0 rounded-full"
-      style={{ width: size, height: size, boxShadow: `0 0 0 1.5px ${ring}` }}
-      aria-hidden="true"
-    >
-      <span
-        className={cn(
-          "block size-full rounded-full",
-          state === "working" ? "bg-green" : "border border-green",
-        )}
-        style={state === "working" ? undefined : { background: ring }}
-      />
-    </span>
+    <Dot
+      tone="green"
+      hollow={state !== "working"}
+      xstyle={styles.statusDot}
+      style={{
+        boxShadow: `0 0 0 1.5px ${ring}`,
+        ...(state === "working" ? null : { background: ring }),
+      }}
+    />
   );
 }
-
-/** The "+N" tail of a capped pile, in both its readings (plain count, menu). */
-const OVERFLOW_COUNT =
-  "ml-1.5 flex items-center text-meta font-semibold tabular-nums";
 
 /** A face. `status` adds the dim/dot presence reading; the accessible name
  *  says the same thing in words, so the colour isn't carrying it alone. */
@@ -195,14 +221,11 @@ function Face({
   const dotRing = ring || "var(--bg-panel)";
   const state = presenceState(member);
   return (
-    // `flex`, not `inline-flex`: an inline box sits on its parent's baseline
-    // and carries the descender space below it, which makes the face ride
-    // high against anything centred beside it (the pile's "+N").
-    <span className="relative flex">
+    <span {...stylex.props(styles.face)}>
       <UserAvatar
         name={member.person.name}
         size={size}
-        className={cn(status && state === "away" && "opacity-45 grayscale")}
+        xstyle={status && state === "away" && styles.away}
         style={{
           // The ring paints the row's own colour just outside the picture,
           // so the face in front cuts a clean gap into the one behind it
@@ -266,7 +289,7 @@ export function TeamFacepile({
     : -1;
   const selectedTuck = Math.max(2, Math.round(size * 0.08));
   return (
-    <div className={cn("flex items-center", className)}>
+    <div className={cn(stylex.props(styles.pile).className, className)}>
       {shown.map((m, i) => {
         const selected = !!selectedKey && m.key === selectedKey;
         const label = status
@@ -284,7 +307,12 @@ export function TeamFacepile({
           zIndex: selected ? shown.length + 1 : shown.length - i,
         };
         return (
-          <span key={m.key} className="relative" style={style} title={label}>
+          <span
+            key={m.key}
+            {...stylex.props(styles.slot)}
+            style={style}
+            title={label}
+          >
             <Face
               member={m}
               size={size}
@@ -301,7 +329,7 @@ export function TeamFacepile({
         // doesn't need to be reachable — the menu this pile opens lists
         // everyone, capped or not.
         <span
-          className={OVERFLOW_COUNT}
+          {...stylex.props(styles.overflow)}
           style={{ height: size }}
           title={rest.map((m) => m.person.fullName).join(", ")}
         >
@@ -361,41 +389,51 @@ export function TeamLensMenu({
   const faces = members.some((m) => !m.isYou)
     ? members.filter((m) => !m.isYou)
     : members;
-  return (
-    <Menu.Root>
-      <Menu.Trigger
-        className={cn(
-          "flex min-w-0 items-center border-0 bg-transparent text-control-label text-dim",
-          compact
-            ? "gap-0 rounded-[999px] py-0.5 pr-1 pl-0.5 hover:[--team-face-ring:var(--row-chip-hover)] hover:bg-[var(--team-face-ring)] hover:text-fg data-[popup-open]:[--team-face-ring:var(--row-chip-hover)] data-[popup-open]:bg-[var(--team-face-ring)] data-[popup-open]:text-fg"
-            : "gap-2.5 rounded-control p-1 hover:bg-hover hover:text-fg data-[popup-open]:bg-hover data-[popup-open]:text-fg",
-          className,
-        )}
+  const pile = (
+    <TeamFacepile
+      members={faces}
+      size={size}
+      max={max}
+      ring={ring}
+      // Compact sits in a 20px sidebar row, where an accent ring on one face
+      // reads as a black box rather than a selection, and the header right
+      // below it already names the lens in words.
+      selectedKey={
+        !compact && faces.some((m) => m.key === value) ? value : null
+      }
+    />
+  );
+  // The caller's className places the trigger (the sidebar row pins it to
+  // its right edge); the look is the Button's.
+  const trigger =
+    // Compact is the faces alone, as the label of a small pill: a
+    // facepile is wider than Button's square icon box.
+    compact ? (
+      <Button
+        variant="ghost"
+        size="sm"
+        className={className}
         aria-label={`Whose work this shows: ${label}`}
       >
-        <TeamFacepile
-          members={faces}
-          size={size}
-          max={max}
-          ring={ring}
-          // Compact sits in a 20px sidebar row, where an accent ring on one
-          // face reads as a black box rather than a selection — and the
-          // header right below it already names the lens in words.
-          selectedKey={
-            !compact && faces.some((m) => m.key === value) ? value : null
-          }
-        />
-        {!compact && (
-          <>
-            <span className="truncate max-[860px]:hidden">{label}</span>
-            {/* The Button primitive's `caret` step (ui/button.tsx): this
-						    trigger is a facepile, so it can't be a Button, but the
-						    affordance has to read the same as every other menu. */}
-            <IconChevronDown className="shrink-0 opacity-55" size={16} />
-          </>
-        )}
-      </Menu.Trigger>
-      <Menu.Popup side={side} align={align} className="min-w-[210px]">
+        {pile}
+      </Button>
+    ) : (
+      <Button
+        variant="ghost"
+        size="md"
+        caret
+        iconTone="full"
+        icon={pile}
+        className={className}
+        aria-label={`Whose work this shows: ${label}`}
+      >
+        {label}
+      </Button>
+    );
+  return (
+    <Menu.Root>
+      <Menu.Trigger render={trigger} />
+      <Menu.Popup side={side} align={align}>
         {/* Says what the menu changes: these are lanes and rows to read, not
 				    people to open. The label has to sit inside a Group — Base UI
 				    wires it to the group it names. */}
@@ -406,30 +444,20 @@ export function TeamLensMenu({
             onValueChange={(next) => onPick(String(next))}
           >
             {rows.map((m) => (
-              <Menu.RadioItem
-                key={m.key}
-                value={m.key}
-                closeOnClick
-                className="gap-[9px] rounded-sm px-2 py-1.5"
-              >
+              <Menu.RadioItem key={m.key} value={m.key} closeOnClick>
                 <Face member={m} size={22} status ring="var(--bg-panel)" />
-                <span className="min-w-0 flex-1 truncate">
+                <MenuLabel>
                   {m.isYou ? `${m.person.fullName} (you)` : m.person.fullName}
-                </span>
+                </MenuLabel>
                 <Menu.Check on={m.key === value} />
               </Menu.RadioItem>
             ))}
             <Menu.Separator />
-            <Menu.RadioItem
-              value="everyone"
-              closeOnClick
-              className="gap-[9px] rounded-sm px-2 py-1.5"
-            >
-              {/* Sized to the faces above so every label shares one edge. */}
-              <span className="size-[22px] shrink-0" />
+            <Menu.RadioItem value="everyone" closeOnClick>
+              <span {...stylex.props(styles.spacer)} />
               {/* Not a person: it drops the filter entirely. Named for what
 						    you get, in the same words the sidebar header uses for it. */}
-              <span className="min-w-0 flex-1 truncate">All workspaces</span>
+              <MenuLabel>All workspaces</MenuLabel>
               <Menu.Check on={value === "everyone"} />
             </Menu.RadioItem>
           </Menu.RadioGroup>

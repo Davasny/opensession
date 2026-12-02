@@ -2,30 +2,71 @@ import { toast } from "../ui/toast";
 import { AGENT_NAME } from "../lib/brand";
 import React, { useRef, useState } from "react";
 import { Button } from "../ui/button";
-import { Menu, MENU_ICON } from "../ui/menu";
+import * as stylex from "@stylexjs/stylex";
+import { Menu, MENU_ICON, MenuLabel, MenuSubmenuArrow } from "../ui/menu";
+import { picker } from "../lib/composer.stylex";
+import { color, leading, space, text, weight } from "../ui/tokens.stylex";
+
+const styles = stylex.create({
+  popup: { width: picker.accountWidth },
+  /** A row's title over its one-line description, left aligned. */
+  stack: {
+    display: "flex",
+    minWidth: 0,
+    flexDirection: "column",
+    alignItems: "flex-start",
+    gap: space.s2,
+  },
+  title: { fontSize: text.label, fontWeight: weight.medium, color: color.fg },
+  note: {
+    fontSize: text.label,
+    fontWeight: weight.regular,
+    lineHeight: leading.snug,
+    color: color.faint,
+  },
+  footerNote: {
+    fontSize: text.label,
+    fontWeight: weight.regular,
+    color: color.faint,
+  },
+  footerSpacer: { flex: "1 1 0%" },
+});
 import { Modal } from "../ui/modal";
-import { IconChevronRight, IconSparkle } from "./icons";
+import { IconSparkle } from "./icons";
 import type {
   TranscriptEntry,
   UnifiedSession,
   WSClientMessage,
 } from "../lib/types";
 import { getCurrentUser } from "./UserPicker";
-import { Field, fieldClasses } from "../ui/input";
+import { Field, Input, Textarea } from "../ui/input";
 import { noAutofill } from "../lib/composer-autofill";
 import { composerSessionRef } from "../lib/share-link";
 import type { NewSessionPrefill } from "../lib/new-session-link";
 
-type Flavor = "build" | "learnings" | "analyze";
+export type SpinOffFlavor = "build" | "learnings" | "analyze";
+type Flavor = SpinOffFlavor;
 
-interface Props {
+interface MenuProps {
+  session: UnifiedSession;
+  entries: TranscriptEntry[];
+  /** A flavor was picked. The owner closes its menu and opens
+   *  `SpinOffDialog`, which lives outside the menu so closing it does not
+   *  unmount the form. */
+  onPick: (flavor: SpinOffFlavor) => void;
+  /** Open the new-session composer prefilled — the one flavor that writes no
+      prompt of its own. */
+  onOpenNewSession: (prefill: NewSessionPrefill) => void;
+}
+
+interface DialogProps {
+  /** The open flavor, or null while closed. */
+  flavor: SpinOffFlavor | null;
+  onClose: () => void;
   session: UnifiedSession;
   entries: TranscriptEntry[];
   send: (msg: WSClientMessage) => void;
   connected: boolean;
-  /** Open the new-session composer prefilled — the one flavor that writes no
-      prompt of its own. */
-  onOpenNewSession: (prefill: NewSessionPrefill) => void;
 }
 
 /**
@@ -41,16 +82,10 @@ interface Props {
 export function SpinOffMenu({
   session,
   entries,
-  send,
-  connected,
+  onPick,
   onOpenNewSession,
-}: Props) {
-  const [flavor, setFlavor] = useState<Flavor | null>(null);
+}: MenuProps) {
   const [menuOpen, setMenuOpen] = useState(false);
-  const [branch, setBranch] = useState("");
-  const [task, setTask] = useState("");
-  const [starting, setStarting] = useState(false);
-  const branchRef = useRef<HTMLInputElement>(null);
 
   const isAsk = session.mode === "ask";
   const hasContent = entries.some((e) => e.type === "assistant");
@@ -58,14 +93,7 @@ export function SpinOffMenu({
 
   function pick(f: Flavor) {
     setMenuOpen(false);
-    setFlavor(f);
-    if (f === "build") {
-      setBranch(suggestBranch(session.title));
-      setTask("Implement what we discussed above.");
-    } else if (f === "learnings") {
-      setBranch(`opensession-learnings-${dateStamp()}`);
-      setTask("");
-    }
+    onPick(f);
   }
 
   function openLinkedSession() {
@@ -78,6 +106,94 @@ export function SpinOffMenu({
     };
     if (session.repo) prefill.repo = session.repo;
     onOpenNewSession(prefill);
+  }
+
+  // Ordinary menu rows that carry a line of description under the label.
+  return (
+    <Menu.SubmenuRoot open={menuOpen} onOpenChange={setMenuOpen}>
+      <Menu.SubmenuTrigger title="Spin off a new session from this one">
+        {/* Not the branch glyph: Fork sits directly above this row in
+              the session menu and owns it. Spin off hands the transcript to
+              a fresh agent run rather than branching this one. */}
+        <IconSparkle size={20} className={MENU_ICON} />
+        <MenuLabel>Spin off</MenuLabel>
+        <MenuSubmenuArrow />
+      </Menu.SubmenuTrigger>
+      <Menu.Popup xstyle={styles.popup}>
+        {isAsk && (
+          <Menu.Item closeOnClick={false} onClick={() => pick("build")}>
+            <span {...stylex.props(styles.stack)}>
+              <span {...stylex.props(styles.title)}>Build this</span>
+              <span {...stylex.props(styles.note)}>
+                Start a coding session with this conversation as context
+              </span>
+            </span>
+          </Menu.Item>
+        )}
+        <Menu.Item closeOnClick={false} onClick={() => pick("learnings")}>
+          <span {...stylex.props(styles.stack)}>
+            <span {...stylex.props(styles.title)}>
+              Capture learnings → docs PR
+            </span>
+            <span {...stylex.props(styles.note)}>
+              {AGENT_NAME} adds what was learned here to{" "}
+              {session.repo || "the repository"} docs
+            </span>
+          </span>
+        </Menu.Item>
+        <Menu.Item closeOnClick={false} onClick={() => pick("analyze")}>
+          <span {...stylex.props(styles.stack)}>
+            <span {...stylex.props(styles.title)}>Analyze session</span>
+            <span {...stylex.props(styles.note)}>
+              What went well, what didn't, and a better prompt
+            </span>
+          </span>
+        </Menu.Item>
+        {/* Closes the whole menu rather than opening the form above: there is
+              nothing to fill in here, the composer IS the form. */}
+        <Menu.Item onClick={openLinkedSession}>
+          <span {...stylex.props(styles.stack)}>
+            <span {...stylex.props(styles.title)}>Reference this session</span>
+            <span {...stylex.props(styles.note)}>
+              Opens the new-session composer with a link to this one. You write
+              the prompt.
+            </span>
+          </span>
+        </Menu.Item>
+      </Menu.Popup>
+    </Menu.SubmenuRoot>
+  );
+}
+
+/**
+ * The form a spin-off flavor opens. It is owned by the session header, not
+ * the menu row: the row sits inside the session menu, and a dialog rendered
+ * there either kept that menu open on top of it or vanished with it.
+ */
+export function SpinOffDialog({
+  flavor,
+  onClose,
+  session,
+  entries,
+  send,
+  connected,
+}: DialogProps) {
+  const [branch, setBranch] = useState("");
+  const [task, setTask] = useState("");
+  const [starting, setStarting] = useState(false);
+  const [seen, setSeen] = useState<Flavor | null>(null);
+  const branchRef = useRef<HTMLInputElement>(null);
+
+  // Seed the fields each time a flavor opens.
+  if (flavor !== seen) {
+    setSeen(flavor);
+    if (flavor === "build") {
+      setBranch(suggestBranch(session.title));
+      setTask("Implement what we discussed above.");
+    } else if (flavor === "learnings") {
+      setBranch(`opensession-learnings-${dateStamp()}`);
+      setTask("");
+    }
   }
 
   function start() {
@@ -154,17 +270,6 @@ export function SpinOffMenu({
   const needsBranch = flavor === "build" || flavor === "learnings";
   const canStart = connected && !starting && (!needsBranch || branch.trim());
 
-  // Two-line rows in a flush-edged popup (no inner padding, divider between rows).
-  const itemCls =
-    "flex-col items-start gap-0.5 rounded-none border-b border-line px-3.5 py-2.5 last:border-b-0";
-
-  // The menu's own field look — the primitive's corner/fill/focus, plus the
-  // accent halo this surface authored.
-  const fieldCls = fieldClasses(
-    "lg",
-    "border-line-strong text-sm focus:shadow-[0_0_0_3px_var(--accent-soft)]",
-  );
-
   const flavorMeta: Record<Flavor, { title: string; description: string }> = {
     build: {
       title: "Build this",
@@ -181,146 +286,69 @@ export function SpinOffMenu({
     },
   };
 
+  // A form opened from a menu row takes the shape of every other action
+  // dialog: ui/modal, which portals out and brings the shared focus trap,
+  // Escape and backdrop dismissal, and the enter and exit motion.
   return (
-    <>
-      <Menu.SubmenuRoot open={menuOpen} onOpenChange={setMenuOpen}>
-        <Menu.SubmenuTrigger title="Spin off a new session from this one">
-          {/* Not the branch glyph: Fork sits directly above this row in
-              the session menu and owns it. Spin off hands the transcript to
-              a fresh agent run rather than branching this one. */}
-          <IconSparkle size={20} className={MENU_ICON} />
-          <span className="grow">Spin off</span>
-          <IconChevronRight size={16} className="text-faint" />
-        </Menu.SubmenuTrigger>
-        <Menu.Popup className="w-80 overflow-hidden p-0">
-          {isAsk && (
-            <Menu.Item
-              closeOnClick={false}
-              onClick={() => pick("build")}
-              className={itemCls}
-            >
-              <span className="text-label font-semibold text-fg">
-                Build this
-              </span>
-              <span className="text-supporting leading-[1.4] text-faint">
-                Start a coding session with this conversation as context
-              </span>
-            </Menu.Item>
-          )}
-          <Menu.Item
-            closeOnClick={false}
-            onClick={() => pick("learnings")}
-            className={itemCls}
+    <Modal.Root
+      open={flavor !== null}
+      onOpenChange={(next) => {
+        if (!next && !starting) onClose();
+      }}
+      disablePointerDismissal={starting}
+    >
+      <Modal.Content initialFocus={needsBranch ? branchRef : undefined}>
+        <Modal.Header
+          title={flavor ? flavorMeta[flavor].title : ""}
+          description={flavor ? flavorMeta[flavor].description : undefined}
+        />
+
+        {needsBranch && (
+          <Field label="Branch">
+            <Input
+              ref={branchRef}
+              value={branch}
+              onChange={(e) => setBranch(e.target.value)}
+              disabled={starting}
+            />
+          </Field>
+        )}
+
+        {flavor !== "analyze" && (
+          <Field
+            label={flavor === "build" ? "Task" : "Extra guidance (optional)"}
           >
-            <span className="text-label font-semibold text-fg">
-              Capture learnings → docs PR
-            </span>
-            <span className="text-supporting leading-[1.4] text-faint">
-              {AGENT_NAME} adds what was learned here to{" "}
-              {session.repo || "the repository"} docs
-            </span>
-          </Menu.Item>
-          <Menu.Item
-            closeOnClick={false}
-            onClick={() => pick("analyze")}
-            className={itemCls}
-          >
-            <span className="text-label font-semibold text-fg">
-              Analyze session
-            </span>
-            <span className="text-supporting leading-[1.4] text-faint">
-              What went well, what didn't, and a better prompt
-            </span>
-          </Menu.Item>
-          {/* Closes the whole menu rather than opening the form above: there is
-              nothing to fill in here, the composer IS the form. */}
-          <Menu.Item onClick={openLinkedSession} className={itemCls}>
-            <span className="text-label font-semibold text-fg">
-              Reference this session
-            </span>
-            <span className="text-supporting leading-[1.4] text-faint">
-              Opens the new-session composer with a link to this one — you write
-              the prompt
-            </span>
-          </Menu.Item>
-        </Menu.Popup>
-      </Menu.SubmenuRoot>
+            <Textarea
+              value={task}
+              onChange={(e) => setTask(e.target.value)}
+              rows={3}
+              {...noAutofill}
+              disabled={starting}
+              placeholder={
+                flavor === "learnings"
+                  ? "e.g. focus on the deploy gotchas we hit"
+                  : ""
+              }
+            />
+          </Field>
+        )}
 
-      {/* The form used to be an absolutely-positioned panel inside this menu
-          popup — which clips overflow, so a 380px form in a ≤300px menu was
-          sawn down to a sliver of its own buttons. It's a form opened from a
-          menu row, so it takes the same shape as the sibling action
-          dialog: ui/modal, which portals out of the menu and brings the shared
-          focus trap, Escape/backdrop dismissal and enter/exit motion. */}
-      <Modal.Root
-        open={flavor !== null}
-        onOpenChange={(next) => {
-          if (!next && !starting) setFlavor(null);
-        }}
-        disablePointerDismissal={starting}
-      >
-        <Modal.Content
-          widthClassName="max-w-[28rem]"
-          initialFocus={needsBranch ? branchRef : undefined}
-        >
-          <Modal.Header
-            title={flavor ? flavorMeta[flavor].title : ""}
-            description={flavor ? flavorMeta[flavor].description : undefined}
-          />
-
-          {needsBranch && (
-            <Field label="Branch">
-              <input
-                ref={branchRef}
-                className={`${fieldCls} h-10`}
-                value={branch}
-                onChange={(e) => setBranch(e.target.value)}
-                disabled={starting}
-              />
-            </Field>
+        <Modal.Footer>
+          {starting && (
+            <span {...stylex.props(styles.footerNote)}>
+              Starting the session. We'll take you there automatically.
+            </span>
           )}
-
-          {flavor !== "analyze" && (
-            <Field
-              label={flavor === "build" ? "Task" : "Extra guidance (optional)"}
-            >
-              <textarea
-                className={`${fieldCls} resize-y py-2 leading-relaxed`}
-                value={task}
-                onChange={(e) => setTask(e.target.value)}
-                rows={3}
-                {...noAutofill}
-                disabled={starting}
-                placeholder={
-                  flavor === "learnings"
-                    ? "e.g. focus on the deploy gotchas we hit"
-                    : ""
-                }
-              />
-            </Field>
-          )}
-
-          <Modal.Footer>
-            {starting && (
-              <span className="text-supporting text-faint">
-                Starting the session. We'll take you there automatically.
-              </span>
-            )}
-            <div className="flex-1" />
-            <Button onClick={() => setFlavor(null)} disabled={starting}>
-              Cancel
-            </Button>
-            <Button
-              className="border-accent bg-accent-soft text-accent hover:border-accent hover:text-accent"
-              onClick={start}
-              disabled={!canStart}
-            >
-              {starting ? "Starting…" : "Start session"}
-            </Button>
-          </Modal.Footer>
-        </Modal.Content>
-      </Modal.Root>
-    </>
+          <div {...stylex.props(styles.footerSpacer)} />
+          <Button onClick={onClose} disabled={starting}>
+            Cancel
+          </Button>
+          <Button variant="primary" onClick={start} disabled={!canStart}>
+            {starting ? "Starting…" : "Start session"}
+          </Button>
+        </Modal.Footer>
+      </Modal.Content>
+    </Modal.Root>
   );
 }
 

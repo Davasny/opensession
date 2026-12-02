@@ -615,6 +615,8 @@ export interface UnifiedSession {
   goal?: string;
   /** The Goal record driving this session, when a goal woke it. */
   goalId?: string;
+  /** For a goal's session: the chat that started the goal. */
+  goalStartedFrom?: string;
   loop?: {
     prompt: string;
     intervalMinutes: number;
@@ -682,6 +684,8 @@ export interface UnifiedSession {
   };
   linearIssue?: { identifier: string; title: string; url?: string };
   slackThread?: { channel: string; threadTs: string };
+  /** The Slack thread a mention started this session from. */
+  slackOrigin?: { channel: string; threadTs: string };
   /** Blocked on an AskUserQuestion — a human needs to answer. Set by /api/sessions. */
   waitingForInput?: boolean;
   /** Number of prompts queued behind the current run. Set by /api/sessions. */
@@ -986,6 +990,8 @@ export interface PrDetails {
   headRefName: string;
   /** Current head commit, used to keep independently loaded metadata and diffs aligned. */
   headRefOid?: string;
+  /** The commit the merge landed as on the base branch. */
+  mergeCommitOid?: string;
   additions: number;
   deletions: number;
   changedFiles: number;
@@ -1019,6 +1025,11 @@ export interface PrDetails {
     live?: boolean;
     /** Route to open when the session has no recorded preview path. */
     defaultPath?: string;
+    /** The PR is merged and deployed: this is the production site, which
+     *  replaces the preview once production carries the merge. */
+    production?: boolean;
+    /** Merged, and production has not deployed it yet: still the preview. */
+    awaitingProduction?: boolean;
   } | null;
   /** The GitHub stack this PR is a layer of. Null/absent covers both "not
    *  stacked" and "the stack read failed" — the UI treats them the same. */
@@ -1276,6 +1287,12 @@ export type WSServerMessage =
   | { type: "databases_changed"; databaseId: string; sessionId?: string }
   // The Desk todo list changed (any mutation, any surface — see todos.ts).
   | { type: "todos_changed"; user: string }
+  // The company roadmap changed (server/roadmap.ts): Library → Roadmap
+  // reads it again.
+  | { type: "roadmap_changed" }
+  // Slack changed a conversation (agents/slack/channels-live.ts): Channels
+  // reads it again with the person's own grant.
+  | { type: "slack_activity"; channel: string }
   // Dynamic workflow run snapshot changed (workflow-store broadcasts every
   // mutation) — powers the session's Agents panel.
   | { type: "workflow_update"; sessionId: string; run: WorkflowRunSnapshot }

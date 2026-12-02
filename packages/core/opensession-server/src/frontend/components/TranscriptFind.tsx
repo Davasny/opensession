@@ -1,3 +1,4 @@
+import * as stylex from "@stylexjs/stylex";
 import {
   useDeferredValue,
   useEffect,
@@ -23,10 +24,66 @@ import {
 } from "../lib/transcript-virtual-navigation";
 import { matchesShortcut } from "../lib/shortcuts";
 import { Button } from "../ui/button";
-import { cn } from "../ui/cn";
+import { Input } from "../ui/input";
 import { Tooltip } from "../ui/tooltip";
 import { duration, ease } from "../ui/motion";
 import { IconArrowDown, IconArrowUp, IconSearch, IconX } from "./icons";
+import {
+  color,
+  corner,
+  layer,
+  media,
+  radius,
+  shadow,
+  space,
+  text,
+} from "../ui/tokens.stylex";
+import { findBar, transcript } from "../lib/viewer.stylex";
+
+const styles = stylex.create({
+  /** On the sticky prompt pill's layer and after it in the DOM, so the bar
+   *  the person is typing into is never under it. */
+  bar: {
+    position: "absolute",
+    right: space.s12,
+    top: { default: space.s12, [media.phone]: transcript.belowChrome },
+    zIndex: layer.float,
+    width: findBar.width,
+  },
+  /** A standing summary card holds the same corner from the header's layer,
+   *  above this one: sit beside it (12px edge, 300px card, 12px gap) rather
+   *  than under it. */
+  besideSummary: {
+    right: { default: space.s12, [media.desktop]: findBar.besideSummary },
+  },
+  field: {
+    display: "flex",
+    alignItems: "center",
+    gap: space.s4,
+    borderRadius: radius.popup,
+    ["cornerShape"]: corner.squircle,
+    backgroundColor: color.popup,
+    paddingBlock: space.s4,
+    paddingLeft: space.s10,
+    paddingRight: space.s4,
+    "--smooth-ring-color": color.floatingRing,
+    boxShadow: shadow.ringMd,
+  },
+  glyph: { flexShrink: 0, color: color.faint },
+  /** Longhand padding, so it settles over the bare input's own. */
+  input: {
+    minWidth: 0,
+    flex: 1,
+    paddingLeft: space.s4,
+    paddingRight: space.s4,
+  },
+  counter: {
+    flexShrink: 0,
+    fontSize: text.label,
+    fontVariantNumeric: "tabular-nums",
+    color: color.faint,
+  },
+});
 
 /** Custom Highlight names, painted in styles/base-global.css. */
 const HIGHLIGHT = "find";
@@ -48,6 +105,8 @@ interface Props {
   leaveLatest: () => void;
   /** Set when older history is not loaded and can be. */
   onLoadAll?: () => void;
+  /** The workspace summary card stands in the pane's top-right corner. */
+  besideSummary?: boolean;
 }
 
 function highlightsSupported() {
@@ -196,6 +255,7 @@ export function TranscriptFind({
   containerRef,
   leaveLatest,
   onLoadAll,
+  besideSummary = false,
 }: Props) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [open, setOpen] = useState(false);
@@ -358,14 +418,12 @@ export function TranscriptFind({
           animate={{ opacity: 1, y: 0 }}
           exit={{ opacity: 0, y: -4 }}
           transition={{ type: "tween", duration: duration.micro, ease }}
-          className={cn(
-            "absolute right-3 top-3 z-[6] w-[min(380px,calc(100%-24px))]",
-            "phone:top-[calc(var(--pane-header-h)+var(--strip-clearance,0px)+8px)]",
-          )}
+          {...stylex.props(styles.bar, besideSummary && styles.besideSummary)}
         >
-          <div className="flex items-center gap-1 rounded-popup bg-popup py-1 pl-2.5 pr-1 [--smooth-ring-color:var(--popup-ring)] smooth-shadow-ring-md">
-            <IconSearch size={18} className="shrink-0 text-faint" aria-hidden />
-            <input
+          <div {...stylex.props(styles.field)}>
+            <IconSearch size={20} {...stylex.props(styles.glyph)} aria-hidden />
+            <Input
+              appearance="bare"
               ref={inputRef}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
@@ -375,12 +433,9 @@ export function TranscriptFind({
               spellCheck={false}
               autoComplete="off"
               enterKeyHint="search"
-              className="min-h-8 min-w-0 flex-1 border-0 bg-transparent px-1 text-sm text-fg outline-none placeholder:text-faint phone:min-h-11 phone:text-input-phone"
+              className={stylex.props(styles.input).className}
             />
-            <span
-              className="shrink-0 text-label tabular-nums text-faint"
-              aria-live="polite"
-            >
+            <span {...stylex.props(styles.counter)} aria-live="polite">
               {counter}
             </span>
             {hasQuery && count === 0 && onLoadAll && (
@@ -392,32 +447,29 @@ export function TranscriptFind({
               <Button
                 variant="ghost"
                 size="sm"
-                icon={<IconArrowUp size={18} />}
+                icon={<IconArrowUp size={20} />}
                 aria-label="Older match"
                 disabled={count === 0}
                 onClick={() => step(-1)}
-                className="phone:size-11"
               />
             </Tooltip>
             <Tooltip label="Newer match" shortcut={["⇧", "↵"]}>
               <Button
                 variant="ghost"
                 size="sm"
-                icon={<IconArrowDown size={18} />}
+                icon={<IconArrowDown size={20} />}
                 aria-label="Newer match"
                 disabled={count === 0}
                 onClick={() => step(1)}
-                className="phone:size-11"
               />
             </Tooltip>
             <Tooltip label="Close" shortcut={["Esc"]}>
               <Button
                 variant="ghost"
                 size="sm"
-                icon={<IconX size={18} />}
+                icon={<IconX size={20} />}
                 aria-label="Close find"
                 onClick={close}
-                className="phone:size-11"
               />
             </Tooltip>
           </div>

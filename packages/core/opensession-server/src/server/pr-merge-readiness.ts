@@ -39,6 +39,13 @@ export interface PrBranchRules {
   requiredApprovals: number;
   /** A ruleset requires the head to be up to date with the base. */
   strictUpToDate: boolean;
+  /**
+   * A ruleset restricts updates to the branch: only its bypass list may push
+   * or merge into it. The bot is usually outside that list, so GitHub reports
+   * every PR into the branch as BLOCKED to the bot while the people it lets
+   * through see the real state.
+   */
+  restrictsUpdates?: boolean;
 }
 
 /** Everything the verdict is computed from. */
@@ -67,6 +74,9 @@ export interface PrReadinessSource {
   reviewRequests: string[];
   /** Null when the rules endpoint was not readable with this token. */
   rules: PrBranchRules | null;
+  /** Unresolved review threads from trusted reviewers; null or absent when
+   * they could not be read. */
+  openReviewThreads?: number | null;
 }
 
 export type PrCheckOutcome = "passing" | "failing" | "pending" | "skipped";
@@ -124,6 +134,8 @@ export interface PrMergeVerdict {
     changesRequestedBy: string[];
     awaiting: string[];
     requiredApprovals: number;
+    /** Unresolved review threads from trusted reviewers; null when unread. */
+    openThreads: number | null;
   };
   rules: {
     /** False when the rulesets endpoint was not readable; the verdict then leans on mergeStateStatus. */
@@ -131,6 +143,8 @@ export interface PrMergeVerdict {
     requiredChecks: string[];
     requiredApprovals: number;
     strictUpToDate: boolean;
+    /** A ruleset limits who may update the base; see PrBranchRules. */
+    restrictsUpdates?: boolean;
   };
 }
 
@@ -251,6 +265,7 @@ export function assessPrMergeReadiness(src: PrReadinessSource): PrMergeVerdict {
     changesRequestedBy,
     awaiting: src.reviewRequests,
     requiredApprovals: rules.requiredApprovals,
+    openThreads: src.openReviewThreads ?? null,
   };
 
   const blockers: string[] = [];
@@ -291,17 +306,33 @@ export function assessPrMergeReadiness(src: PrReadinessSource): PrMergeVerdict {
       blockers.push(
         `it needs ${plural(rules.requiredApprovals, "approving review")} and has ${approvedBy.length}`,
       );
+    // GitHub does not block a merge on open threads unless a ruleset asks
+    // it to, but a reviewer's unanswered finding still means not ready.
+    if (review.openThreads)
+      blockers.push(
+        `${plural(review.openThreads, "review thread is", "review threads are")} still unresolved`,
+      );
     const mss = src.mergeStateStatus.toUpperCase();
     if (mss === "BEHIND")
       blockers.push(`the branch is behind ${base} and needs updating`);
-    else if (mss === "BLOCKED" && !blockers.length)
-      // Everything readable looks fine, yet GitHub says no: a rule this
-      // token cannot see (classic branch protection, code owners, a
-      // deployment gate). Say so rather than call it ready.
-      blockers.push(
-        "GitHub reports the merge is blocked by a branch rule that is not readable here",
-      );
+    else if (mss === "BLOCKED" && !blockers.length) {
+      // Everything readable looks fine, yet GitHub says no. Under an update
+      // restriction that refusal is the bot's own: a person on the bypass
+      // list can merge. Otherwise it is a rule this token cannot see (classic
+      // branch protection, code owners, a deployment gate), so say so rather
+      // than call it ready.
+      if (rules.restrictsUpdates)
+        warnings.push(
+          `a ruleset limits who can update ${base}, so only someone it allows can merge this`,
+        );
+      else
+        blockers.push(
+          "GitHub reports the merge is blocked by a branch rule that is not readable here",
+        );
+    }
 
+    if (src.openReviewThreads === null)
+      warnings.push("review threads could not be read");
     if (!src.rules)
       warnings.push(
         "branch rules could not be read, so the verdict leans on GitHub's merge state",
@@ -377,6 +408,7 @@ export function assessPrMergeReadiness(src: PrReadinessSource): PrMergeVerdict {
       requiredChecks: rules.requiredChecks,
       requiredApprovals: rules.requiredApprovals,
       strictUpToDate: rules.strictUpToDate,
+      restrictsUpdates: !!rules.restrictsUpdates,
     },
   };
 }
@@ -420,12 +452,17 @@ export function formatPrMergeVerdict(v: PrMergeVerdict): string {
         : "") +
       (v.review.awaiting.length
         ? ` · awaiting ${v.review.awaiting.join(", ")}`
+        : "") +
+      (v.review.openThreads
+        ? ` · ${plural(v.review.openThreads, "unresolved thread")}`
         : ""),
   );
   lines.push(
     v.rules.readable
       ? `Branch rules on ${v.pr.base}: ${
-          v.rules.requiredChecks.length || v.rules.requiredApprovals
+          v.rules.requiredChecks.length ||
+          v.rules.requiredApprovals ||
+          v.rules.restrictsUpdates
             ? [
                 v.rules.requiredChecks.length
                   ? `required checks ${v.rules.requiredChecks.join(", ")}`
@@ -434,6 +471,7 @@ export function formatPrMergeVerdict(v: PrMergeVerdict): string {
                   ? `${plural(v.rules.requiredApprovals, "approval")} required`
                   : "",
                 v.rules.strictUpToDate ? "must be up to date" : "",
+                v.rules.restrictsUpdates ? "updates restricted" : "",
               ]
                 .filter(Boolean)
                 .join(" · ")
@@ -464,7 +502,7 @@ async function gh(args: string[], credential: GithubCredential) {
 }
 
 /** Rulesets that apply to the base branch; null when the token cannot read them. */
-async function fetchBranchRules(
+export async function fetchBranchRules(
   ghRepo: string,
   branch: string,
   credential: GithubCredential,
@@ -498,10 +536,37 @@ async function fetchBranchRules(
       const n = Number(params.required_approving_review_count ?? 0);
       if (Number.isFinite(n) && n > result.requiredApprovals)
         result.requiredApprovals = n;
+    } else if (rule?.type === "update") {
+      result.restrictsUpdates = true;
     }
   }
   result.requiredChecks = [...new Set(result.requiredChecks)];
   return result;
+}
+
+/**
+ * Is a BLOCKED merge state only the bot's? GitHub computes mergeStateStatus
+ * for the token asking, and a ruleset that restricts updates to the base
+ * blocks the bot on every PR. When every rule the bot can read is met (each
+ * required check reported and passed, no review outstanding), the people the
+ * ruleset lets through can merge, and the merge itself runs as them.
+ */
+export function blockedOnlyForBot(input: {
+  rules: PrBranchRules | null;
+  checks: PrCheck[];
+  reviewDecision: string;
+  approvals: number;
+}): boolean {
+  const { rules } = input;
+  if (!rules?.restrictsUpdates) return false;
+  const decision = input.reviewDecision.toUpperCase();
+  if (decision === "REVIEW_REQUIRED" || decision === "CHANGES_REQUESTED")
+    return false;
+  if (rules.requiredApprovals > input.approvals) return false;
+  return rules.requiredChecks.every((required) => {
+    const check = input.checks.find((c) => checkMatches(c, required));
+    return !!check && checkOutcome(check) === "passing";
+  });
 }
 
 // GitHub computes `mergeable` lazily: after the base moves, every open PR

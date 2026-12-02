@@ -1,24 +1,30 @@
 import React, { useState } from "react";
 import { useOrganizationName } from "../hooks/useOrganizationIcon";
 import { APP_LOGO_STATUS } from "../lib/app-header-classes";
+import { appHeaderStyles } from "../ui/app-header-styles";
 import { BASE_PATH } from "../lib/base";
-import { SIDEBAR_RAIL_GAP } from "../lib/sidebar-classes";
+import { SidebarToolRow } from "./sidebar/SidebarRowButton";
 import { Button } from "../ui/button";
 import { Menu, MENU_ICON } from "../ui/menu";
 import { Modal } from "../ui/modal";
 import { toast } from "../ui/toast";
+import { Tooltip } from "../ui/tooltip";
 import { IconTile } from "./BrandTile";
 import { setupRequest } from "./setup-shared";
 import { GithubMemberDialog } from "./SetupTeam";
 import { DownloadAppsDialog } from "./DownloadAppsDialog";
+import { isTouchPrimary } from "../lib/platform";
+import { shortcutLabel } from "../lib/shortcuts";
+import { openShortcutSheet } from "../lib/shortcut-sheet";
 import {
   IconArrowDown,
+  IconKeyboard,
   IconChevronsUpDown,
   IconCopy,
   IconGear,
   IconPeople,
   IconPlus,
-  IconServer,
+  IconUserPlus,
 } from "./icons";
 import { OrganizationAppIcon } from "./OrganizationAppIcon";
 import {
@@ -28,6 +34,241 @@ import {
   type OrganizationAccount,
   type OrganizationList,
 } from "./OrganizationsDialog";
+import * as stylex from "@stylexjs/stylex";
+import { SELECTABLE } from "../ui/dialog-styles";
+import { sx, type Styles } from "../ui/sx";
+import {
+  color,
+  controlHeight,
+  corner,
+  media,
+  motion,
+  radius,
+  space,
+  text,
+  weight,
+} from "../ui/tokens.stylex";
+import { UsageLimitsMenuGroup } from "./shell/UsageLimits";
+import {
+  organizationRowMarker,
+  organizationSize,
+} from "../lib/integrations.stylex";
+
+const styles = stylex.create({
+  markBox: {
+    position: "relative",
+    display: "inline-flex",
+    flexShrink: 0,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  /** The picture's own box, which takes the notch the dot sits in. */
+  markNotch: {
+    display: "inline-flex",
+    width: "100%",
+    height: "100%",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  markBoxMinibar: {
+    width: organizationSize.minibarMark,
+    height: organizationSize.minibarMark,
+  },
+  markBoxTopbar: { width: controlHeight.xl, height: controlHeight.xl },
+  markFill: { width: "100%", height: "100%", objectFit: "cover" },
+  markFillMinibar: {
+    borderRadius: radius.md,
+    ["cornerShape"]: corner.squircle,
+  },
+  markFillTopbar: {
+    borderRadius: radius.control,
+    ["cornerShape"]: corner.squircle,
+  },
+  rowMarkBox: {
+    position: "relative",
+    display: "inline-flex",
+    width: organizationSize.rowMark,
+    height: organizationSize.rowMark,
+    flexShrink: 0,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  smallMark: {
+    width: controlHeight.xs,
+    height: controlHeight.xs,
+    borderRadius: radius.sm,
+    objectFit: "cover",
+    ["cornerShape"]: corner.squircle,
+  },
+  rowName: {
+    minWidth: 0,
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+    color: color.fg,
+  },
+  rowChevron: {
+    marginLeft: `calc(-1 * ${space.s4})`,
+    flexShrink: 0,
+    color: {
+      default: color.faint,
+      [stylex.when.ancestor(":hover", organizationRowMarker)]: {
+        default: null,
+        [media.hover]: color.dim,
+      },
+    },
+    transitionProperty:
+      "color, background-color, border-color, outline-color, text-decoration-color, fill, stroke",
+    transitionTimingFunction: motion.ease,
+    transitionDuration: motion.micro,
+  },
+  popup: { minWidth: organizationSize.menuMinWidth },
+  head: {
+    display: "flex",
+    alignItems: "center",
+    gap: space.s10,
+    paddingInline: space.s8,
+    paddingTop: space.s8,
+    paddingBottom: space.s10,
+  },
+  headMarkBox: {
+    position: "relative",
+    display: "inline-flex",
+    width: controlHeight.md,
+    height: controlHeight.md,
+    flexShrink: 0,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  headMark: {
+    width: controlHeight.md,
+    height: controlHeight.md,
+    borderRadius: radius.md,
+    objectFit: "cover",
+    ["cornerShape"]: corner.squircle,
+  },
+  headText: { minWidth: 0 },
+  headName: {
+    display: "block",
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+    // One rung above the rows (text.itemTitle) so the name still leads.
+    fontSize: text.body,
+    color: color.fg,
+  },
+  headStatus: {
+    display: "block",
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+    fontSize: text.label,
+    fontWeight: weight.regular,
+    color: color.faint,
+  },
+  invite: {
+    marginInline: space.s8,
+    marginBottom: space.s8,
+    width: "auto",
+    justifyContent: "center",
+    backgroundColor: {
+      default: color.hover,
+      ":is([data-highlighted])": color.pressed,
+    },
+    fontWeight: weight.medium,
+  },
+  groupHead: {
+    display: "flex",
+    alignItems: "center",
+    gap: space.s2,
+    paddingRight: space.s2,
+  },
+  /** The menu's group label without its bottom pad, so it centres beside
+   *  the two buttons. */
+  groupLabel: {
+    minWidth: 0,
+    flex: 1,
+    paddingBottom: 0,
+  },
+  /** A small icon button on the Organizations label: the row's box,
+   *  squared. */
+  orgAction: {
+    width: {
+      default: organizationSize.labelAction,
+      [media.phone]: controlHeight.touch,
+    },
+    flexShrink: 0,
+    justifyContent: "center",
+    paddingInline: 0,
+    color: { default: color.dim, ":is([data-highlighted])": color.fg },
+  },
+  accountMark: {
+    display: "flex",
+    width: controlHeight.xs,
+    height: controlHeight.xs,
+    flexShrink: 0,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  unread: {
+    borderRadius: radius.pill,
+    backgroundColor: color.accent,
+    paddingInline: space.s6,
+    fontSize: text.meta,
+    fontWeight: weight.strong,
+    color: color.onAccent,
+    fontVariantNumeric: "tabular-nums",
+  },
+  /** The tick in the quieter ink. */
+  check: { color: color.dim },
+  link: {
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+    borderRadius: radius.control,
+    backgroundColor: color.panel,
+    paddingInline: space.s12,
+    paddingBlock: space.s8,
+    fontSize: text.label,
+    color: color.dim,
+    ["cornerShape"]: corner.squircle,
+  },
+});
+
+/**
+ * The organization's picture with its connection dot. The dot sits in a notch
+ * cut out of the picture, so the surface behind it shows as the dot's ring.
+ */
+function OrganizationMark({
+  connected,
+  status,
+  box,
+  icon,
+}: {
+  connected: boolean;
+  /** Hover title for the dot; omit where the dot is decorative. */
+  status?: string;
+  box: Styles;
+  icon: Styles;
+}) {
+  return (
+    <span {...stylex.props(styles.markBox, box)}>
+      <span
+        {...stylex.props(styles.markNotch, appHeaderStyles.logoStatusCutout)}
+      >
+        <OrganizationAppIcon xstyle={icon} />
+      </span>
+      <span
+        className={APP_LOGO_STATUS}
+        style={{
+          backgroundColor: connected ? "var(--green)" : "var(--red)",
+        }}
+        title={status}
+        aria-hidden={status ? undefined : true}
+      />
+    </span>
+  );
+}
 
 /** Active organization identity and account switcher. */
 export function OrganizationSwitcher({
@@ -37,7 +278,8 @@ export function OrganizationSwitcher({
 }: {
   connected: boolean;
   onOpenSettings: (section?: "general" | "members") => void;
-  variant?: "sidebar" | "topbar";
+  /** `minibar` is the new layout's icon-only trigger at the foot of the rail. */
+  variant?: "sidebar" | "topbar" | "minibar";
 }) {
   const name = useOrganizationName();
   const bridge = organizationBridge();
@@ -51,6 +293,9 @@ export function OrganizationSwitcher({
   const [manageOpen, setManageOpen] = useState(false);
   const [inviteOpen, setInviteOpen] = useState(false);
   const [downloadOpen, setDownloadOpen] = useState(false);
+  // The ⌘/ sheet is for a keyboard; a touch screen has nothing to list.
+  const touch = isTouchPrimary;
+  const sheetChord = shortcutLabel("shortcuts-help");
   const [invitedLogin, setInvitedLogin] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const status = connected ? "Connected" : "Reconnecting…";
@@ -77,7 +322,6 @@ export function OrganizationSwitcher({
   }
 
   const subtitle = `${status}${memberCount === null ? "" : ` · ${memberCount} ${memberCount === 1 ? "member" : "members"}`}`;
-  const itemClass = "phone:min-h-11";
   const organizationUrl = `${window.location.origin}${BASE_PATH}/`;
 
   // A shell with `remove` gets the in-app dialog; older shells still open
@@ -105,109 +349,113 @@ export function OrganizationSwitcher({
     });
   }
 
+  // The organization's picture with its connection dot, as the minibar's
+  // tile (30px) or the phone top bar's (40px).
+  const orgMark = (
+    <OrganizationMark
+      connected={connected}
+      status={status}
+      box={variant === "minibar" ? styles.markBoxMinibar : styles.markBoxTopbar}
+      icon={[
+        styles.markFill,
+        variant === "minibar" ? styles.markFillMinibar : styles.markFillTopbar,
+      ]}
+    />
+  );
+
   return (
     <>
       <Menu.Root onOpenChange={(open) => open && loadMenu()}>
-        {variant === "topbar" ? (
+        {variant === "minibar" || variant === "topbar" ? (
           <Menu.Trigger
-            className="focus-ring relative flex size-11 shrink-0 items-center justify-center rounded-control bg-transparent p-0 text-fg transition-[background-color,scale] active:scale-[0.96] active:bg-hover motion-reduce:transform-none"
-            aria-label={`Open organization menu, current: ${name}`}
-          >
-            <span className="relative inline-flex size-10 items-center justify-center">
-              <OrganizationAppIcon className="size-10 rounded-control object-cover" />
-              <span
-                className={APP_LOGO_STATUS}
-                style={{
-                  background: connected ? "var(--green)" : "var(--red)",
-                }}
-                title={status}
+            render={
+              <Button
+                variant="ghost"
+                size={variant === "minibar" ? "xl" : "md"}
+                icon={orgMark}
+                aria-label={`Open organization menu, current: ${name}`}
               />
-            </span>
-          </Menu.Trigger>
+            }
+          />
         ) : (
           <Menu.Trigger
-            className={`group flex w-full items-center ${SIDEBAR_RAIL_GAP} rounded-row bg-transparent px-[calc(var(--sidebar-icon-left)-var(--sidebar-nav-x))] py-[var(--sidebar-tool-pad)] text-left text-body font-medium text-fg transition-[background-color,scale] hover:bg-hover active:scale-[0.96] phone:py-[13px] desktop:text-item-title motion-reduce:transform-none`}
+            render={
+              // The marker lets the chevron firm up with the row's hover.
+              <SidebarToolRow
+                className={stylex.props(organizationRowMarker).className}
+              />
+            }
             aria-label={`Open organization menu, current: ${name}`}
           >
-            <span className="relative inline-flex size-[22px] shrink-0 items-center justify-center">
-              <OrganizationAppIcon className="size-5 rounded-sm object-cover" />
-              <span
-                className={APP_LOGO_STATUS}
-                style={{
-                  background: connected ? "var(--green)" : "var(--red)",
-                }}
-                title={status}
-              />
-            </span>
-            <span className="min-w-0 truncate">{name}</span>
+            <OrganizationMark
+              connected={connected}
+              status={status}
+              box={styles.rowMarkBox}
+              icon={styles.smallMark}
+            />
+            <span {...stylex.props(styles.rowName)}>{name}</span>
             <IconChevronsUpDown
-              size={14}
-              className="-ml-1 shrink-0 text-faint transition-colors group-hover:text-dim"
+              size={20}
+              {...stylex.props(styles.rowChevron)}
               aria-hidden="true"
             />
           </Menu.Trigger>
         )}
 
         <Menu.Popup
-          side="bottom"
-          align="start"
+          side={variant === "minibar" ? "right" : "bottom"}
+          // At the foot of the rail the menu grows upward from the logo.
+          align={variant === "minibar" ? "end" : "start"}
           sideOffset={5}
-          className="w-[290px] max-w-[calc(100vw-16px)]"
+          xstyle={styles.popup}
         >
-          <div className="flex items-center gap-3 px-2 py-2">
-            <span className="relative inline-flex size-9 shrink-0 items-center justify-center">
-              <OrganizationAppIcon className="size-9 rounded-md object-cover" />
-              <span
-                className={APP_LOGO_STATUS}
-                style={{
-                  background: connected ? "var(--green)" : "var(--red)",
-                }}
-                aria-hidden="true"
-              />
-            </span>
-            <span className="min-w-0">
-              <span className="block truncate text-body font-semibold text-fg">
-                {name}
-              </span>
-              <span className="block truncate text-supporting text-faint">
-                {subtitle}
-              </span>
+          <div {...stylex.props(styles.head)}>
+            <OrganizationMark
+              connected={connected}
+              box={styles.headMarkBox}
+              icon={styles.headMark}
+            />
+            <span {...stylex.props(styles.headText)}>
+              <span {...stylex.props(styles.headName)}>{name}</span>
+              <span {...sx(styles.headStatus, SELECTABLE)}>{subtitle}</span>
             </span>
           </div>
-          <Menu.Separator />
-          <Menu.Item className={itemClass} onClick={() => onOpenSettings()}>
-            <IconGear size={19} className={MENU_ICON} />
-            <span className="min-w-0 flex-1 truncate">Settings</span>
+          {/* The one action this menu exists to offer besides switching, so
+              it is a plate rather than a row: a soft button under the name. */}
+          <Menu.Item xstyle={styles.invite} onClick={() => setInviteOpen(true)}>
+            <IconUserPlus size={20} className={MENU_ICON} />
+            Invite member
           </Menu.Item>
-          <Menu.Item
-            className={itemClass}
-            onClick={() => onOpenSettings("members")}
-          >
-            <IconPeople size={19} className={MENU_ICON} />
-            <span className="min-w-0 flex-1 truncate">Members</span>
-            {memberCount !== null && (
-              <span className="text-label tabular-nums text-faint">
-                {memberCount}
-              </span>
-            )}
-          </Menu.Item>
-          <Menu.Item
-            className={itemClass}
-            onClick={() => setDownloadOpen(true)}
-          >
-            <IconArrowDown size={19} className={MENU_ICON} />
-            <span className="min-w-0 flex-1 truncate">Download apps</span>
-          </Menu.Item>
-          <Menu.Item
-            className={`${itemClass} text-accent`}
-            onClick={() => setInviteOpen(true)}
-          >
-            <IconPlus size={19} className="text-accent" />
-            <span className="min-w-0 flex-1 truncate">Invite member</span>
-          </Menu.Item>
-          <Menu.Separator />
           <Menu.Group>
-            <Menu.GroupLabel>Organizations</Menu.GroupLabel>
+            {/* Adding and managing act on the list, so they sit on its
+                label as two small buttons rather than as rows of their own. */}
+            <div {...stylex.props(styles.groupHead)}>
+              <Menu.GroupLabel xstyle={styles.groupLabel}>
+                Organizations
+              </Menu.GroupLabel>
+              {bridge?.inlineAdd && bridge.add && (
+                <Tooltip label="Add organization">
+                  <Menu.Item
+                    aria-label="Add organization"
+                    xstyle={styles.orgAction}
+                    onClick={() => setAddOpen(true)}
+                  >
+                    <IconPlus size={20} />
+                  </Menu.Item>
+                </Tooltip>
+              )}
+              {canManage && (
+                <Tooltip label="Manage organizations">
+                  <Menu.Item
+                    aria-label="Manage organizations"
+                    xstyle={styles.orgAction}
+                    onClick={openManage}
+                  >
+                    <IconGear size={20} />
+                  </Menu.Item>
+                </Tooltip>
+              )}
+            </div>
             <Menu.RadioGroup value={activeId}>
               {accounts.map((account) => {
                 const active = account.id === activeId;
@@ -216,54 +464,60 @@ export function OrganizationSwitcher({
                     key={account.id}
                     value={account.id}
                     closeOnClick
-                    className={itemClass}
                     onClick={() => {
                       if (!active) bridge?.switch?.(account.id);
                     }}
                   >
-                    <span className="flex size-[22px] shrink-0 items-center justify-center">
+                    <span {...stylex.props(styles.accountMark)}>
                       {active ? (
-                        <OrganizationAppIcon className="size-[22px] rounded-sm object-cover" />
+                        <OrganizationAppIcon xstyle={styles.smallMark} />
                       ) : (
-                        <IconTile name={account.label} size={22} />
+                        <IconTile name={account.label} size={20} />
                       )}
                     </span>
-                    <span className="min-w-0 flex-1 truncate">
-                      {active ? name : account.label}
-                    </span>
+                    <Menu.Label>{active ? name : account.label}</Menu.Label>
                     {account.unread > 0 && (
-                      <span className="rounded-full bg-accent px-1.5 text-meta font-semibold tabular-nums text-on-accent">
+                      <span {...stylex.props(styles.unread)}>
                         {account.unread}
                       </span>
                     )}
                     {account.shortcut !== null && (
                       <Menu.Shortcut>⌘⇧{account.shortcut}</Menu.Shortcut>
                     )}
-                    <Menu.Check on={active} className="text-dim" />
+                    <Menu.Check on={active} xstyle={styles.check} />
                   </Menu.RadioItem>
                 );
               })}
             </Menu.RadioGroup>
-            {bridge?.inlineAdd && bridge.add && (
-              <Menu.Item
-                className={`${itemClass} text-accent`}
-                onClick={() => setAddOpen(true)}
-              >
-                <IconPlus size={19} className="text-accent" />
-                <span className="min-w-0 flex-1 truncate">
-                  Add organization
-                </span>
-              </Menu.Item>
-            )}
-            {canManage && (
-              <Menu.Item className={itemClass} onClick={openManage}>
-                <IconServer size={19} className={MENU_ICON} />
-                <span className="min-w-0 flex-1 truncate">
-                  Manage organizations
-                </span>
-              </Menu.Item>
-            )}
           </Menu.Group>
+          <Menu.Separator />
+          {/* The minibar has a usage ring of its own; without one (phones),
+              the limits sit here, above the organization's rows. */}
+          {variant !== "minibar" && (
+            <>
+              <UsageLimitsMenuGroup />
+              <Menu.Separator />
+            </>
+          )}
+          <Menu.Item onClick={() => onOpenSettings("members")}>
+            <IconPeople size={20} className={MENU_ICON} />
+            <Menu.Label>Members</Menu.Label>
+          </Menu.Item>
+          <Menu.Item onClick={() => setDownloadOpen(true)}>
+            <IconArrowDown size={20} className={MENU_ICON} />
+            <Menu.Label>Download apps</Menu.Label>
+          </Menu.Item>
+          {!touch && (
+            <Menu.Item onClick={openShortcutSheet}>
+              <IconKeyboard size={20} className={MENU_ICON} />
+              <Menu.Label>Keyboard shortcuts</Menu.Label>
+              {sheetChord && <Menu.Shortcut>{sheetChord}</Menu.Shortcut>}
+            </Menu.Item>
+          )}
+          <Menu.Item onClick={() => onOpenSettings()}>
+            <IconGear size={20} className={MENU_ICON} />
+            <Menu.Label>Settings</Menu.Label>
+          </Menu.Item>
         </Menu.Popup>
       </Menu.Root>
       <DownloadAppsDialog open={downloadOpen} onOpenChange={setDownloadOpen} />
@@ -303,16 +557,14 @@ export function OrganizationSwitcher({
             title="Member added"
             description={`@${invitedLogin || "member"} can now sign in to ${name} with GitHub.`}
           />
-          <div className="truncate rounded-control bg-panel px-3 py-2 text-control-label text-dim">
-            {organizationUrl}
-          </div>
+          <div {...stylex.props(styles.link)}>{organizationUrl}</div>
           <Modal.Footer>
             <Button variant="ghost" onClick={() => setInvitedLogin(null)}>
               Done
             </Button>
             <Button
               variant="primary"
-              icon={<IconCopy size={18} />}
+              icon={<IconCopy size={20} />}
               onClick={() => void copyOrganizationLink()}
             >
               {copied ? "Copied" : "Copy invite link"}

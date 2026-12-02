@@ -1,6 +1,9 @@
 import { type MouseEvent, useState } from "react";
-import { Menu, MENU_ICON } from "../ui/menu";
+import * as stylex from "@stylexjs/stylex";
+import { Menu, MENU_ICON, MenuLabel } from "../ui/menu";
+import { color } from "../ui/tokens.stylex";
 import { useCopy } from "../ui/copy";
+import { linksInBrowserTab } from "../lib/links-in-browser-tab";
 import { IconArrowUpRight, IconCheck, IconCopy, IconGlobe } from "./icons";
 
 /**
@@ -32,7 +35,8 @@ interface OpenLinkMenu {
 
 /**
  * Right-clicking a web link in a transcript offers to open it in the
- * workspace's Browser tab. Shift-right-click keeps the browser's own menu.
+ * workspace's Browser tab. Shift-right-click keeps the browser's own menu,
+ * and so does every right-click with "Open links in the Browser tab" off.
  */
 export function useLinkContextMenu(openBrowser: (url: string) => void) {
   const [menu, setMenu] = useState<OpenLinkMenu | null>(null);
@@ -40,6 +44,7 @@ export function useLinkContextMenu(openBrowser: (url: string) => void) {
 
   function onContextMenu(event: MouseEvent) {
     if (event.shiftKey || event.defaultPrevented) return;
+    if (!linksInBrowserTab()) return;
     const url = webLink(anchorHref(event.target), window.location.origin);
     if (!url) return;
     event.preventDefault();
@@ -72,28 +77,21 @@ export function useLinkContextMenu(openBrowser: (url: string) => void) {
           <>
             <Menu.Item onClick={() => openBrowser(menu.url)}>
               <IconGlobe size={20} className={MENU_ICON} />
-              <span className="grow">Open in Browser tab</span>
+              <MenuLabel>Open in Browser tab</MenuLabel>
             </Menu.Item>
             <Menu.Item
-              render={
-                <a
-                  href={menu.url}
-                  target="_blank"
-                  rel="noopener"
-                  className="no-underline"
-                />
-              }
+              render={<a href={menu.url} target="_blank" rel="noopener" />}
             >
               <IconArrowUpRight size={20} className={MENU_ICON} />
-              <span className="grow">Open in new tab</span>
+              <MenuLabel>Open in new tab</MenuLabel>
             </Menu.Item>
             <Menu.Item closeOnClick={false} onClick={() => copy(menu.url)}>
               {copied ? (
-                <IconCheck size={20} className="text-green" />
+                <IconCheck size={20} {...stylex.props(styles.copied)} />
               ) : (
                 <IconCopy size={20} className={MENU_ICON} />
               )}
-              <span className="grow">{copied ? "Copied" : "Copy link"}</span>
+              <MenuLabel>{copied ? "Copied" : "Copy link"}</MenuLabel>
             </Menu.Item>
           </>
         ) : null}
@@ -103,3 +101,7 @@ export function useLinkContextMenu(openBrowser: (url: string) => void) {
 
   return { onContextMenu, element };
 }
+
+const styles = stylex.create({
+  copied: { color: color.green },
+});

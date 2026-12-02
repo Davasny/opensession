@@ -2,8 +2,20 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { z } from "zod";
 import type { WSServerMessage } from "../lib/types";
 import { PRODUCT_NAME } from "../lib/brand";
+import * as stylex from "@stylexjs/stylex";
 import { dismissToast, toast } from "../ui/toast";
+import { Modal } from "../ui/modal";
+import { Spinner } from "../ui/spinner";
+import { dialogText } from "../ui/dialog-styles";
+import { color, space, text } from "../ui/tokens.stylex";
+import { IconCheck } from "./icons";
 import { fetchHealthStatus, type HealthStatus } from "../lib/health";
+import { useIsPhone } from "../hooks/useIsPhone";
+import {
+  connectionStatusLabel,
+  setConnectionStatus,
+  type ConnectionStatus,
+} from "../lib/connection-status";
 import { CONNECTION_PRESENTATION_GRACE_MS } from "../lib/connection-presentation";
 import {
   bootTransition,
@@ -19,6 +31,20 @@ const ESCALATE_AFTER_MS = 22_000;
 // call it done even without bootId evidence (a null pre-restart bootId used
 // to wedge the old overlay on screen until a manual refresh).
 const EXPLICIT_SETTLE_MS = 20_000;
+
+const styles = stylex.create({
+  content: { alignItems: "center", textAlign: "center" },
+  done: { color: color.green },
+  copy: { display: "flex", flexDirection: "column", gap: space.s6 },
+  cause: {
+    maxWidth: "100%",
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+    fontSize: text.label,
+    color: color.faint,
+  },
+});
 
 interface Props {
   connected: boolean;
@@ -47,6 +73,7 @@ interface Props {
  *    answers again — that page state is suspect anyway.
  */
 export function RestartOverlay({ connected, addHandler }: Props) {
+  const isPhone = useIsPhone();
   const [phase, setPhase] = useState<RestartPhase>("ok");
   const [backOnline, setBackOnline] = useState(false);
   // Who likely caused the restart: `by` on server_restarting, or `restartBy`
@@ -243,56 +270,60 @@ export function RestartOverlay({ connected, addHandler }: Props) {
     };
   }, [phase]);
 
-  // Connection recovery uses the regular toast lane above the composer. Unlike
-  // a receipt, this status has no expiry line and stays until recovery settles.
+  // On desktop the minibar shows connection recovery in the slot above your
+  // account (components/shell/Minibar.tsx). On phones it is a toast.
+  // Unlike a receipt, it has no expiry line and stays until recovery settles.
+  const inMinibar = !isPhone;
   useEffect(() => {
     if (phase !== "reconnecting" && phase !== "restarting") return;
-    const restarting = phase === "restarting" || explicit.current;
-    const id = toast(
-      restarting
-        ? `Restarting${restartBy ? ` · ${restartBy}` : ""}`
-        : "Connection lost · Retrying",
-      { ongoing: true },
-    );
+    const status: NonNullable<ConnectionStatus> =
+      phase === "restarting" || explicit.current
+        ? { kind: "restarting", by: restartBy }
+        : { kind: "reconnecting" };
+    setConnectionStatus(status);
+    if (inMinibar) return () => setConnectionStatus(null);
+    const id = toast(connectionStatusLabel(status), { ongoing: true });
     statusToast.current = id;
     return () => {
+      setConnectionStatus(null);
       dismissToast(id);
       if (statusToast.current === id) statusToast.current = null;
     };
-  }, [phase, restartBy]);
+  }, [phase, restartBy, inMinibar]);
 
   if (phase !== "crashed") return null;
 
+  // An alert nobody can dismiss: the page reloads itself once the server
+  // answers, so there is nothing to choose and no way out to offer.
   return (
-    <div
-      className="fixed inset-0 z-[10000] flex items-center justify-center bg-black/82 p-6 backdrop-blur-[4px]"
-      role="alertdialog"
-      aria-live="assertive"
-    >
-      <div className="flex max-w-[340px] flex-col items-center gap-3.5 rounded-lg border border-line bg-panel px-[26px] py-7 text-center">
-        <div
-          className={`size-[30px] rounded-full border-2 ${
-            backOnline
-              ? "border-green border-t-green"
-              : "animate-[spin_0.8s_linear_infinite] border-line-strong border-t-accent"
-          }`}
-        />
-        {/* Deliberately not "is restarting": that's the calm pill's copy, and
-            this state is the one that reloads your page. */}
-        <div className="text-item-title font-semibold text-fg">
-          {backOnline ? "Back online" : `${PRODUCT_NAME} isn't responding`}
-        </div>
-        <div className="text-label leading-[1.5] text-dim">
-          {backOnline
-            ? "Refreshing…"
-            : "The page will refresh automatically once the server is back."}
-        </div>
-        {!backOnline && restartBy && (
-          <div className="mt-1.5 max-w-full truncate text-label font-medium leading-[1.4] text-dim opacity-80">
-            Triggered by {restartBy}
-          </div>
+    <Modal.Root open disablePointerDismissal onOpenChange={() => {}}>
+      <Modal.Content
+        role="alertdialog"
+        aria-live="assertive"
+        width="sm"
+        {...stylex.props(styles.content)}
+      >
+        {backOnline ? (
+          <IconCheck size={24} {...stylex.props(styles.done)} />
+        ) : (
+          <Spinner size="lg" />
         )}
-      </div>
-    </div>
+        <div {...stylex.props(styles.copy)}>
+          {/* Deliberately not "is restarting": that's the calm pill's copy,
+              and this state is the one that reloads your page. */}
+          <Modal.Title {...stylex.props(dialogText.title)}>
+            {backOnline ? "Back online" : `${PRODUCT_NAME} isn't responding`}
+          </Modal.Title>
+          <Modal.Description>
+            {backOnline
+              ? "Refreshing…"
+              : "The page will refresh automatically once the server is back."}
+          </Modal.Description>
+          {!backOnline && restartBy && (
+            <div {...stylex.props(styles.cause)}>Triggered by {restartBy}</div>
+          )}
+        </div>
+      </Modal.Content>
+    </Modal.Root>
   );
 }

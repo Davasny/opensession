@@ -1,6 +1,18 @@
 import * as React from "react";
+import * as stylex from "@stylexjs/stylex";
 import { Modal } from "./modal";
 import { Button } from "./button";
+import { dialogText, SELECTABLE } from "./dialog-styles";
+import { sx } from "./sx";
+import { media, space } from "./tokens.stylex";
+
+const styles = stylex.create({
+  // 6px between title and consequence, the same step Modal.Header holds, so
+  // an alert and a full dialog open on one rhythm.
+  text: { display: "flex", flexDirection: "column", gap: space.s6 },
+  // The two buttons split the row on a phone.
+  action: { flex: { default: null, [media.phone]: "1" } },
+});
 
 /**
  * The app's confirmation alert: a title, an optional one-sentence
@@ -43,6 +55,9 @@ export type ConfirmRequest = {
   /** Solid red confirm, and focus parked on Cancel. */
   destructive?: boolean;
   onConfirm: () => void;
+  /** A milder third answer between Cancel and the confirm ("Hide" beside
+   *  "Hide and stop"), as a soft button. Rare: most alerts ask one question. */
+  alternative?: { label: string; onClick: () => void };
 };
 
 export function ConfirmDialog({
@@ -64,25 +79,18 @@ export function ConfirmDialog({
     cancelLabel = "Cancel",
     destructive,
     onConfirm,
+    alternative,
   } = request;
   return (
     <Modal.Root open={open} onOpenChange={onOpenChange}>
       <Modal.Content
         role="alertdialog"
-        widthClassName="max-w-[25rem]"
+        width="sm"
         initialFocus={destructive ? cancelRef : confirmRef}
       >
-        {/* 6px between title and consequence, the same step Modal.Header
-				    holds, so an alert and a full dialog open on one rhythm. */}
-        <div className="flex flex-col gap-1.5">
-          <Modal.Title className="m-0 text-balance text-dialog-title font-semibold leading-tight tracking-[-0.01em] text-fg">
-            {title}
-          </Modal.Title>
-          {description && (
-            <Modal.Description className="m-0 text-pretty text-supporting font-normal leading-relaxed text-dim">
-              {description}
-            </Modal.Description>
-          )}
+        <div {...stylex.props(styles.text)}>
+          <Modal.Title {...stylex.props(dialogText.title)}>{title}</Modal.Title>
+          {description && <Modal.Description>{description}</Modal.Description>}
         </div>
         <Modal.Footer>
           <Button
@@ -90,17 +98,31 @@ export function ConfirmDialog({
             type="button"
             size="lg"
             variant="soft"
-            className="phone:min-h-11 phone:flex-1"
+            xstyle={styles.action}
             onClick={() => onOpenChange(false)}
           >
             {cancelLabel}
           </Button>
+          {alternative && (
+            <Button
+              type="button"
+              size="lg"
+              variant="soft"
+              xstyle={styles.action}
+              onClick={() => {
+                onOpenChange(false);
+                alternative.onClick();
+              }}
+            >
+              {alternative.label}
+            </Button>
+          )}
           <Button
             ref={confirmRef}
             type="button"
             size="lg"
             variant={destructive ? "danger-strong" : "primary"}
-            className="phone:min-h-11 phone:flex-1"
+            xstyle={styles.action}
             onClick={() => {
               onOpenChange(false);
               onConfirm();

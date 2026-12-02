@@ -1,14 +1,13 @@
 import * as React from "react";
+import { ControlScaleReset } from "./control-scale-scope";
 import { Combobox as BaseCombobox } from "@base-ui/react/combobox";
 import { IconCheck, IconChevronDown, IconSearch } from "../components/icons";
+import * as stylex from "@stylexjs/stylex";
 import { cn } from "./cn";
-import {
-  FLOATING_OVERLAY_LAYER,
-  POPUP_HOOK,
-  popupItemClasses,
-  popupScrollClasses,
-  popupSurfaceClasses,
-} from "./popup-classes";
+import { field } from "./field-styles";
+import { POPUP_HOOK } from "./popup-classes";
+import { popup } from "./popup-styles";
+import { sx, type Styles } from "./sx";
 import { selectTriggerClasses } from "./select-classes";
 import { restoreSelectFocusAfterClose } from "./select-focus";
 
@@ -95,6 +94,9 @@ type TriggerProps = Omit<
   "className"
 > & {
   className?: string;
+  /** StyleX merged last in the primitive's own stylex.props call, so it wins
+   *  by argument order. Never pass StyleX through `className`. */
+  xstyle?: Styles;
   size?: Size;
   /** Shown when nothing is selected. */
   placeholder?: React.ReactNode;
@@ -102,6 +104,7 @@ type TriggerProps = Omit<
 
 function Trigger({
   className,
+  xstyle,
   size = "md",
   placeholder,
   children,
@@ -110,15 +113,12 @@ function Trigger({
   return (
     <BaseCombobox.Trigger
       {...props}
-      className={selectTriggerClasses(size, false, className)}
+      className={selectTriggerClasses(size, false, className, xstyle)}
     >
-      <span className="col-start-1 row-start-1 truncate">
+      <span {...stylex.props(field.triggerLabel)}>
         {children ?? <BaseCombobox.Value placeholder={placeholder} />}
       </span>
-      <IconChevronDown
-        size={16}
-        className="col-start-2 row-start-1 shrink-0 text-faint"
-      />
+      <IconChevronDown size={20} {...stylex.props(field.triggerChevron)} />
     </BaseCombobox.Trigger>
   );
 }
@@ -148,45 +148,45 @@ function Popup({
 }) {
   const restoreFocusRef = React.useContext(ComboboxFocusContext);
   return (
-    <BaseCombobox.Portal>
-      <BaseCombobox.Positioner
-        side={side}
-        align={align}
-        sideOffset={sideOffset}
-        collisionPadding={8}
-        className={cn(FLOATING_OVERLAY_LAYER, "outline-none")}
-      >
-        <BaseCombobox.Popup
-          finalFocus={() => restoreFocusRef?.current ?? true}
-          className={cn(
-            POPUP_HOOK,
-            popupSurfaceClasses,
+    <ControlScaleReset>
+      <BaseCombobox.Portal>
+        <BaseCombobox.Positioner
+          side={side}
+          align={align}
+          sideOffset={sideOffset}
+          collisionPadding={8}
+          {...stylex.props(popup.positioner)}
+        >
+          <BaseCombobox.Popup
+            finalFocus={() => restoreFocusRef?.current ?? true}
             // Wider than the trigger it opens from: a search field needs room
             // for a query, and the rows it narrows to are longer than the
             // truncated value the trigger shows.
-            "flex min-w-[max(var(--anchor-width),16rem)] flex-col",
-            className,
-          )}
-        >
-          {/* A row, not a field: the popup surface is the well here, so the
+            {...sx(
+              [popup.surface, popup.searchSurface],
+              cn(POPUP_HOOK, className),
+            )}
+          >
+            {/* A row, not a field: the popup surface is the well here, so the
 					    search sits on it with a divider rather than in a second box. */}
-          <div className="flex shrink-0 items-center gap-2 border-b border-line px-3 py-2 phone:min-h-11">
-            <IconSearch size={16} className="shrink-0 text-faint" />
-            <BaseCombobox.Input
-              aria-label={searchLabel}
-              placeholder={searchPlaceholder}
-              className="min-w-0 flex-1 border-0 bg-transparent p-0 text-control-label text-fg outline-none placeholder:text-faint phone:text-input-phone"
-            />
-          </div>
-          <BaseCombobox.Empty className="px-3 py-2.5 text-control-label text-dim empty:hidden">
-            {emptyText}
-          </BaseCombobox.Empty>
-          <BaseCombobox.List className={popupScrollClasses}>
-            {children}
-          </BaseCombobox.List>
-        </BaseCombobox.Popup>
-      </BaseCombobox.Positioner>
-    </BaseCombobox.Portal>
+            <div {...stylex.props(popup.searchRow)}>
+              <IconSearch size={20} {...stylex.props(popup.searchIcon)} />
+              <BaseCombobox.Input
+                aria-label={searchLabel}
+                placeholder={searchPlaceholder}
+                {...stylex.props(popup.searchInput)}
+              />
+            </div>
+            <BaseCombobox.Empty {...stylex.props(popup.empty)}>
+              {emptyText}
+            </BaseCombobox.Empty>
+            <BaseCombobox.List {...stylex.props(popup.scroll)}>
+              {children}
+            </BaseCombobox.List>
+          </BaseCombobox.Popup>
+        </BaseCombobox.Positioner>
+      </BaseCombobox.Portal>
+    </ControlScaleReset>
   );
 }
 
@@ -201,19 +201,14 @@ function Item({ className, children, ...props }: ItemProps) {
   return (
     <BaseCombobox.Item
       {...props}
-      className={cn(
-        popupItemClasses,
-        // A finger's row on a phone; the desktop row stays the menu's.
-        "justify-between gap-3 phone:min-h-11 data-[disabled]:cursor-default data-[disabled]:opacity-40",
-        className,
-      )}
+      {...sx([popup.item, popup.selectItem], className)}
     >
-      <span className="min-w-0 truncate">{children}</span>
+      <span {...stylex.props(popup.truncate)}>{children}</span>
       {/* The tick's column is reserved on every row, as in `ui/select`, so
 			    the picked row is not wider than the rest. */}
-      <span className="flex size-[17px] shrink-0 items-center justify-center text-accent">
+      <span {...stylex.props(popup.tickSlot)}>
         <BaseCombobox.ItemIndicator>
-          <IconCheck size={17} />
+          <IconCheck size={20} />
         </BaseCombobox.ItemIndicator>
       </span>
     </BaseCombobox.Item>
@@ -223,6 +218,9 @@ function Item({ className, children, ...props }: ItemProps) {
 export const Combobox = {
   Root,
   Trigger,
+  /** The bare trigger, for a control that is not a field: pass the
+   *  `Button` (a filter chip, say) as `render`, as with `Menu.Trigger`. */
+  ButtonTrigger: BaseCombobox.Trigger,
   Value: BaseCombobox.Value,
   Popup,
   Item,
@@ -242,8 +240,10 @@ export function SearchSelect<T extends string>({
   emptyText,
   disabled,
   className,
+  xstyle,
   size,
   align = "end",
+  autoHighlight,
 }: {
   value: T;
   options: ComboboxOption<T>[];
@@ -256,8 +256,13 @@ export function SearchSelect<T extends string>({
   emptyText?: React.ReactNode;
   disabled?: boolean;
   className?: string;
+  /** StyleX merged last in the primitive's own stylex.props call, so it wins
+   *  by argument order. Never pass StyleX through `className`. */
+  xstyle?: Styles;
   size?: Size;
   align?: React.ComponentProps<typeof Popup>["align"];
+  /** Highlight the first match while searching, so Enter picks it. */
+  autoHighlight?: boolean;
 }) {
   const selected = options.find((option) => option.value === value) ?? null;
   return (
@@ -265,6 +270,7 @@ export function SearchSelect<T extends string>({
       items={options}
       value={selected}
       disabled={disabled}
+      autoHighlight={autoHighlight}
       isItemEqualToValue={(item, current) => item.value === current.value}
       onValueChange={(next) => {
         if (next) onChange(next.value);
@@ -273,6 +279,7 @@ export function SearchSelect<T extends string>({
       <Combobox.Trigger
         aria-label={label}
         className={className}
+        xstyle={xstyle}
         size={size}
         placeholder={placeholder}
       />

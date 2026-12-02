@@ -22,17 +22,18 @@ test("focused phone Review replaces the title chrome and the workspace tabs", ()
   expect(condition).toContain(
     'route.view === "pr" && route.branch !== undefined',
   );
-  expect(app).toContain('focusedPhoneReview && "phone:hidden"');
+  expect(app).toContain("focusedPhoneReview && shell.topbarPhoneHidden");
   expect(condition).toContain("routeWorkspace.branch || reviewFocusPr?.branch");
   expect(app).toContain("{!focusedPhoneReview && (");
   // The review header's back button replaces the strip, like GitHub's app.
   expect(app).toContain(
-    "const tabStripShown = tabStripVisible && !focusedPhoneReview;",
+    "const tabStripShown = !focusedPhoneReview && tabStripVisible;",
   );
-  expect(app).toContain("!activeTabSplit && tabStripShown && (");
+  // The shared bar is handed to the pane's top row; a split draws one bar per
+  // column instead, which renderTabBar(null) answers with nothing.
+  expect(app).toContain("strip={tabStripShown && renderTabBar(null)}");
   expect(app).toContain("tabStripVisible: tabStripShown,");
   expect(app).toContain("tabStripVisible={tabStripShown}");
-  expect(app).toContain("{renderTabBar(null)}");
   expect(app).toContain("{renderTabBar(side)}");
   expect(app).not.toContain("{!focusedPhoneReview && renderTabBar(side)}");
   expect(app).toContain("onBack={() => setActiveViewTab(null)}");
@@ -42,8 +43,10 @@ test("both Review hosts supply a visible workspace exit and preserve safe-area c
   for (const source of [workspace, session]) {
     expect(source).toContain("phoneNavigation={");
     expect(source).toContain("<PhoneTopBarAction");
+    // The StyleX hosts that pad only the status bar: the session's shared
+    // class, or the workspace pane's own style.
     expect(source).toMatch(
-      /isPhone &&\s*!tabStripVisible &&\s*"phone:pt-\[env\(safe-area-inset-top,0px\)\]"/,
+      /isPhone &&\s*!tabStripVisible\s*(?:&&\s*styles\.viewMainNoStrip|\?\s*VIEWER_REVIEW_MAIN_SAFE_TOP)/,
     );
   }
   expect(workspace).toContain('aria-label="Back to workspace"');
@@ -64,7 +67,7 @@ test("direct PR preview retains a phone back action and safe-area inset", async 
   expect(preview).toContain("phoneNavigation={");
   expect(preview).toContain("onClick={onBack}");
   expect(preview).toContain('aria-label="Back"');
-  expect(preview).toContain("phone:pt-[env(safe-area-inset-top,0px)]");
+  expect(preview).toContain("[media.phone]: geometry.headerSafeTop");
 });
 
 test("PR route adapter keeps unresolved links outside the review canvas", async () => {

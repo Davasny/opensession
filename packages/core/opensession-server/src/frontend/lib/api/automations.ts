@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { getCurrentUser } from "../../components/UserPicker";
+import { getDictationVocabulary } from "../dictation-vocabulary";
 import { ApiError, BASE, request } from "./request";
 import type { AutomationLinearConnection } from "../automation-linear-connection";
 import {
@@ -23,7 +25,7 @@ export interface ModelOption {
   accountProvider?: "claude" | "codex" | "xai";
   /** This model has subscription-backend priority-tier variants configured. */
   fastModeSupported?: boolean;
-  /** GPT-6 Astra: the ChatGPT backend also serves the ultrafast tier. */
+  /** GPT-6.2 Astra and Sol: the ChatGPT backend also serves the ultrafast tier. */
   ultrafastSupported?: boolean;
 }
 
@@ -63,8 +65,13 @@ export async function suggestBranch(prompt: string): Promise<string | null> {
 
 /** Voice dictation: send a recorded clip (raw body), get the transcript back.
  * Bypasses `request` — the body is audio bytes, not JSON. */
-export async function transcribeClip(audio: Blob): Promise<string> {
-  const res = await fetch(`${BASE}/transcribe`, {
+export async function transcribeClip(
+  audio: Blob,
+  opts?: { vocabulary?: string },
+): Promise<string> {
+  const prompt = (opts?.vocabulary ?? getDictationVocabulary()).trim();
+  const query = prompt ? `?prompt=${encodeURIComponent(prompt)}` : "";
+  const res = await fetch(`${BASE}/transcribe${query}`, {
     method: "POST",
     headers: { "Content-Type": audio.type || "audio/webm" },
     body: audio,
@@ -79,8 +86,22 @@ export async function transcribeClip(audio: Blob): Promise<string> {
   return data?.text ?? "";
 }
 
-export async function fetchModels(): Promise<ModelCatalog> {
-  return request<ModelCatalog>("/models", {
+/** `/models` scoped to the current user, for every read of the catalog.
+ *  `automations` asks for what a scheduled automation turn can run instead:
+ *  the Automations account group and shared accounts. */
+export function modelCatalogPath(context?: "automations"): string {
+  return context === "automations"
+    ? "/models?for=automations"
+    : `/models?user=${encodeURIComponent(getCurrentUser())}`;
+}
+
+/** The model catalog for the current user: Claude capacity follows account
+ *  owners, so a personal account's models appear only for its owner. With
+ *  web sign-in the server uses the verified identity instead. */
+export async function fetchModels(
+  context?: "automations",
+): Promise<ModelCatalog> {
+  return request<ModelCatalog>(modelCatalogPath(context), {
     label: "Failed to fetch models",
   });
 }

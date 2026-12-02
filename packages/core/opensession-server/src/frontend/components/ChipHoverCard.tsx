@@ -1,3 +1,7 @@
+import * as stylex from "@stylexjs/stylex";
+import { color, font, text, weight } from "../ui/tokens.stylex";
+import { chipCard } from "../lib/workspace.stylex";
+import { card } from "../ui/hover-card";
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   fetchRecentPrs,
@@ -28,7 +32,7 @@ import {
 import type { CommitDetails } from "../lib/api";
 import { setKnownRepoPrStates } from "../lib/markdown";
 import { prStatusDisplay } from "../lib/pr-status";
-import { PR_STATE_TEXT } from "../lib/pr-tone-classes";
+import { prStateText } from "../lib/workspace-summary-classes";
 import { providerFromUrl } from "../lib/provider";
 import { repoLabel } from "../lib/repo-label";
 import { compactNum, prettyReview } from "../lib/sidebar-hover";
@@ -382,38 +386,37 @@ function CommitChipCardBody({ commit }: { commit: CommitDetails }) {
 
   return (
     <>
-      <div className="flex min-w-0 items-center gap-[7px]">
-        <span className="min-w-0 flex-1 truncate text-meta text-dim">
-          <span className="text-green">+{compactNum(commit.additions)}</span>{" "}
-          <span className="text-red">-{compactNum(commit.deletions)}</span>
+      <div {...stylex.props(card.head)}>
+        <span {...stylex.props(styles.diffStat)}>
+          <span {...stylex.props(styles.added)}>
+            +{compactNum(commit.additions)}
+          </span>{" "}
+          <span {...stylex.props(styles.removed)}>
+            -{compactNum(commit.deletions)}
+          </span>
           {commit.filesChanged > 0 && (
-            <span className="text-faint">
+            <span {...stylex.props(styles.files)}>
               {" "}
               · {commit.filesChanged}{" "}
               {commit.filesChanged === 1 ? "file" : "files"}
             </span>
           )}
         </span>
-        <span className="flex shrink-0 items-center">
-          <IconGitCommit className="text-dim" size={20} />
+        <span {...stylex.props(styles.glyph)}>
+          <IconGitCommit {...stylex.props(styles.commitGlyph)} size={20} />
         </span>
       </div>
 
-      <div className="mt-[5px] text-label font-semibold leading-[1.3]">
-        {commit.title}
-      </div>
+      <div {...stylex.props(card.title, card.afterHead)}>{commit.title}</div>
 
-      {lede && (
-        <div className="mt-[3px] line-clamp-3 text-supporting leading-[1.4] text-dim">
-          {lede}
-        </div>
-      )}
+      {lede && <div {...stylex.props(card.line, card.clamp3)}>{lede}</div>}
 
       {/* Whether it shipped, in the same slot the PR card puts its state. */}
       <div
-        className={`mt-[3px] text-meta font-medium ${
-          commit.onDefaultBranch ? "text-green" : "text-faint"
-        }`}
+        {...stylex.props(
+          card.status,
+          commit.onDefaultBranch ? styles.shipped : styles.unshipped,
+        )}
       >
         {commit.onDefaultBranch
           ? `On ${commit.defaultBranch}`
@@ -428,7 +431,7 @@ function CommitChipCardBody({ commit }: { commit: CommitDetails }) {
       >
         {commit.url && (
           <CardLink href={commit.url} title="Open on GitHub">
-            <span className="font-mono text-[0.95em]">{commit.shortSha}</span>
+            <span {...stylex.props(styles.sha)}>{commit.shortSha}</span>
           </CardLink>
         )}
       </CardFooter>
@@ -462,34 +465,34 @@ function PrChipCardBody({ pr }: { pr: ChipPr }) {
     <>
       {/* What changed, if we know it, and the branch it changed on when we
 			    don't, which is the head the sidebar's PR and session cards carry. */}
-      <div className="flex min-w-0 items-center gap-[7px]">
-        <span className="min-w-0 flex-1 truncate text-meta text-dim">
+      <div {...stylex.props(card.head)}>
+        <span {...stylex.props(styles.diffStat)}>
           {pr.additions != null && pr.deletions != null ? (
             <>
-              <span className="text-green">+{compactNum(pr.additions)}</span>{" "}
-              <span className="text-red">-{compactNum(pr.deletions)}</span>
+              <span {...stylex.props(styles.added)}>
+                +{compactNum(pr.additions)}
+              </span>{" "}
+              <span {...stylex.props(styles.removed)}>
+                -{compactNum(pr.deletions)}
+              </span>
             </>
           ) : (
             pr.branch
           )}
         </span>
-        {pr.isDraft && (
-          <span className="shrink-0 text-meta text-faint">draft</span>
-        )}
-        <span className="flex shrink-0 items-center">
+        {pr.isDraft && <span {...stylex.props(styles.draft)}>draft</span>}
+        <span {...stylex.props(styles.glyph)}>
           {pr.state === "MERGED" ? (
-            <IconGitMerge className="text-purple" size={20} />
+            <IconGitMerge {...stylex.props(styles.merged)} size={20} />
           ) : (
-            <IconPullRequest className={PR_STATE_TEXT[tone]} size={20} />
+            <IconPullRequest {...stylex.props(prStateText[tone])} size={20} />
           )}
         </span>
       </div>
 
-      <div className="mt-[5px] text-label font-semibold leading-[1.3]">
-        {pr.title}
-      </div>
+      <div {...stylex.props(card.title, card.afterHead)}>{pr.title}</div>
 
-      <div className={`mt-[3px] text-meta font-medium ${PR_STATE_TEXT[tone]}`}>
+      <div {...stylex.props(card.status, prStateText[tone])}>
         {status.label}
       </div>
 
@@ -506,3 +509,48 @@ function PrChipCardBody({ pr }: { pr: ChipPr }) {
     </>
   );
 }
+
+const styles = stylex.create({
+  shipped: { color: color.green },
+  unshipped: { color: color.faint },
+  diffStat: {
+    minWidth: 0,
+    flex: 1,
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+    fontSize: text.meta,
+    fontWeight: weight.regular,
+    color: color.dim,
+  },
+  added: {
+    color: color.green,
+  },
+  removed: {
+    color: color.red,
+  },
+  files: {
+    color: color.faint,
+  },
+  glyph: {
+    display: "flex",
+    flexShrink: 0,
+    alignItems: "center",
+  },
+  commitGlyph: {
+    color: color.dim,
+  },
+  sha: {
+    fontFamily: font.mono,
+    fontSize: chipCard.sha,
+  },
+  draft: {
+    flexShrink: 0,
+    fontSize: text.meta,
+    fontWeight: weight.regular,
+    color: color.faint,
+  },
+  merged: {
+    color: color.purple,
+  },
+});
